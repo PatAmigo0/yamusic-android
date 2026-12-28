@@ -1,6 +1,6 @@
 // Профиль, настройки и «О приложении», сняты с мобильного клиента.
 
-import { Icons, Now, Sheet, QualityOption, T, Toggle, Press, TextButton } from "common.slint";
+import { Icons, Now, Sheet, QualityList, T, Toggle, Press, TextButton } from "common.slint";
 
 export global Prof {
     // 0 закрыт, 1 профиль, 2 настройки, 3 качество звука, 4 эквалайзер.
@@ -303,7 +303,7 @@ component Screen inherits Rectangle {
     background: T.bg;
     TouchArea { }
     flick := Flickable {
-        y: 100px;
+        y: T.bar + 56px;
         height: root.height - self.y;
         content-width: self.width;
         content-height: root.content-height + 46px + root.bottom;
@@ -324,17 +324,17 @@ component Screen inherits Rectangle {
     }
     Rectangle {
         y: 0;
-        height: 100px;
+        height: T.bar + 56px;
         background: T.bg;
     }
     BackArrow {
         x: 4px;
-        y: 48px;
+        y: T.bar + 4px;
         clicked => { root.back(); }
     }
     if -flick.content-y > 40px: Text {
         x: 56px;
-        y: 44px;
+        y: T.bar;
         height: 56px;
         text: root.title;
         color: T.fg;
@@ -352,12 +352,12 @@ component ProfilePage inherits Rectangle {
     TouchArea { }
     BackArrow {
         x: 4px;
-        y: 48px;
+        y: T.bar + 4px;
         clicked => { Prof.back(); }
     }
     Text {
         x: 72px;
-        y: 44px;
+        y: T.bar;
         height: 56px;
         text: "Профиль";
         color: T.fg;
@@ -367,19 +367,19 @@ component ProfilePage inherits Rectangle {
     }
     ToolIcon {
         x: root.width - 96px;
-        y: 48px;
+        y: T.bar + 4px;
         icon: root.icons.sound;
         clicked => { Prof.screen = 2; }
     }
     ToolIcon {
         x: root.width - 48px;
-        y: 48px;
+        y: T.bar + 4px;
         icon: root.icons.logout;
         clicked => { Prof.logout-open = true; }
     }
     profile-scroll := Flickable {
         x: (root.width - self.width) / 2;
-        y: 100px;
+        y: T.bar + 56px;
         width: min(root.width, 680px);
         height: max(0px, root.height - self.y - root.bottom);
         content-width: self.width;
@@ -648,38 +648,11 @@ component SettingsPage inherits Screen {
 component QualityPage inherits Screen {
     title: "Качество звука";
     back => { Prof.back(); }
-    content-height: 420px;
-    QualityOption {
+    content-height: options.preferred-height + 16px;
+    options := QualityList {
         y: 16px;
-        height: 88px;
-        title: "Автоматическое";
-        text: "Звук автоматически подстраивается под текущее качество вашей сети";
-        checked: Now.quality == 0;
-        clicked => { Now.set-quality(0); }
-    }
-    QualityOption {
-        y: 120px;
-        height: 105px;
-        title: "Превосходное";
-        text: "Музыка в lossless и других высококачественных форматах — для безлимитного интернета и хорошей акустики";
-        checked: Now.quality == 1;
-        clicked => { Now.set-quality(1); }
-    }
-    QualityOption {
-        y: 225px;
-        height: 88px;
-        title: "Оптимальное";
-        text: "Сбалансированный звук для большинства устройств, со средним расходом трафика";
-        checked: Now.quality == 2;
-        clicked => { Now.set-quality(2); }
-    }
-    QualityOption {
-        y: 313px;
-        height: 88px;
-        title: "Экономичное";
-        text: "Для медленного интернета, с минимальным расходом трафика";
-        checked: Now.quality == 3;
-        clicked => { Now.set-quality(3); }
+        width: parent.width;
+        height: self.preferred-height;
     }
 }
 
@@ -793,12 +766,12 @@ export component AboutPage inherits Rectangle {
     TouchArea { }
     BackArrow {
         x: 4px;
-        y: 48px;
+        y: T.bar + 4px;
         clicked => { Prof.about-open = false; }
     }
     Text {
         x: 16px;
-        y: 106px;
+        y: T.bar + 62px;
         text: "О приложении";
         color: T.fg;
         font-family: T.display-font;
@@ -806,7 +779,7 @@ export component AboutPage inherits Rectangle {
         font-size: 30px;
     }
     Flickable {
-        y: 150px;
+        y: T.bar + 106px;
         height: max(0px, root.height - self.y);
         content-width: self.width;
         content-height: max(self.height, about.preferred-height + 24px + T.bottom);

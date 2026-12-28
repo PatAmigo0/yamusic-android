@@ -26,7 +26,7 @@ pub fn track_changed(track: Option<&Track>) {
         now.set_artists(t.artists.clone().into());
         now.set_artist(t.artist_list.first().map(|a| a.name.clone()).unwrap_or_default().into());
         now.set_explicit(t.explicit);
-        now.set_bg(t.color.map_or(slint::Color::from_rgb_u8(0x1f, 0x1f, 0x1f), |[r, g, b]| slint::Color::from_rgb_u8(r, g, b)));
+        now.set_bg(crate::look::under_white(t.color.unwrap_or([0x1f; 3])));
         now.set_duration_text(time(t.duration_ms as f32 / 1000.0).into());
         now.set_has_lyrics(t.lyrics);
         clear_details(&now);

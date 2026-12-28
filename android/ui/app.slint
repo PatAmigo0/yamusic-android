@@ -147,6 +147,7 @@ component LoginScreen inherits Rectangle {
         text: root.code;
     }
     property <bool> copied;
+    changed code => { root.copied = false; }
     function copy-code() {
         if root.code == "" {
             return;
@@ -253,7 +254,7 @@ export component App inherits EdgeSwipeGuard {
         property <length> art-size: clamp(track-y - header-y - 106px, 48px, 96px);
         property <length> play-y: track-y - art-size - 12px;
 
-        Rectangle {
+        column := Rectangle {
             x: root.wide-wave ? 0px : (wave.width - self.width) / 2;
             width: root.wide-wave ? min(600px, wave.width * 0.52) : min(560px, wave.width);
             height: wave.height;
@@ -285,7 +286,7 @@ export component App inherits EdgeSwipeGuard {
                         vertical-alignment: center;
                         overflow: elide;
                         // По бокам от плашки должна помещаться кнопка поиска.
-                        max-width: max(80px, min(240px, wave.width - 170px));
+                        max-width: max(80px, min(240px, column.width - (root.wide-wave ? 74px : 170px)));
                     }
                     Rectangle {
                         width: 32px;
@@ -775,7 +776,7 @@ export component App inherits EdgeSwipeGuard {
 
     if Now.toast != "": Rectangle {
         x: (root.width - self.width) / 2;
-        y: root.height - self.height - (player.open ? 40px : root.page-bottom);
+        y: root.height - self.height - (player.open ? max(40px, root.safe-area-insets.bottom + 16px) : root.page-bottom);
         width: min(root.width - 32px, 560px);
         height: max(48px, toast-text.preferred-height + 24px);
         border-radius: 20px;
@@ -816,10 +817,10 @@ export component App inherits EdgeSwipeGuard {
             devices.open = false;
         } else if timer.open {
             timer.open = false;
-        } else if player.lyrics-full {
-            player.lyrics-full = false;
         } else if player.queue-open {
             player.queue-open = false;
+        } else if player.lyrics-full {
+            player.lyrics-full = false;
         } else if player.open {
             player.open = false;
         } else if Prof.screen > 0 {

@@ -201,7 +201,7 @@ pub(super) fn action(b: usize, n: i32) {
                 pages.set_viewer_title(block.title.clone().into());
                 pages.set_viewer_artist(info.title.into());
                 pages.set_viewer_year(info.subtitle.into());
-                pages.set_viewer_bg(color(block.bg, Color::from_rgb_u8(0x55, 0x55, 0x55)));
+                pages.set_viewer_bg(crate::look::under_white(block.bg.unwrap_or([0x55; 3])));
                 pages.set_viewer(Image::default());
                 pages.set_viewer_open(true);
                 VIEWED.with(|v| v.replace(block.image.clone().unwrap_or_default()));

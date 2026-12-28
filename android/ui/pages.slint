@@ -515,7 +515,9 @@ component AlbumHead inherits Rectangle {
         overflow: elide;
     }
     HorizontalLayout {
+        x: 16px;
         y: 388px;
+        width: root.width - 32px;
         height: 24px;
         alignment: center;
         spacing: 8px;
@@ -526,6 +528,7 @@ component AlbumHead inherits Rectangle {
             source: root.block.cards[0].cover;
         }
         Text {
+            overflow: elide;
             text: root.block.subtitle;
             color: #fffbe6;
             font-size: 16px;
@@ -598,7 +601,6 @@ component ListHead inherits Rectangle {
         font-weight: 800;
         font-size: 26px;
         horizontal-alignment: center;
-        wrap: word-wrap;
         overflow: elide;
         height: 32px;
     }
@@ -805,6 +807,8 @@ component BlockView inherits Rectangle {
     property <length> release-w: root.width > 560px ? 320px : root.width - 24px;
     property <length> about-w: root.width > 560px ? 320px : root.width - 32px;
     property <int> card-rows: ceil(root.block.cards.length / root.columns);
+    // На узком экране в два столбца от названий плиток оставалось бы по три буквы.
+    property <int> tile-columns: root.width < 380px ? 1 : 2;
     property <int> pairs: ceil(max(root.block.cards.length, root.block.rows.length) / 2);
     property <length> body:
         root.kind == K.cards ? 198px
@@ -823,7 +827,7 @@ component BlockView inherits Rectangle {
         : root.kind == K.shortcuts ? 112px
         : root.kind == K.link ? 96px
         : root.kind == K.about ? root.about-w * 0.9 + 32px
-        : root.kind == K.tiles ? root.pairs * 92px
+        : root.kind == K.tiles ? ceil(root.block.cards.length / root.tile-columns) * 92px
         : root.kind == K.suggest ? 72px
         : root.kind == K.artist-head ? root.artist-h
         : root.kind == K.list-head ? 436px
@@ -1151,7 +1155,7 @@ component BlockView inherits Rectangle {
             height: 80px;
             border-radius: 20px;
             clip: true;
-            background: @linear-gradient(100deg, root.block.bg.darker(0.1) 0%, root.block.bg.brighter(0.25) 55%, root.block.bg 100%);
+            background: @linear-gradient(100deg, root.block.bg.darker(0.1) 0%, root.block.bg.brighter(0.1) 55%, root.block.bg 100%);
             if root.block.cards.length > 0: Cover {
                 x: 12px;
                 y: 12px;
@@ -1160,9 +1164,14 @@ component BlockView inherits Rectangle {
                 source: root.block.cards[0].cover;
             }
             VerticalLayout {
+                // Слева может стоять обложка.
+                property <length> inset: root.block.cards.length > 0 ? 76px : 16px;
+                x: self.inset;
+                width: parent.width - self.inset - 16px;
                 alignment: center;
                 spacing: 2px;
                 Text {
+                    overflow: elide;
                     text: root.block.title;
                     color: #ffffffcc;
                     font-size: 15px;
@@ -1325,11 +1334,11 @@ component BlockView inherits Rectangle {
     }
     if root.kind == K.tiles: Rectangle {
         y: root.top;
-        property <length> cell: (self.width - 44px) / 2;
-        height: ceil(root.block.cards.length / 2) * 92px;
+        property <length> cell: root.tile-columns == 1 ? self.width - 32px : (self.width - 44px) / 2;
+        height: ceil(root.block.cards.length / root.tile-columns) * 92px;
         for c[i] in root.block.cards: Rectangle {
-            x: 16px + mod(i, 2) * (parent.cell + 12px);
-            y: floor(i / 2) * 92px;
+            x: 16px + mod(i, root.tile-columns) * (parent.cell + 12px);
+            y: floor(i / root.tile-columns) * 92px;
             width: parent.cell;
             height: 80px;
             Rectangle {
@@ -1653,7 +1662,7 @@ export component PageView inherits Rectangle {
     in property <length> bottom: 160px;
     background: T.bg;
     property <PPage> page: Pages.page;
-    property <length> bar-y: 44px;
+    property <length> bar-y: T.bar;
     property <length> bar-h: 56px;
     TouchArea { }
 
@@ -1710,7 +1719,7 @@ export component PageView inherits Rectangle {
 
     // Шапка: над фото исполнителя прозрачная, пока страницу не прокрутили.
     // Лёжа на планшете фото не выше трёх четвертей экрана.
-    property <length> artist-h: min(root.width * 1.39, 580px, root.height * 0.72);
+    property <length> artist-h: max(290px, min(root.width * 1.39, 580px, root.height * 0.72));
     property <length> head-h: root.page.blocks.length > 0 && root.page.blocks[0].kind == K.album-head ? 532px : root.artist-h;
     changed solid => { Pages.over-photo = !root.solid; }
     init => { Pages.over-photo = !root.solid; }

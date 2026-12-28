@@ -155,13 +155,12 @@ pub(super) fn bind_player(ui: &App, player: &Player, sleep: &Rc<RefCell<SleepTim
     now.on_load_devices(now::load_devices);
     let p = player.clone();
     now.on_select_device(move |i| {
+        let session = Session::now();
         if i < 0 {
             p.send(Cmd::TransferDevice(
                 None,
-                Box::new(|res| match res {
-                    Ok(()) => {
-                        let _ = slint::invoke_from_event_loop(|| now::mark_active_device(None));
-                    }
+                Box::new(move |res| match res {
+                    Ok(()) => session.post(|| now::mark_active_device(None)),
                     Err(e) => toast(format!("Не удалось переключить: {e}")),
                 }),
             ));
@@ -174,7 +173,7 @@ pub(super) fn bind_player(ui: &App, player: &Player, sleep: &Rc<RefCell<SleepTim
             Box::new(move |res| match res {
                 Ok(()) => {
                     toast(format!("Воспроизведение переведено на «{title}»"));
-                    let _ = slint::invoke_from_event_loop(move || now::mark_active_device(Some(&id)));
+                    session.post(move || now::mark_active_device(Some(&id)));
                 }
                 Err(e) => toast(format!("Не удалось переключить: {e}")),
             }),

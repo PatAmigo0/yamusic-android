@@ -30,7 +30,7 @@ pub(super) fn parts_of(block: usize, b: &Block) -> Vec<Part> {
 
 /// На сколько частей от показанной остаются картинки. Часть сетки занимает почти весь экран.
 pub(super) fn keep_parts(kind: i32) -> usize {
-    if kind == GRID { 2 } else { 6 }
+    if kind == GRID { 4 } else { 6 }
 }
 
 pub(super) fn color(c: Option<[u8; 3]>, fallback: Color) -> Color {
@@ -109,7 +109,7 @@ pub(super) fn pblock(b: &Block, rows: Range<usize>, icons: &Icons) -> PBlock {
         chip: b.chip as i32,
         image: Image::default(),
         text: b.text.clone().into(),
-        bg: color(b.bg, Color::from_rgb_u8(0x55, 0x55, 0x55)),
+        bg: crate::look::under_white(b.bg.unwrap_or([0x55; 3])),
         liked: b.liked,
         disliked: b.disliked,
     }

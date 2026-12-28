@@ -1,6 +1,6 @@
 // Шторки плеера на светлом фоне: меню трека, настройки звука, таймер сна.
 
-import { Now, Sheet, Cover, QualityOption, DeviceIcon, T, FillButton, Press, Toggle, TextButton } from "common.slint";
+import { Now, Sheet, Cover, QualityList, DeviceIcon, T, FillButton, Press, Toggle, TextButton } from "common.slint";
 import { Pages } from "pages.slint";
 
 component MenuItem inherits Rectangle {
@@ -652,7 +652,7 @@ export component SortSheet inherits Sheet {
 }
 
 export component QualitySheet inherits Sheet {
-    panel-height: 470px;
+    panel-height: 84px + options.preferred-height + 16px;
     Text {
         y: 38px;
         width: parent.width;
@@ -663,41 +663,10 @@ export component QualitySheet inherits Sheet {
         font-size: 22px;
         horizontal-alignment: center;
     }
-    QualityOption {
-        y: 94px;
-        height: 88px;
+    options := QualityList {
+        y: 84px;
         width: parent.width;
-        title: "Автоматическое";
-        text: "Звук автоматически подстраивается под текущее качество вашей сети";
-        checked: Now.quality == 0;
-        clicked => { Now.set-quality(0); }
-    }
-    QualityOption {
-        y: 182.2px;
-        height: 103px;
-        width: parent.width;
-        title: "Превосходное";
-        text: "Музыка в lossless и других высококачественных форматах — для безлимитного интернета и хорошей акустики";
-        checked: Now.quality == 1;
-        clicked => { Now.set-quality(1); }
-    }
-    QualityOption {
-        y: 285.4px;
-        height: 88px;
-        width: parent.width;
-        title: "Оптимальное";
-        text: "Сбалансированный звук для большинства устройств, со средним расходом трафика";
-        checked: Now.quality == 2;
-        clicked => { Now.set-quality(2); }
-    }
-    QualityOption {
-        y: 373.4px;
-        height: 70px;
-        width: parent.width;
-        title: "Экономичное";
-        text: "Для медленного интернета, с минимальным расходом трафика";
-        checked: Now.quality == 3;
-        clicked => { Now.set-quality(3); }
+        height: self.preferred-height;
     }
 }
 
@@ -804,6 +773,7 @@ export component DevicesSheet inherits Sheet {
 }
 
 export component TimerSheet inherits Sheet {
+    swipe-enabled: !dial.pressed;
     in-out property <int> minutes: 30;
     in-out property <bool> end-of-track;
     // Центр циферблата и радиусы кольца и подписей.
@@ -912,7 +882,7 @@ export component TimerSheet inherits Sheet {
         horizontal-alignment: center;
         vertical-alignment: center;
     }
-    TouchArea {
+    dial := TouchArea {
         x: root.cx - root.r - 40px;
         y: root.cy - root.r - 40px;
         width: 2 * root.r + 80px;
@@ -937,10 +907,9 @@ export component TimerSheet inherits Sheet {
                 let d = s - root.last-step;
                 let delta = d > 30 ? d - 60 : (d < -30 ? d + 60 : d);
                 let next = min(root.max-minutes, max(0, root.minutes + delta));
-                if next != root.minutes {
-                    root.minutes = next;
-                    root.last-step = s;
-                }
+                // У края палец крутит дальше: шаг помним, иначе таймер прыгнул бы на полчаса.
+                root.last-step = s;
+                root.minutes = next;
             }
         }
     }

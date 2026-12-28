@@ -8,6 +8,8 @@ pub(super) struct Entry {
     pub(super) data: Option<Rc<PageData>>,
     pub(super) error: String,
     pub(super) scroll: f32,
+    /// Что набрано, если это поиск: таких страниц в стеке бывает несколько.
+    pub(super) query: SharedString,
     /// Лайк, поставленный на этой странице: ответ, запрошенный до него, его не отменяет.
     pub(super) liked: Option<bool>,
     pub(super) blocks: Rc<VecModel<PBlock>>,
@@ -96,6 +98,7 @@ impl St {
         let Some(ui) = self.ui.upgrade() else { return };
         if let Some(top) = self.stack.last_mut() {
             top.scroll = ui.global::<Pages>().get_scroll();
+            top.query = ui.global::<Pages>().get_query();
             // Модели и картинки закрытой страницы соберутся заново при возврате.
             top.blocks = Rc::new(VecModel::default());
             top.parts.clear();
@@ -111,7 +114,7 @@ impl St {
         let is_fresh = self.cache.is_fresh(&key);
         let shown = self.cache.get(&key).or_else(|| self.saved.remove(&key).map(Rc::new));
         let is_shown = shown.is_some();
-        self.stack.push(Entry { id, key: key.clone(), data: shown, error: String::new(), scroll: 0.0, liked: None, blocks: Rc::new(VecModel::default()), parts: Vec::new() });
+        self.stack.push(Entry { id, key: key.clone(), data: shown, error: String::new(), scroll: 0.0, query: SharedString::default(), liked: None, blocks: Rc::new(VecModel::default()), parts: Vec::new() });
         self.show();
         if is_fresh {
             return;
@@ -243,6 +246,15 @@ impl St {
         let Some(ui) = self.ui.upgrade() else { return };
         let here = self.top().and_then(|e| e.data.as_ref()).is_some_and(|d| d.is_playing(now));
         ui.global::<Pages>().set_here(here);
+    }
+
+    /// Вернулись на страницу поиска: в строке снова её запрос.
+    pub(super) fn restore_query(&mut self) {
+        self.search_seq += 1;
+        let Some((ui, e)) = self.ui.upgrade().zip(self.stack.last()) else { return };
+        if e.key == Key::Search {
+            ui.global::<Pages>().set_query(e.query.clone());
+        }
     }
 
     pub(super) fn top(&self) -> Option<&Entry> {

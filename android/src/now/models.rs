@@ -10,7 +10,7 @@ impl State {
                 name: a.name.clone().into(),
                 listeners: listeners.map(|n| format!("{} за месяц", group_digits(n))).unwrap_or_default().into(),
                 photo: Image::default(),
-                color: a.color.map_or(slint::Color::from_argb_u8(0x26, 0xff, 0xff, 0xff), |[r, g, b]| slint::Color::from_rgb_u8(r, g, b)),
+                color: crate::look::under_white(a.color.unwrap_or([0x3a; 3])),
                 liked: self.liked_artists.contains(&a.id),
             })
             .collect();

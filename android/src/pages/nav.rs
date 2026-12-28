@@ -143,6 +143,7 @@ pub(super) fn back() {
         IMAGES.with(|images| images.cancel_pending());
         if s.stack.len() > 1 {
             s.stack.pop();
+            s.restore_query();
             s.show();
         } else {
             s.stack.clear();

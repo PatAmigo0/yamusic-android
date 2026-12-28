@@ -895,6 +895,7 @@ export component Player inherits Rectangle {
         height: 48px;
         clicked => {
             root.queue-open = false;
+            root.lyrics-full = false;
             root.open = false;
             Now.open-source();
         }

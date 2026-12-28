@@ -26,6 +26,7 @@ pub(super) struct State {
     pub(super) playlist_rows: Rc<VecModel<Row>>,
     pub(super) devices: Vec<api::ynison::Device>,
     pub(super) devices_seq: u64,
+    pub(super) playlists_seq: u64,
     pub(super) changed_at: Option<Instant>,
     /// Подробности о треке, пока его, может быть, пролистывают.
     pub(super) details: slint::Timer,
@@ -83,6 +84,8 @@ pub fn clear(ui: &App) {
     now.set_artist(Default::default());
     now.set_playlists(ModelRc::default());
     now.set_devices(ModelRc::default());
+    now.set_devices_loading(false);
+    now.set_remote_device_active(false);
     now.set_queue(ModelRc::default());
     clear_details(&now);
 }
@@ -118,6 +121,7 @@ pub fn start(ui: &App, api: Arc<Api>, images: Images) {
             playlist_rows: Rc::default(),
             devices: Vec::new(),
             devices_seq: 0,
+            playlists_seq: 0,
             changed_at: None,
             details: slint::Timer::default(),
         })

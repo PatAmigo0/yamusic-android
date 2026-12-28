@@ -27,6 +27,8 @@ export global T {
 
     // Высота статус-бара: окно лежит под ним.
     in property <length> top: 52px;
+    // Где начинается шапка страниц: под высоким статус-баром ниже обычного.
+    out property <length> bar: max(44px, root.top);
     // Высота системной навигации снизу.
     in-out property <length> bottom;
     // Волна для полосы проигрывания: контур шириной wave-width.

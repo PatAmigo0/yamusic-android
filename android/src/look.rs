@@ -71,6 +71,29 @@ fn from_tones(tones: &[u32; TONES.len()]) -> (Palette, Palette) {
     (day, night)
 }
 
+/// Яркость канала в линейной шкале, как её считает WCAG.
+fn linear(v: u8) -> f32 {
+    let v = v as f32 / 255.0;
+    if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+}
+
+fn luminance(rgb: [u8; 3]) -> f32 {
+    0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2])
+}
+
+/// Цвет обложки под белым текстом: светлые затемняются, пока текст не станет читаться.
+pub fn under_white(rgb: [u8; 3]) -> Color {
+    /// При такой яркости контраст с белым 4,5.
+    const LIMIT: f32 = 0.18;
+    let k = (LIMIT / luminance(rgb).max(LIMIT)).min(1.0);
+    let [r, g, b] = rgb.map(|v| {
+        let v = linear(v) * k;
+        let v = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+        (v * 255.0).round() as u8
+    });
+    Color::from_rgb_u8(r, g, b)
+}
+
 /// Те же роли, посчитанные от жёлтого Яндекс Музыки.
 fn yellow() -> (Palette, Palette) {
     let c = |rgb: u32| Color::from_argb_encoded(rgb | 0xff00_0000);
@@ -111,15 +134,17 @@ mod tests {
 
     /// Контраст по WCAG.
     fn contrast(a: Color, b: Color) -> f32 {
-        let light = |c: Color| {
-            let part = |v: u8| {
-                let v = v as f32 / 255.0;
-                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-            };
-            0.2126 * part(c.red()) + 0.7152 * part(c.green()) + 0.0722 * part(c.blue())
-        };
-        let (a, b) = (light(a) + 0.05, light(b) + 0.05);
-        a.max(b) / a.min(b)
+        let light = |c: Color| luminance([c.red(), c.green(), c.blue()]) + 0.05;
+        light(a).max(light(b)) / light(a).min(light(b))
+    }
+
+    #[test]
+    fn white_text_is_readable_over_any_cover() {
+        let white = Color::from_rgb_u8(255, 255, 255);
+        for rgb in [[255, 255, 255], [250, 240, 190], [255, 235, 0], [120, 220, 250], [90, 90, 90]] {
+            assert!(contrast(white, under_white(rgb)) >= 4.4, "{rgb:?}");
+        }
+        assert_eq!(under_white([0x55, 0x20, 0x10]), Color::from_rgb_u8(0x55, 0x20, 0x10));
     }
 
     #[test]

@@ -37,12 +37,16 @@ pub fn set_uid(uid: &str) {
     });
 }
 
-pub(super) fn load_playlists(s: &State) {
+pub(super) fn load_playlists(s: &mut State) {
+    s.playlists_seq += 1;
+    let seq = s.playlists_seq;
     let (api, uid, session) = (s.api.clone(), s.uid.clone(), Session::now());
     std::thread::spawn(move || {
         let res = api.playlists(&uid);
         session.post(move || {
             with(|s| match res {
+                // После добавления в плейлист список просят снова: старый ответ мог опоздать.
+                Ok(_) if s.playlists_seq != seq => {}
                 Ok(list) => s.set_playlists(list),
                 Err(e) => log(format!("плейлисты: {e}")),
             });
@@ -56,7 +60,7 @@ pub fn playlist(i: usize) -> Option<(String, Playlist)> {
 
 /// Добавили трек в плейлист: число треков в строке поменялось.
 pub fn reload_playlists() {
-    with(|s| load_playlists(s));
+    with(load_playlists);
 }
 
 /// Id аккаунта, а пока сервер не ответил, тот, что был в прошлый раз.
