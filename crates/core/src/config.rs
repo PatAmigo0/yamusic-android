@@ -29,6 +29,8 @@ pub struct Config {
     token_plain: Option<String>,
     /// Unix-время, когда токен истечёт.
     pub token_expires: Option<u64>,
+    /// Id аккаунта с прошлого раза: страницы открываются, не дожидаясь сервера.
+    pub uid: String,
     pub volume: f32,
     pub discord_enabled: bool,
     pub discord_app_id: String,
@@ -105,6 +107,7 @@ impl Default for Config {
             refresh_sealed: None,
             token_plain: None,
             token_expires: None,
+            uid: String::new(),
             volume: 0.6,
             discord_enabled: true,
             discord_app_id: String::new(),

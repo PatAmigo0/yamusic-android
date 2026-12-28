@@ -92,6 +92,10 @@ pub(super) struct Engine {
     prefetch: Option<(PrefetchKey, Audio)>,
     prefetching: Option<PrefetchKey>,
     prefetch_request: u64,
+    /// Качество, с которым заказан следующий трек: «Автоматическое» уже выбрано.
+    prefetch_level: u8,
+    /// Следующий трек не загрузился: когда пробовать снова и какая это попытка.
+    prefetch_failed: Option<(PrefetchKey, Instant, u32)>,
     errors_in_row: u32,
     was_playing: bool,
     handled_seek: u64,
@@ -146,6 +150,8 @@ impl Engine {
             prefetch: None,
             prefetching: None,
             prefetch_request: 0,
+            prefetch_level: 0,
+            prefetch_failed: None,
             errors_in_row: 0,
             was_playing: false,
             handled_seek: 0,
@@ -216,8 +222,7 @@ impl Engine {
     pub(super) fn clear_queue(&mut self) {
         self.wave.clear_queue(self.api.clone(), &self.bg);
         self.q.clear_queue();
-        self.prefetch = None;
-        self.prefetching = None;
+        self.drop_prefetch();
     }
 
     fn reset(&mut self) {
@@ -232,9 +237,7 @@ impl Engine {
         self.gen += 1;
         self.wave.reset(self.api.clone(), &self.bg);
         self.q.reset();
-        self.prefetch = None;
-        self.prefetching = None;
-        self.prefetch_request = self.prefetch_request.wrapping_add(1);
+        self.drop_prefetch();
         self.current_buf = None;
         let mut s = self.sh();
         s.track = None;
@@ -246,7 +249,7 @@ impl Engine {
         s.position = 0.0;
         s.duration = 0.0;
         s.format.clear();
-        s.upcoming.clear();
+        s.upcoming = Default::default();
         s.error = None;
     }
 
@@ -273,7 +276,6 @@ impl Engine {
     pub(super) fn sync(&mut self) {
         let playing = self.loaded && !self.paused && self.sink().map(|s| !s.is_paused()).unwrap_or(false);
         let pos = if self.loaded { self.pos() } else { 0.0 };
-        let upcoming = self.q.upcoming(30);
         let mut s = self.shared.lock().unwrap();
         s.playing = playing;
         s.paused = self.paused;
@@ -283,7 +285,9 @@ impl Engine {
         s.volume = self.volume;
         s.repeat = self.q.repeat;
         s.shuffle = self.q.shuffle;
-        s.upcoming = upcoming;
+        if !self.q.is_upcoming(&s.upcoming) {
+            s.upcoming = self.q.upcoming();
+        }
     }
 
     fn tick(&mut self) {
@@ -513,6 +517,8 @@ impl Engine {
                     Ok(b) => self.prefetch = Some((key, b)),
                     Err(e) => {
                         log(format!("prefetch {id}: {e}"));
+                        let tries = self.prefetch_failed.take().filter(|(failed, ..)| *failed == key).map_or(0, |(.., n)| n + 1);
+                        self.prefetch_failed = Some((key.clone(), Instant::now() + loading::prefetch_pause(tries), tries));
                         if waiting {
                             self.start_download();
                         }
@@ -725,7 +731,7 @@ impl Engine {
                 self.q.enqueue(tracks, next);
                 self.publish_queue();
                 if next {
-                    self.prefetch = None;
+                    self.clear_prefetch();
                     if self.loaded {
                         self.prefetch_next();
                     }
@@ -736,7 +742,7 @@ impl Engine {
             Cmd::Shuffle(on) => {
                 if self.q.set_shuffle(on) {
                     self.publish_queue();
-                    self.prefetch = None;
+                    self.clear_prefetch();
                     if self.loaded {
                         self.prefetch_next();
                     }

@@ -1,5 +1,5 @@
 use super::*;
-use super::loading::load_track;
+use super::loading::{load_track, prefetch_pause};
 use crate::player::queue::ListPlay;
 use crate::player::wave_session::Resume;
 use crate::player::{After, Player};
@@ -85,6 +85,7 @@ fn next_track_is_fetched_once_the_current_one_is_downloaded() {
         engine.q.queue = VecDeque::from([track(2)]);
         engine.current_buf = downloaded.then(|| Buf::from_bytes(b"mp3"));
         engine.loaded = true;
+        engine.paused = false;
         {
             let mut s = engine.sh();
             s.duration = 200.0;
@@ -93,6 +94,46 @@ fn next_track_is_fetched_once_the_current_one_is_downloaded() {
         engine.prefetch_next();
         assert_eq!(engine.prefetching.is_some(), expected, "{position} с, докачан: {downloaded}");
     }
+}
+
+#[test]
+fn next_track_waits_after_a_failure_and_is_skipped_when_not_needed() {
+    let track = |id: u32| crate::api::parse_track(&serde_json::json!({"id": id, "title": "track"})).unwrap();
+    let ready = || {
+        let mut engine = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
+        engine.api = Some(Api::local_server("http://127.0.0.1:1".into()));
+        engine.q.current = Some(track(1));
+        engine.q.queue = VecDeque::from([track(2)]);
+        engine.current_buf = Some(Buf::from_bytes(b"mp3"));
+        engine.loaded = true;
+        engine.paused = false;
+        engine
+    };
+    let mut paused = ready();
+    paused.paused = true;
+    let mut repeating = ready();
+    repeating.q.repeat = Repeat::One;
+    for engine in [&mut paused, &mut repeating] {
+        engine.prefetch_next();
+        assert!(engine.prefetching.is_none());
+    }
+
+    let mut engine = ready();
+    engine.prefetch_next();
+    let (request, key) = (engine.prefetch_request, engine.prefetching.clone().unwrap());
+    engine.handle(Msg::Prefetch { request, key: key.clone(), res: Err("сети нет".into()) });
+    engine.prefetch_next();
+    assert!(engine.prefetching.is_none(), "вторая попытка сразу после ошибки");
+    engine.prefetch_failed.as_mut().unwrap().1 = Instant::now();
+    engine.prefetch_next();
+    assert!(engine.prefetching.is_some());
+
+    // Текущий трек ждёт именно эту загрузку: перемешивание не должно её отменить.
+    engine.q.current = Some(track(2));
+    engine.loaded = false;
+    engine.clear_prefetch();
+    assert!(engine.prefetching.is_some());
+    assert_eq!([0, 1, 9].map(prefetch_pause), [5, 10, 120].map(Duration::from_secs));
 }
 
 #[test]
@@ -108,6 +149,7 @@ fn superseded_prefetch_starts_a_new_worker() {
     engine.prefetching = Some(PrefetchKey { id: key.id.clone(), quality: key.quality.wrapping_add(1) });
     engine.q.queue.push_back(track);
     engine.sh().duration = 10.0;
+    engine.paused = false;
     engine.prefetch_next();
     assert!(engine.prefetching.as_ref() == Some(&key));
     let worker = thread::spawn(move || {

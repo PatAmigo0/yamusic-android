@@ -46,7 +46,7 @@ pub struct Skeleton {
 }
 
 /// Карточка любого блока. Поля, которые блоку не нужны, пустые.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct LCard {
     pub title: String,
     pub subtitle: String,
@@ -352,7 +352,7 @@ pub fn block_entities(api: &Api, kind: &str, id: &str) -> Res<LBlock> {
 
 pub fn parse_block(kind: &str, v: &Value) -> LBlock {
     let mut b = LBlock::default();
-    let items = |key: &str| v.get(key).and_then(|i| i.as_array()).cloned().unwrap_or_default();
+    let items = |key: &str| v.get(key).and_then(|i| i.as_array()).map(Vec::as_slice).unwrap_or_default();
     match kind {
         "LIKES_AND_HISTORY" => {
             if let Some(f) = v.get("favorites") {

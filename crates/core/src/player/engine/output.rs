@@ -170,13 +170,14 @@ impl Engine {
         }
     }
 
-    /// Источник для звука: эквалайзер, декодирование наперёд и затухание для кроссфейда.
+    /// Источник для звука: декодирование наперёд, эквалайзер и затухание для кроссфейда.
     pub(super) fn source(&mut self, src: Decoded, fade_in: Duration) -> impl rodio::Source<Item = f32> + Send + 'static {
         self.fade_out = Arc::default();
         self.gap = Arc::default();
         let rate = self.audio.as_ref().map_or_else(|| src.sample_rate(), |(out, _)| out.sample_rate());
-        let eq = Eq::new(src, self.eq.clone());
-        Fade::new(Ahead::new(eq, rate, self.gap.clone()), fade_in, self.fade_out.clone())
+        // Эквалайзер стоит после запаса, иначе его правки были бы слышны через две секунды.
+        let ready = Ahead::new(src, rate, self.gap.clone());
+        Fade::new(Eq::new(ready, self.eq.clone()), fade_in, self.fade_out.clone())
     }
 
     pub(super) fn crossfade_due(&self) -> bool {
@@ -228,7 +229,8 @@ impl Engine {
     }
 
     pub(super) fn check_stall(&mut self) {
-        let pos = self.pos();
+        // Время самого выхода: тишина, пока набирается запас, это не зависшая карта.
+        let pos = self.sink().map_or(0.0, |s| s.get_pos().as_secs_f32());
         let playing = self.loaded
             && !self.paused
             && self.current_buf.as_ref().is_some_and(|b| b.done())
@@ -242,7 +244,7 @@ impl Engine {
         }
         log(format!("звук встал на {pos:.1} с, выход переоткрывается"));
         self.stall = (pos, Instant::now());
-        self.reopen_output(pos, true);
+        self.reopen_output(self.pos(), true);
     }
 
     pub(super) fn check_broken(&mut self) {

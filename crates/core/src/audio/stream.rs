@@ -20,7 +20,9 @@ const RETRIES: u32 = 4;
 /// Сколько качать заранее для трека, который, может быть, и не включат: секунды звука.
 const HEAD: u64 = 512 * 1024;
 /// По скольким байтам считать скорость сети.
-const SPEED_WINDOW: u64 = 256 * 1024;
+const SPEED_WINDOW: u64 = 512 * 1024;
+/// Простоявшее дольше этого соединение не ждём, а открываем заново: сервер его уже мог бросить.
+const IDLE: Duration = Duration::from_secs(10);
 /// Как часто придержанная загрузка проверяет, нужен ли ещё трек.
 const HOLD_CHECK: Duration = Duration::from_secs(5);
 
@@ -67,8 +69,10 @@ struct State {
 /// Скорость одной загрузки для «Автоматического» качества.
 #[derive(Default)]
 struct Meter {
+    since: Option<Instant>,
     bytes: u64,
-    took: Duration,
+    /// Первое окно прошло: оно частью лежало в сокете, пока открывался декодер.
+    warm: bool,
     stopped: bool,
 }
 
@@ -78,14 +82,25 @@ impl Meter {
         self.stopped = true;
     }
 
-    fn add(&mut self, bytes: u64, took: Duration, broken: bool) {
+    fn add(&mut self, bytes: u64) {
+        let since = *self.since.get_or_insert_with(Instant::now);
         self.bytes += bytes;
-        self.took += took;
-        if self.stopped || (self.bytes < SPEED_WINDOW && !broken) {
+        if self.stopped || self.bytes < SPEED_WINDOW {
             return;
         }
-        SPEED.sample(self.bytes, self.took);
-        (self.bytes, self.took) = (0, Duration::ZERO);
+        if self.warm {
+            SPEED.sample(self.bytes, since.elapsed());
+        }
+        *self = Self { since: Some(Instant::now()), warm: true, ..Self::default() };
+    }
+
+    /// Обрыв после долгого ожидания тоже говорит о скорости, мгновенный ни о чём.
+    fn broken(&mut self) {
+        let waited = self.since.map_or(Duration::ZERO, |since| since.elapsed());
+        if !self.stopped && waited >= Duration::from_secs(1) {
+            SPEED.sample(self.bytes, waited);
+        }
+        *self = Self { warm: true, stopped: self.stopped, ..Self::default() };
     }
 }
 
@@ -117,7 +132,8 @@ impl Buf {
             let mut failures = 0;
             let mut meter = Meter::default();
             loop {
-                if b.wait_while_held() {
+                let held = b.wait_while_held();
+                if !held.is_zero() {
                     meter.stop();
                 }
                 if Arc::strong_count(&b) == 1 {
@@ -125,9 +141,12 @@ impl Buf {
                 }
                 let have = b.state.lock().unwrap().have;
                 let mut next_segment = false;
-                let started = Instant::now();
-                let read = resp.read(&mut chunk);
-                meter.add(read.as_ref().map_or(0, |&n| n as u64), started.elapsed(), read.is_err());
+                let stale = held >= IDLE && segment.total != Some(have);
+                let read = if stale {
+                    Err(io::Error::new(io::ErrorKind::ConnectionReset, "соединение простаивало"))
+                } else {
+                    resp.read(&mut chunk)
+                };
                 let read = read.and_then(|n| {
                     if n == 0 && segment.total.is_some_and(|len| have < len) {
                         next_segment = segment.end == Some(have);
@@ -142,6 +161,7 @@ impl Buf {
                     Ok(n) => write_at(&b.file, &chunk[..n], have).map(|()| n).map_err(|e| format!("временный файл: {e}")),
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                     Err(e) => {
+                        meter.broken();
                         crate::config::log(format!("загрузка оборвалась на {have} байте: {}", crate::config::chain(&e)));
                         let mut resume = |from| {
                             let next = reopen(from)?;
@@ -157,7 +177,7 @@ impl Buf {
                             part.total = part.total.or(segment.total);
                             Ok((next, part))
                         };
-                        match reconnect(&b, &mut resume, have, &mut failures, next_segment) {
+                        match reconnect(&b, &mut resume, have, &mut failures, next_segment || stale) {
                             Ok((next, part)) => {
                                 b.state.lock().unwrap().len = part.total;
                                 segment = part;
@@ -172,6 +192,7 @@ impl Buf {
                 match res {
                     Ok(0) => st.done = true,
                     Ok(n) => {
+                        meter.add(n as u64);
                         st.have += n as u64;
                         failures = 0;
                     }
@@ -229,19 +250,24 @@ impl Buf {
         self.state.lock().unwrap().held = true;
     }
 
+    pub(crate) fn is_held(&self) -> bool {
+        self.state.lock().unwrap().held
+    }
+
     /// Трек понадобился: качать до конца.
     pub(crate) fn release(&self) {
         self.state.lock().unwrap().held = false;
         self.cv.notify_all();
     }
 
-    /// Возвращает, пришлось ли ждать.
-    fn wait_while_held(self: &Arc<Self>) -> bool {
+    /// Возвращает, сколько пришлось ждать.
+    fn wait_while_held(self: &Arc<Self>) -> Duration {
         let mut st = self.state.lock().unwrap();
-        let mut waited = false;
+        let mut waited = Duration::ZERO;
         while st.held && st.have >= HEAD && Arc::strong_count(self) > 1 {
+            let since = Instant::now();
             st = self.cv.wait_timeout(st, HOLD_CHECK).unwrap().0;
-            waited = true;
+            waited += since.elapsed();
         }
         waited
     }

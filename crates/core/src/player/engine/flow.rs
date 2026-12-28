@@ -2,7 +2,7 @@
 
 use crate::api::Batch;
 use crate::player::wave_session::Resume;
-use crate::player::{After, Cmd, Msg, Reaction, Source, Status};
+use crate::player::{After, Cmd, Msg, PrefetchKey, Reaction, Source, Status};
 
 use super::{Engine, End, Repeat};
 use super::output::NO_OUTPUT;
@@ -60,7 +60,7 @@ impl Engine {
         }
         self.merge_reactions(b.liked, Reaction::Like);
         if replace {
-            self.prefetch = None;
+            self.clear_prefetch();
         }
         self.q.merge_batch_tracks(&b.tracks, replace);
         if replace {
@@ -105,10 +105,9 @@ impl Engine {
         if self.q.queue.len() != before {
             self.publish_queue();
         }
-        if let Some((key, _)) = &self.prefetch {
-            if !self.q.queue.iter().any(|t| key.matches(&t.id)) {
-                self.prefetch = None;
-            }
+        let wanted = |key: &PrefetchKey| self.q.queue.iter().any(|t| key.matches(&t.id));
+        if self.prefetch.as_ref().is_some_and(|(key, _)| !wanted(key)) {
+            self.clear_prefetch();
         }
         self.fetch_batch();
     }
@@ -118,7 +117,7 @@ impl Engine {
         let wave = self.q.is_wave();
         let skip_current = !allow && self.q.current.as_ref().is_some_and(|t| t.explicit);
         self.q.apply_explicit_filter(allow, wave, skip_current);
-        self.prefetch = None;
+        self.clear_prefetch();
         if skip_current {
             if self.q.queue.is_empty() {
                 self.publish_end(false);

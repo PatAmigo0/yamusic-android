@@ -116,11 +116,19 @@ impl Api {
     }
 
     pub fn artist_full(&self, id: &str) -> Res<ArtistFull> {
-        let info = self.get_raw(&format!("/artists/{id}/info"))?;
+        let part = |path: &str| self.get_raw(&format!("/artists/{id}/{path}"));
+        let block = |name: &str| cards(&part(&format!("blocks/{name}")).unwrap_or_default());
+        // Блоки друг от друга не зависят: страница ждёт самый долгий из них, а не все по очереди.
+        let (info, tracks, fam, [studio, albums, playlists, compilations, similar], release) = std::thread::scope(|sc| {
+            let tracks = sc.spawn(|| part("tracks").unwrap_or_default());
+            let fam = sc.spawn(|| part("familiar-you/info?withWaveInfo=true&withCollectionInfo=true").unwrap_or_default());
+            let blocks = ["artist-studio-albums", "artist-albums", "artist-playlists", "artist-compilations", "similar-artists"]
+                .map(|name| sc.spawn(move || block(name)));
+            let release = sc.spawn(|| part("blocks/artist-release").ok().and_then(|v| release_card(&v)));
+            (part("info"), joined(tracks), joined(fam), blocks.map(joined), joined(release))
+        });
+        let info = info?;
         let a = info.get("artist").and_then(parse_artist).ok_or("нет данных об исполнителе")?;
-        let tracks = self.get_raw(&format!("/artists/{id}/tracks")).unwrap_or_default();
-        let fam = self.get_raw(&format!("/artists/{id}/familiar-you/info?withWaveInfo=true&withCollectionInfo=true")).unwrap_or_default();
-        let block = |b: &str| cards(&self.get_raw(&format!("/artists/{id}/blocks/{b}")).unwrap_or_default());
         // Сервер отдаёт альбомы вперемешку, у оригинала новые идут первыми (#52).
         let by_year = |mut v: Vec<Card>| {
             v.sort_by_key(|c| std::cmp::Reverse(c.year.get(..4).and_then(|y| y.parse::<u32>().ok()).unwrap_or(0)));
@@ -136,12 +144,12 @@ impl Api {
             familiar_tracks: fam.pointer("/collection/trackCount").and_then(|x| x.as_u64()).unwrap_or(0)
                 + fam.pointer("/wave/trackCount").and_then(|x| x.as_u64()).unwrap_or(0),
             familiar_albums: fam.pointer("/collection/albumCount").and_then(|x| x.as_u64()).unwrap_or(0),
-            studio: by_year(block("artist-studio-albums")),
-            albums: by_year(block("artist-albums")),
-            playlists: block("artist-playlists"),
-            compilations: block("artist-compilations"),
-            similar: block("similar-artists"),
-            release: self.get_raw(&format!("/artists/{id}/blocks/artist-release")).ok().and_then(|v| release_card(&v)),
+            studio: by_year(studio),
+            albums: by_year(albums),
+            playlists,
+            compilations,
+            similar,
+            release,
         })
     }
 

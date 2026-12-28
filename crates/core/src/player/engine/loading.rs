@@ -1,19 +1,23 @@
 //! Загрузка треков: скачивание, префетч следующего и запуск загруженного.
 
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::api::{adaptive, Api, Res, StreamUrl, Track};
 use crate::audio::decode::Decoded;
 use crate::audio::stream::Buf;
 use crate::config::log;
-use crate::player::{Audio, Msg, PrefetchKey};
+use crate::player::{Audio, Msg, PrefetchKey, Repeat};
 
 use super::output::NO_OUTPUT;
 use super::Engine;
 
+/// Пауза перед новой попыткой взять следующий трек: 5 с, 10 с и так до двух минут.
+pub(super) fn prefetch_pause(tries: u32) -> Duration {
+    Duration::from_secs((5 << tries.min(5)).min(120))
+}
+
 pub(super) fn load_track(api: &Api, t: &Track, quality: u8) -> Res<Audio> {
-    let quality = adaptive::resolve(quality);
     let link = api.stream_url(&t.id, quality)?;
     if !link.expects_flac() {
         return open_track(api, t, link);
@@ -69,38 +73,74 @@ impl Engine {
         let (Some(api), Some(t)) = (self.api.clone(), self.q.current.clone()) else { return };
         let gen = self.gen;
         let tx = self.tx.clone();
-        let quality = crate::api::QUALITY.load(std::sync::atomic::Ordering::Relaxed);
+        let quality = adaptive::resolve(crate::api::QUALITY.load(std::sync::atomic::Ordering::Relaxed));
         thread::spawn(move || {
             let res = load_track(&api, &t, quality);
             let _ = tx.send(Msg::Audio { gen, res });
         });
     }
 
+    /// Забыть заранее взятый трек вместе с начатой загрузкой: очереди больше нет.
+    pub(super) fn drop_prefetch(&mut self) {
+        self.prefetch = None;
+        self.prefetching = None;
+        self.prefetch_request = self.prefetch_request.wrapping_add(1);
+    }
+
+    /// Очередь изменилась. Загрузку, которую уже ждёт текущий трек, не трогаем.
+    pub(super) fn clear_prefetch(&mut self) {
+        let awaited = !self.loaded
+            && self.q.current.as_ref().zip(self.prefetching.as_ref()).is_some_and(|(t, key)| t.id == key.id);
+        if awaited {
+            self.prefetch = None;
+        } else {
+            self.drop_prefetch();
+        }
+    }
+
+    /// FLAC взяли по быстрой сети, а качать остаток пришлось бы по медленной или лимитной.
+    fn prefetch_too_heavy(&self, key: &PrefetchKey) -> bool {
+        self.prefetch_level == adaptive::LOSSLESS && adaptive::resolve(key.quality) != adaptive::LOSSLESS
+    }
+
     pub(super) fn prefetch_next(&mut self) {
+        if self.paused || self.ynison.remote_pending || self.q.repeat == Repeat::One {
+            return;
+        }
         let near_end = self.near_end();
         // Начало следующего трека едет, как только докачан текущий: у них общий канал.
         if !near_end && !self.current_buf.as_ref().is_some_and(|buf| buf.done()) {
             return;
         }
         let Some(next) = self.q.queue.front() else { return };
-        if let Some((_, (buf, ..))) = self.prefetch.as_ref().filter(|(key, _)| key.matches(&next.id)) {
-            if near_end {
-                buf.release();
+        let next = next.clone();
+        if let Some((key, (buf, ..))) = self.prefetch.as_ref().filter(|(key, _)| key.matches(&next.id)) {
+            if !near_end || !buf.is_held() {
+                return;
             }
-            return;
+            if !self.prefetch_too_heavy(key) {
+                buf.release();
+                return;
+            }
+            self.clear_prefetch();
         }
         if self.prefetching.as_ref().is_some_and(|key| key.matches(&next.id)) {
             return;
         }
         let Some(api) = self.api.clone() else { return };
-        let next = next.clone();
         let key = PrefetchKey::current(&next.id);
+        if self.prefetch_failed.as_ref().is_some_and(|(failed, at, _)| *failed == key && Instant::now() < *at) {
+            return;
+        }
+        self.prefetch = None;
+        let level = adaptive::resolve(key.quality);
+        self.prefetch_level = level;
         self.prefetch_request = self.prefetch_request.wrapping_add(1);
         let request = self.prefetch_request;
         self.prefetching = Some(key.clone());
         let tx = self.tx.clone();
         thread::spawn(move || {
-            let res = load_track(&api, &next, key.quality).inspect(|(buf, ..)| buf.hold());
+            let res = load_track(&api, &next, level).inspect(|(buf, ..)| buf.hold());
             let _ = tx.send(Msg::Prefetch { request, key, res });
         });
     }

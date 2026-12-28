@@ -1,10 +1,14 @@
 //! Чистая логика очереди воспроизведения: шаффл, повторы, история и фильтр треков 18+.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use crate::api::Track;
 
 use super::{After, Repeat, Source};
+
+/// Сколько треков очереди видно на экране.
+const UPCOMING: usize = 30;
 
 /// Перемешивание без лишних зависимостей (xorshift от времени).
 pub fn shuffle<T>(v: &mut [T]) {
@@ -305,8 +309,14 @@ impl QueueState {
         Some(p)
     }
 
-    pub fn upcoming(&self, limit: usize) -> Vec<Track> {
-        self.queue.iter().take(limit).cloned().collect()
+    /// Начало очереди для экрана.
+    pub fn upcoming(&self) -> Arc<[Track]> {
+        self.queue.iter().take(UPCOMING).cloned().collect()
+    }
+
+    /// Показано ли уже это же начало очереди: копировать его на каждый тик незачем.
+    pub fn is_upcoming(&self, shown: &[Track]) -> bool {
+        shown.len() == self.queue.len().min(UPCOMING) && shown.iter().zip(&self.queue).all(|(a, b)| a.id == b.id)
     }
 
     pub fn find_in_wave(&self, track_id: &str) -> Option<Track> {

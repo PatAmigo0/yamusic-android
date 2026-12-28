@@ -30,13 +30,15 @@ impl Speed {
     /// Вниз оценка идёт быстро, вверх медленно: ошибка в большую сторону слышна как пауза.
     pub(crate) fn sample(&self, bytes: u64, took: Duration) {
         let now = (bytes as f64 * 8.0 / took.as_secs_f64().max(1e-3)) as u64;
-        let old = self.bits_per_second.load(Ordering::Relaxed);
-        let next = match old {
-            0 => now,
-            _ if now < old => old.midpoint(now),
-            _ => old + (now - old) / 4,
+        let blend = |old: u64| {
+            let next = match old {
+                0 => now,
+                _ if now < old => old.midpoint(now),
+                _ => old + (now - old) / 4,
+            };
+            next.max(1)
         };
-        self.bits_per_second.store(next.max(1), Ordering::Relaxed);
+        self.bits_per_second.update(Ordering::Relaxed, Ordering::Relaxed, blend);
     }
 
     fn known(&self) -> Option<u64> {

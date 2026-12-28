@@ -83,6 +83,11 @@ pub enum Source {
 }
 
 impl Source {
+    /// То, что уже скачано с music.yandex.ru.
+    pub fn downloaded() -> Source {
+        Source::Web(WebCache { offline: true, ..WebCache::new() })
+    }
+
     pub fn open() -> Source {
         match Asar::open() {
             Some(a) => Source::Asar(a),
@@ -107,6 +112,8 @@ impl Source {
 /// Файлы веб-версии: music.yandex.ru отдаёт те же `/fonts/*.woff` и `/icons/sprite.svg`.
 pub struct WebCache {
     dir: PathBuf,
+    /// Только с диска: в UI-потоке сеть ждать нельзя.
+    offline: bool,
     http: Option<reqwest::blocking::Client>,
 }
 
@@ -114,7 +121,11 @@ const WEB_ORIGIN: &str = "https://music.yandex.ru";
 
 impl WebCache {
     fn new() -> WebCache {
-        WebCache { dir: crate::config::cache_dir().join("assets"), http: None }
+        WebCache { dir: crate::config::cache_dir().join("assets"), offline: false, http: None }
+    }
+
+    fn file(&self, rel: &str) -> PathBuf {
+        self.dir.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR))
     }
 
     fn read(&mut self, path: &str) -> Option<Vec<u8>> {
@@ -122,11 +133,14 @@ impl WebCache {
         if !(rel.starts_with("fonts/") || rel.starts_with("icons/")) || rel.contains("..") {
             return None;
         }
-        let file = self.dir.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let file = self.file(rel);
         if let Ok(b) = std::fs::read(&file) {
             if !b.is_empty() {
                 return Some(b);
             }
+        }
+        if self.offline {
+            return None;
         }
         let http = self.http.get_or_insert_with(|| {
             reqwest::blocking::Client::builder()
@@ -161,6 +175,27 @@ impl WebCache {
         }
         Some(bytes)
     }
+}
+
+/// Шрифты и иконки, которые интерфейс берёт с music.yandex.ru.
+fn web_files() -> impl Iterator<Item = String> {
+    FONTS.iter().map(|name| format!("app/fonts/{name}.woff")).chain(["app/icons/sprite.svg".to_string()])
+}
+
+/// Скачано ли уже всё с music.yandex.ru.
+pub fn web_ready() -> bool {
+    let cache = WebCache::new();
+    web_files().all(|path| path.strip_prefix("app/").is_some_and(|rel| cache.file(rel).exists()))
+}
+
+/// Скачать недостающее, все файлы сразу. Возвращает, всё ли теперь на месте.
+pub fn download_web() -> bool {
+    std::thread::scope(|sc| {
+        for path in web_files() {
+            sc.spawn(move || WebCache::new().read(&path));
+        }
+    });
+    web_ready()
 }
 
 /// WOFF 1.0 → обычный sfnt (TTF/OTF), который понимает fontique.

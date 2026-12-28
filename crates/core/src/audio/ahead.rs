@@ -10,13 +10,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, Thread};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Сэмплов в одной порции.
 const CHUNK: usize = 1024;
-/// Сколько звука держать готовым. Больше — дольше доходят правки эквалайзера. На телефоне
-/// эквалайзера нет, зато система придерживает фоновые потоки и сеть.
-const AHEAD: Duration = if cfg!(target_os = "android") { Duration::from_secs(2) } else { Duration::from_millis(250) };
+/// Сколько звука держать готовым: система придерживает фоновые потоки и сеть.
+const AHEAD: Duration = Duration::from_secs(2);
 /// Сколько звуковой поток ждёт опоздавшую порцию, прежде чем уйти в тишину и копить запас.
 const GRACE: Duration = Duration::from_millis(50);
 
@@ -66,6 +65,7 @@ pub struct Ahead<S> {
     silence: u16,
     silent_frames: u64,
     gap: Arc<Gap>,
+    grace: Duration,
     channels: u16,
     rate: u32,
     total: Option<Duration>,
@@ -73,6 +73,10 @@ pub struct Ahead<S> {
 
 impl<S: Source<Item = f32> + Send + 'static> Ahead<S> {
     pub fn new(inner: S, output_rate: u32, gap: Arc<Gap>) -> Self {
+        Self::with_grace(inner, output_rate, gap, GRACE)
+    }
+
+    fn with_grace(inner: S, output_rate: u32, gap: Arc<Gap>, grace: Duration) -> Self {
         let (channels, total) = (inner.channels(), inner.total_duration());
         let per_sec = output_rate as usize * channels.max(1) as usize;
         let full = (per_sec * AHEAD.as_millis() as usize / 1000 / CHUNK).max(2);
@@ -127,6 +131,7 @@ impl<S: Source<Item = f32> + Send + 'static> Ahead<S> {
             silence: 0,
             silent_frames: 0,
             gap,
+            grace,
             channels,
             rate: output_rate,
             total,
@@ -141,15 +146,16 @@ impl<S> Ahead<S> {
             || self.shared.drained.load(Ordering::SeqCst) == self.shared.gen.load(Ordering::SeqCst) + 1
     }
 
-    /// Следующая порция. Звуковой поток нельзя держать дольше [`GRACE`]: пока он стоит,
+    /// Следующая порция. Звуковой поток нельзя держать дольше `grace`: пока он стоит,
     /// rodio не может ни остановить трек, ни включить другой.
     fn next_chunk(&mut self) -> Next {
         if self.refilling && !self.refilled() {
             return Next::Late;
         }
         self.refilling = false;
+        let deadline = Instant::now() + self.grace;
         loop {
-            let (gen, chunk) = match self.rx.recv_timeout(GRACE) {
+            let (gen, chunk) = match self.rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                 Ok(portion) => portion,
                 Err(RecvTimeoutError::Timeout) => {
                     self.refilling = true;
@@ -238,8 +244,8 @@ impl<S: Source<Item = f32>> Source for Ahead<S> {
         self.at = 0;
         self.ended = false;
         self.refilling = false;
-        self.silence = 0;
         if res.is_ok() {
+            self.silence = 0;
             // После удачной перемотки rodio отсчитывает позицию заново.
             self.silent_frames = 0;
             self.gap.nanos.store(0, Ordering::Relaxed);
@@ -501,6 +507,11 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
 
+    /// Тест читает быстрее, чем играет музыка: вместо тишины ждёт данные сколько нужно.
+    fn patient<S: Source<Item = f32> + Send + 'static>(inner: S, rate: u32) -> Ahead<S> {
+        Ahead::with_grace(inner, rate, Arc::default(), Duration::from_secs(20))
+    }
+
     fn stereo_ramp() -> rodio::buffer::SamplesBuffer<f32> {
         let samples: Vec<_> = (0..4096).flat_map(|frame| {
             let value = frame as f32 / 4096.0;
@@ -513,7 +524,7 @@ mod tests {
     fn resampling_preserves_duration_and_continuity_through_the_queue() {
         for rate in [192_000, 48_000, 44_100, 32_000] {
             let (input, mut queue) = rodio::queue::queue(false);
-            input.append(Ahead::new(stereo_ramp(), rate, Arc::default()));
+            input.append(patient(stereo_ramp(), rate));
             // Очередь забирает первый кадр, пока сообщаются параметры источника.
             let first = queue.next().unwrap();
             let second = queue.next().unwrap();
@@ -556,7 +567,7 @@ mod tests {
     #[test]
     fn resampling_starts_at_the_new_position_after_seek() {
         // Та же частота: фильтр не строится, позиция попадает в тот же сэмпл.
-        let mut source = Ahead::new(stereo_ramp(), 44_100, Arc::default());
+        let mut source = patient(stereo_ramp(), 44_100);
         assert!(source.by_ref().nth(1257).is_some());
         source.try_seek(Duration::from_millis(20)).unwrap();
         let frame = 882.0 / 4096.0;
@@ -572,7 +583,7 @@ mod tests {
             samples.extend([value, value]);
         }
         let stepped = rodio::buffer::SamplesBuffer::new(2, 44_100, samples);
-        let mut source = Ahead::new(stepped, 48_000, Arc::default());
+        let mut source = patient(stepped, 48_000);
         // Доигрываем до постоянного уровня, затем возвращаемся в тишину.
         assert!(source.by_ref().nth(48_000).is_some());
         source.try_seek(Duration::from_millis(100)).unwrap();
@@ -621,7 +632,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
             let samples = rodio::buffer::SamplesBuffer::new(1, 48_000, vec![0.5f32; 16]);
-            let mut src = rodio::source::UniformSourceIterator::<_, f32>::new(Ahead::new(samples, 48_000, Arc::default()), 1, 48_000);
+            let mut src = rodio::source::UniformSourceIterator::<_, f32>::new(patient(samples, 48_000), 1, 48_000);
             assert_eq!(src.by_ref().count(), 16);
             assert_eq!(src.next(), None);
             src.try_seek(Duration::ZERO).unwrap();
@@ -667,7 +678,7 @@ mod tests {
         assert_eq!((heard[0], heard[CHUNK - 1]), (1.0, CHUNK as f32));
 
         // Данных нет: ждём не дольше GRACE, дальше тишина без ожидания.
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         assert!(source.by_ref().take(4800).all(|x| x == 0.0));
         assert!(started.elapsed() < GRACE * 4, "{:?}", started.elapsed());
         assert_eq!(gap.length(), Duration::from_millis(50));
@@ -696,7 +707,7 @@ mod tests {
         assert_eq!(source.next(), Some(0.0));
         allow.send(4).unwrap();
         drop(allow);
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let tail: Vec<f32> = source.by_ref().skip_while(|x| *x == 0.0).collect();
         assert_eq!(tail, [1.0, 2.0, 3.0, 4.0]);
         assert!(started.elapsed() < Duration::from_secs(2));

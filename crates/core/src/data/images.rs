@@ -1,9 +1,10 @@
 //! Фоновая загрузка и декодирование обложек в RGBA без привязки к UI-фреймворку.
 //! Последний запрос обслуживается первым — при прокрутке видимые обложки приходят раньше.
 
+use super::disk::{file_name, DiskCache};
 use crate::config::log;
 use reqwest::blocking::Client;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 const WORKERS: usize = 4;
@@ -46,6 +47,35 @@ pub fn decode(bytes: &[u8], px: u32) -> Option<RgbaImage> {
     Some(RgbaImage { pixels: img.into_raw(), width, height })
 }
 
+/// Сколько места занимают обложки.
+const DISK_LIMIT: u64 = 64 << 20;
+
+fn disk() -> &'static DiskCache {
+    static CACHE: OnceLock<DiskCache> = OnceLock::new();
+    CACHE.get_or_init(|| DiskCache::new(crate::config::cache_dir().join("covers"), DISK_LIMIT))
+}
+
+/// Забыть сохранённые обложки: при выходе из аккаунта.
+pub fn clear_disk() {
+    disk().clear();
+}
+
+/// Файл картинки: с диска, а если его там нет, из сети.
+pub fn load(http: &Client, url: &str) -> Result<Vec<u8>, String> {
+    let name = file_name(&[url.as_bytes()]);
+    if let Some(bytes) = disk().read(&name) {
+        return Ok(bytes);
+    }
+    let epoch = disk().epoch();
+    let resp = http.get(url).send().and_then(|r| r.error_for_status()).and_then(|r| r.bytes());
+    let bytes = resp.map_err(|e| crate::config::chain(&e))?.to_vec();
+    // Аватар по тому же адресу меняется, обложка нет.
+    if !url.contains("/get-yapic/") {
+        disk().write(&name, &bytes, epoch);
+    }
+    Ok(bytes)
+}
+
 fn worker(http: Client, queue: Queue, on_done: OnDone) {
     loop {
         let (key, px) = {
@@ -58,14 +88,7 @@ fn worker(http: Client, queue: Queue, on_done: OnDone) {
             (key, px)
         };
         let src = key.rsplit_once('#').map_or(key.as_str(), |(u, _)| u);
-        let img = http
-            .get(src)
-            .send()
-            .and_then(|r| r.error_for_status())
-            .and_then(|r| r.bytes())
-            .map_err(|e| log(format!("обложка {key}: {}", crate::config::chain(&e))))
-            .ok()
-            .and_then(|b| decode(&b, px));
+        let img = load(&http, src).map_err(|e| log(format!("обложка {key}: {e}"))).ok().and_then(|b| decode(&b, px));
         on_done(key, img);
     }
 }

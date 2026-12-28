@@ -138,6 +138,10 @@ pub(super) fn sign(msg: &str) -> Res<String> {
     Ok(base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes()))
 }
 
+fn network_error(e: &reqwest::Error) -> String {
+    format!("сеть: {}", crate::config::chain(e))
+}
+
 /// Итог потока из `thread::scope`. Паника в нём остаётся паникой.
 pub(super) fn joined<T>(thread: std::thread::ScopedJoinHandle<'_, T>) -> T {
     thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
@@ -370,29 +374,41 @@ impl Api {
     }
 
     pub(super) fn send_text(&self, rb: RequestBuilder) -> Res<(reqwest::StatusCode, String)> {
-        let network = |e: reqwest::Error| format!("сеть: {}", crate::config::chain(&e));
-        let request = rb.build().map_err(network)?;
+        self.execute(rb.build().map_err(|e| network_error(&e))?)
+    }
+
+    fn execute(&self, request: reqwest::blocking::Request) -> Res<(reqwest::StatusCode, String)> {
+        let resp = self.http.execute(request).map_err(|e| network_error(&e))?;
+        let status = resp.status();
+        let text = resp.text().map_err(|e| network_error(&e))?;
+        Ok((status, text))
+    }
+
+    /// Ответ и его JSON. На диск ложится только то, что разобралось: публичный Wi-Fi вместо
+    /// ответа присылает свою страницу входа, и тоже с кодом 200.
+    fn send_json(&self, rb: RequestBuilder) -> Res<(reqwest::StatusCode, String, serde_json::Result<Value>)> {
+        let request = rb.build().map_err(|e| network_error(&e))?;
         let record = match &self.replies {
             Replies::Network => None,
             Replies::Record(store) => Some((store, ReplyKey::new(&self.token, &request))),
             Replies::Replay(store) => {
                 let text = store.read(&ReplyKey::new(&self.token, &request)).ok_or("ответа нет на диске")?;
-                return Ok((reqwest::StatusCode::OK, text));
+                let json = serde_json::from_str(&text);
+                return Ok((reqwest::StatusCode::OK, text, json));
             }
         };
-        let resp = self.http.execute(request).map_err(network)?;
-        let status = resp.status();
-        let text = resp.text().map_err(network)?;
-        if let Some((store, key)) = record.filter(|_| status.is_success()) {
+        let (status, text) = self.execute(request)?;
+        let json = serde_json::from_str(&text);
+        if let Some((store, key)) = record.filter(|_| status.is_success() && json.is_ok()) {
             store.write(&key, &text);
         }
-        Ok((status, text))
+        Ok((status, text, json))
     }
 
     /// Запрос к API, возвращает поле `result`.
     pub(super) fn send(&self, rb: RequestBuilder) -> Res<Value> {
-        let (status, text) = self.send_text(rb)?;
-        let v: Value = serde_json::from_str(&text).map_err(|_| format!("HTTP {status}: {}", short(&text)))?;
+        let (status, text, json) = self.send_json(rb)?;
+        let v = json.map_err(|_| format!("HTTP {status}: {}", short(&text)))?;
         if !status.is_success() {
             let msg = v
                 .pointer("/error/message")
@@ -434,14 +450,14 @@ impl Api {
     }
 
     pub(super) fn send_raw(&self, rb: RequestBuilder) -> Res<Value> {
-        let (status, text) = self.send_text(rb)?;
+        let (status, text, json) = self.send_json(rb)?;
         if !status.is_success() {
             if status.as_u16() == 401 {
                 return Err(format!("нет доступа (HTTP {status}) — токен не подошёл или истёк. {}", short(&text)));
             }
             return Err(format!("HTTP {status}: {}", short(&text)));
         }
-        let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        let v = json.map_err(|e| e.to_string())?;
         Ok(take_result(v).unwrap_or_else(|whole| whole))
     }
 

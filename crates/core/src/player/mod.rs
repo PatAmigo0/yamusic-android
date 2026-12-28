@@ -79,7 +79,7 @@ pub struct Shared {
     pub has_plus: bool,
     pub track: Option<Track>,
     pub source: Source,
-    pub upcoming: Vec<Track>,
+    pub upcoming: Arc<[Track]>,
     pub playing: bool,
     /// Пауза по воле слушателя, а не ожидание следующего трека.
     pub paused: bool,
@@ -271,6 +271,11 @@ impl Player {
 
     pub fn state(&self) -> Shared {
         self.shared.lock().unwrap().clone()
+    }
+
+    /// Id аккаунта; пусто, пока сервер его не назвал.
+    pub fn uid(&self) -> String {
+        self.shared.lock().unwrap().uid.clone()
     }
 
     pub fn is_liked(&self, id: &str) -> bool {

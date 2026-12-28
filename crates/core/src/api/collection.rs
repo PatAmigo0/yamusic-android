@@ -284,7 +284,7 @@ impl Api {
     pub fn playlist(&self, uid: &str, kind: &str) -> Res<(Playlist, Vec<Track>)> {
         let v = self.get(&format!("/users/{uid}/playlists/{kind}"), &[])?;
         let pl = parse_playlist(&v).ok_or("нет данных о плейлисте")?;
-        let items = v.get("tracks").and_then(|t| t.as_array()).cloned().unwrap_or_default();
+        let items = v.get("tracks").and_then(|t| t.as_array()).map(Vec::as_slice).unwrap_or_default();
         let revision = v.get("revision").and_then(Value::as_u64);
         let mut tracks: Vec<Track> = items
             .iter()
@@ -620,14 +620,14 @@ fn liked_tracks_come_in_parallel_batches_and_keep_their_order() {
 #[cfg(test)]
 #[test]
 fn recorded_page_opens_again_without_the_network() {
-    let dir = std::env::temp_dir().join(format!("yamusic-replay-{}", std::process::id()));
-    let store = crate::data::replies::ReplyStore::at(dir.clone(), 1 << 20);
+    use crate::data::{disk, replies::ReplyStore};
+    let dir = disk::TempDir::new("replay");
+    let store = ReplyStore::of(disk::DiskCache::new(dir.0.clone(), 1 << 20));
     let server = SlowServer::start(std::time::Duration::ZERO, |_, _| json!({"summary": {"count": 5}, "tracks": []}));
     assert!(server.api.replaying_from(store.clone()).collection_overview(8).is_err());
     server.api.recording_to(store.clone()).collection_overview(8).unwrap();
     let asked = server.paths().len();
     let again = server.api.replaying_from(store).collection_overview(8).unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(again.likes_count, 5);
     assert_eq!(server.paths().len(), asked);
 }
