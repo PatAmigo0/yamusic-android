@@ -18,11 +18,13 @@ import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 
 /** Плеер в шторке и на экране блокировки. Пока играет музыка, держит процесс на переднем плане. */
@@ -71,6 +73,8 @@ public class MediaService extends Service {
     private static boolean resumeOnGain;
     private static boolean pendingPlay;
     private static BroadcastReceiver noisy;
+    private static PowerManager.WakeLock cpuLock;
+    private static WifiManager.WifiLock wifiLock;
 
     private static final Runnable clearPendingPlay = new Runnable() {
         public void run() {
@@ -126,6 +130,7 @@ public class MediaService extends Service {
                 }
                 notification = null;
                 playing = false;
+                keepAwake(false);
                 abandonFocus();
                 unregisterNoisy();
             }
@@ -273,6 +278,7 @@ public class MediaService extends Service {
             return;
         }
         playing = now;
+        keepAwake(now);
         AudioManager am = app.getSystemService(AudioManager.class);
         if (now) {
             resumeOnGain = false;
@@ -320,6 +326,35 @@ public class MediaService extends Service {
         }
         if (!now) {
             unregisterNoisy();
+        }
+    }
+
+    /** Пока играет музыка, погашенный экран не усыпляет декодер и не замедляет Wi-Fi. */
+    private static void keepAwake(boolean on) {
+        if (cpuLock == null || wifiLock == null) {
+            if (!on || app == null) {
+                return;
+            }
+            PowerManager pm = app.getSystemService(PowerManager.class);
+            WifiManager wm = app.getSystemService(WifiManager.class);
+            if (pm == null || wm == null) {
+                return;
+            }
+            cpuLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "yamusic-rs:playback");
+            cpuLock.setReferenceCounted(false);
+            wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "yamusic-rs:playback");
+            wifiLock.setReferenceCounted(false);
+        }
+        if (on) {
+            cpuLock.acquire();
+            wifiLock.acquire();
+            return;
+        }
+        if (cpuLock.isHeld()) {
+            cpuLock.release();
+        }
+        if (wifiLock.isHeld()) {
+            wifiLock.release();
         }
     }
 

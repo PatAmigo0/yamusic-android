@@ -257,6 +257,7 @@ fn logout(ui: &App, player: &Player) {
     c.forget_refresh();
     c.token_expires = None;
     c.save();
+    yamusic_core::data::replies::clear();
     profile::clear(ui);
     ui.set_tab(0);
     ui.global::<Pages>().set_shown(false);

@@ -78,6 +78,13 @@ enum Key {
     Block(String, String, String),
 }
 
+impl Key {
+    /// Хранить ли страницу на диске. Поиск каждый раз новый.
+    fn is_kept(&self) -> bool {
+        !matches!(self, Key::Search | Key::Results(_))
+    }
+}
+
 /// Что делают кнопки шапки: лайк, трейлер, слушать, поделиться.
 #[derive(Clone, Debug, Default)]
 enum Entity {
@@ -162,6 +169,16 @@ struct PageData {
 impl PageData {
     fn new(title: &str, head: Vec<Block>) -> Self {
         PageData { title: title.to_string(), head: head.into_iter().filter(|b| !b.is_empty()).collect(), ..Default::default() }
+    }
+
+    /// Оставить открытой ту же вкладку, что была у прежней версии страницы.
+    fn keep_tab(&mut self, old: &PageData) {
+        if old.tab < self.tabs.len() {
+            self.tab = old.tab;
+            if let (Some(new), Some(old)) = (self.head.iter_mut().find(|b| b.kind == CHIPS), old.head.iter().find(|b| b.kind == CHIPS)) {
+                new.chip = old.chip;
+            }
+        }
     }
 
     fn visible(&self) -> Vec<&Block> {
@@ -423,16 +440,42 @@ impl St {
         {
             return;
         }
-        let (api, uid) = (self.api.clone(), now::uid());
+        let (api, uid, first_time) = (self.api.clone(), now::uid(), cached.is_none());
         std::thread::spawn(move || {
-            let res = fetch(&api, &uid, &key);
+            if !key.is_kept() {
+                let res = fetch(&api, &uid, &key);
+                let _ = slint::invoke_from_event_loop(move || {
+                    with(|s| s.loaded(id, key, res));
+                });
+                return;
+            }
+            if first_time {
+                if let Ok(saved) = fetch(&api.replaying(), &uid, &key) {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        with(|s| s.show_saved(id, saved));
+                    });
+                }
+            }
+            let res = fetch(&api.recording(), &uid, &key);
             let _ = slint::invoke_from_event_loop(move || {
                 with(|s| s.loaded(id, key, res));
             });
         });
     }
 
+    /// Страница с прошлого раза, пока свежая ещё едет. В `cache` не кладётся: она не свежая.
+    fn show_saved(&mut self, id: u64, saved: PageData) {
+        let Some(e) = self.stack.iter_mut().find(|e| e.id == id && e.data.is_none()) else { return };
+        e.data = Some(saved);
+        if self.stack.last().is_some_and(|e| e.id == id) {
+            self.show();
+        }
+    }
+
     fn loaded(&mut self, id: u64, key: Key, res: Result<PageData, String>) {
+        // Обновление не должно сбивать место и вкладку на странице, которую уже читают.
+        let scroll = self.ui.upgrade().map(|ui| ui.global::<Pages>().get_scroll());
+        let is_top = self.stack.last().is_some_and(|e| e.id == id);
         let Some(e) = self.stack.iter_mut().find(|e| e.id == id) else {
             if let Ok(d) = res {
                 self.cache.insert(key, d);
@@ -442,17 +485,25 @@ impl St {
         match res {
             Ok(d) => {
                 self.cache.insert(key, d.clone());
-                e.data = Some(d);
+                if let Some(old) = e.data.replace(d) {
+                    if let Some(d) = e.data.as_mut() {
+                        d.keep_tab(&old);
+                    }
+                    if let Some(scroll) = scroll.filter(|_| is_top) {
+                        e.scroll = scroll;
+                    }
+                }
                 e.error.clear();
             }
             Err(err) => {
                 log(format!("страница {key:?}: {err}"));
-                if e.data.is_none() {
-                    e.error = format!("Не удалось загрузить: {err}");
+                if e.data.is_some() {
+                    return;
                 }
+                e.error = format!("Не удалось загрузить: {err}");
             }
         }
-        if self.stack.last().is_some_and(|e| e.id == id) {
+        if is_top {
             self.show();
         }
     }
@@ -1342,7 +1393,7 @@ fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String> {
             let b = landing::parse_block("CONCERTS_PERSONAL", &v);
             PageData { has_search: true, ..PageData::new("Концерты рядом", vec![Block::cards(CONCERTS, "Концерты для вас", b.cards)]) }
         }
-        Key::Collection => collection(api, uid)?,
+        Key::Collection => collection(api)?,
         Key::Search => {
             let sug = api.get_raw("/search/suggestions/q2v").unwrap_or_default();
             let suggest: Vec<LCard> = sug
@@ -1382,13 +1433,17 @@ fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String> {
             PageData::new("Об исполнителе", vec![Block { text, ..Block::new(TEXT, "") }])
         }
         Key::Album(id) => {
-            let (a, tracks) = api.album(id)?;
+            let (album, liked) = std::thread::scope(|sc| {
+                let liked = sc.spawn(|| api.liked_album_ids(uid).unwrap_or_default());
+                (api.album(id), liked.join().unwrap_or_default())
+            });
+            let (a, tracks) = album?;
             let year = a.year.map(|y| y.to_string()).unwrap_or_default();
             let sub = [a.artists.clone(), year.clone()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
             let bg = tracks.iter().find_map(|t| t.color);
             // Карточка шапки несёт аватар исполнителя, а для просмотра обложки — исполнителей и год.
             let avatar = LCard { title: a.artists.clone(), subtitle: year, covers: a.artist_cover.iter().cloned().collect(), ..Default::default() };
-            let liked = api.liked_album_ids(uid).is_ok_and(|ids| ids.contains(&a.id));
+            let liked = liked.contains(&a.id);
             let head = Block {
                 subtitle: sub,
                 image: a.cover.clone(),
@@ -1424,9 +1479,13 @@ fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String> {
             d
         }
         Key::Playlist(u, k) => {
-            let (p, tracks) = api.playlist(u, k)?;
+            let (playlist, liked) = std::thread::scope(|sc| {
+                let liked = sc.spawn(|| api.liked_playlist_keys(uid).unwrap_or_default());
+                (api.playlist(u, k), liked.join().unwrap_or_default())
+            });
+            let (p, tracks) = playlist?;
             let sub = [p.owner.clone(), tracks_word(tracks.len() as u64)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-            let liked = api.liked_playlist_keys(uid).is_ok_and(|keys| keys.contains(&format!("playlist:{u}:{k}")));
+            let liked = liked.contains(&format!("playlist:{u}:{k}"));
             let head = Block { subtitle: sub, image: p.covers.first().cloned(), text: likes_text(p.likes), liked, ..Block::new(LIST_HEAD, &p.title) };
             PageData { entity: Entity::Playlist(p.uid.clone(), p.kind.clone()), ..PageData::new(&p.title, vec![head, Block { best: true, ..Block::tracks("", tracks) }]) }
         }
@@ -1576,9 +1635,12 @@ fn likes_text(n: u64) -> String {
     }
 }
 
-fn collection(api: &Api, uid: &str) -> Result<PageData, String> {
-    let c = api.collection(uid, 8)?;
-    let sk = api.get_raw("/landing/skeleton/collection?showWizard=false").unwrap_or_default();
+fn collection(api: &Api) -> Result<PageData, String> {
+    let (overview, sk) = std::thread::scope(|sc| {
+        let sk = sc.spawn(|| api.get_raw("/landing/skeleton/collection?showWizard=false").unwrap_or_default());
+        (api.collection_overview(8), sk.join().unwrap_or_default())
+    });
+    let c = overview?;
     let heart = sk
         .pointer("/blocks/0/data/tabs/0/blocks")
         .and_then(|b| b.as_array())
