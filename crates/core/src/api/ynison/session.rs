@@ -44,6 +44,8 @@ pub(crate) enum Event {
     AuthFailed(String),
     Player(Playing, Change),
     Volume(f32),
+    /// На паузе и без очереди держать соединение незачем.
+    Idle,
     /// После обрыва никто не играет: нужно свежее состояние, чтобы вернуть себе воспроизведение.
     Resync,
 }
@@ -337,6 +339,10 @@ impl Worker {
             if self.pending.done.is_some() {
                 break;
             }
+            if std::mem::take(&mut self.pending.reconnect) {
+                retry = 1;
+                continue;
+            }
             if start.elapsed() >= Duration::from_secs(60) {
                 retry = 1;
             }
@@ -413,7 +419,7 @@ impl Worker {
                     self.volume = v;
                     self.pending.volume = None;
                 }
-                Event::Resync => {}
+                Event::Resync | Event::Idle => {}
             }
             if !self.emit(event) {
                 return Ok(false);
@@ -462,6 +468,10 @@ impl Worker {
                     claimed = true;
                 }
                 send_json(ws, msg)?;
+                if let (None, Some((_, now)), Some(status)) = (&self.pending.queue, &mut self.inflight_queue, self.pending.status) {
+                    // Очередь ещё без ответа: после обрыва она уйдёт снова, и уже с этой паузой.
+                    now.playback = status;
+                }
                 if let Some(now) = self.pending.queue.take() {
                     self.inflight_queue = Some((ts, now));
                     self.sent_queues.push(ts);
@@ -525,7 +535,13 @@ impl Worker {
             match leave {
                 Leave::Open | Leave::SendPause => {
                     let idle = self.queue_version.is_none() && self.inflight_queue.is_none();
-                    if !self.drain() || (idle && self.pending.status.is_some_and(|s| s.paused)) {
+                    if !self.drain() {
+                        return Ok(());
+                    }
+                    if idle && self.pending.status.is_some_and(|s| s.paused) {
+                        if self.pending.done.is_none() {
+                            self.emit(Event::Idle);
+                        }
                         return Ok(());
                     }
                     if self.pending.reconnect {

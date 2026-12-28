@@ -173,7 +173,7 @@ impl Buf {
                                 resp = next;
                                 continue;
                             }
-                            Err(()) => Err(format!("сеть: {e}")),
+                            Err(refused) => Err(refused.unwrap_or_else(|| format!("сеть: {e}"))),
                         }
                     }
                 };
@@ -329,8 +329,9 @@ impl Buf {
     }
 }
 
-/// Ждёт и переоткрывает загрузку с байта `from`. `Err`, если попытки кончились или трек уже не нужен.
-fn reconnect<F>(buf: &Arc<Buf>, reopen: &mut F, from: u64, failures: &mut u32, next_segment: bool) -> Result<(Response, Segment), ()>
+/// Ждёт и переоткрывает загрузку с байта `from`. `Err`, если попытки кончились или трек уже не нужен;
+/// внутри него отказ в доступе, если дело в нём.
+fn reconnect<F>(buf: &Arc<Buf>, reopen: &mut F, from: u64, failures: &mut u32, next_segment: bool) -> Result<(Response, Segment), Option<String>>
 where
     F: FnMut(u64) -> Result<(Response, Segment), String>,
 {
@@ -340,18 +341,18 @@ where
             buf.nap((FIRST_PAUSE * (1 << (*failures - 1).min(4))).min(PAUSE));
         }
         if Arc::strong_count(buf) == 1 {
-            return Err(());
+            return Err(None);
         }
         // Сеть может вернуться и во время самой попытки: тогда следующая пойдёт без паузы.
         buf.state.lock().unwrap().hurry = false;
         match reopen(from) {
             Ok(resp) => return Ok(resp),
             // Токен сменили: с прежним ждать нечего, плеер откроет трек с новым.
-            Err(e) if crate::api::is_auth_error(&e) => return Err(()),
+            Err(e) if crate::api::is_auth_error(&e) => return Err(Some(e)),
             Err(e) => crate::config::log(format!("докачка с {from} байта: {e}")),
         }
     }
-    Err(())
+    Err(None)
 }
 
 /// Файл исчезает сам, когда его закроют, даже если приложение упадёт.

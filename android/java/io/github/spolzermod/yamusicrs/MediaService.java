@@ -235,8 +235,14 @@ public class MediaService extends Service {
         playing = now;
         Awake.setPlaying(app, now);
         if (now) {
-            resumeOnGain = false;
-            if (!AudioFocus.take(app, main, owner)) pause();
+            if (AudioFocus.take(app, main, owner)) {
+                resumeOnGain = false;
+            } else if (resumeOnGain) {
+                // Звонок успел раньше этого обновления: музыка продолжится после него.
+                action(PAUSE);
+            } else {
+                pause();
+            }
             return;
         }
         // Во время звонка наушники тоже могут выдернуть: тогда музыка после него не нужна.

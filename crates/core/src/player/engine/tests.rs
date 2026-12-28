@@ -856,3 +856,16 @@ fn two_pauses_in_a_row_stay_a_pause() {
     e.cmd(Cmd::Pause);
     assert!(e.paused);
 }
+
+#[test]
+fn waiting_seek_is_reported_as_playing() {
+    let mut e = engine_with(&[1]);
+    let (out, _samples) = Output::for_test();
+    let sink = out.sink();
+    sink.pause();
+    e.audio = Some((out, sink));
+    e.loaded = true;
+    e.seek_wait = Some(SeekWait { sec: 50.0, from: 0.0, enough: 0 });
+    let playback = e.playback().unwrap();
+    assert!(!playback.paused && playback.progress_ms == 50_000);
+}

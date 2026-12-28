@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 use yamusic_core::api::landing::{self, LBlock, LCard};
 use yamusic_core::api::{self, Api, Track};
 use yamusic_core::config::log;
+use yamusic_core::data::edits::Edits;
 use yamusic_core::data::save::{list_dir, Naming};
 use yamusic_core::fmt;
 use yamusic_core::player::{After, Cmd, ListKind, Player, Shared, Source};
@@ -44,5 +45,5 @@ use state::*;
 use text::*;
 
 pub use actions::about;
-pub use nav::{clear, online, open, open_artists, source_changed, start};
+pub use nav::{clear, marks_changed, online, open, open_artists, source_changed, start};
 pub use text::tracks_word;

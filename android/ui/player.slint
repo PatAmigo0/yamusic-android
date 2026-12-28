@@ -227,8 +227,9 @@ export component Player inherits Rectangle {
                     width: 52px;
                     height: 52px;
                     clicked => {
-                        root.open = false;
-                        Now.open-artist(-1);
+                        if Now.open-artist(-1) {
+                            root.open = false;
+                        }
                     }
                 }
                 TouchArea {
@@ -237,8 +238,9 @@ export component Player inherits Rectangle {
                     width: controls.width - 92.2px - 111.8px;
                     height: 26px;
                     clicked => {
-                        root.open = false;
-                        Now.open-album();
+                        if Now.open-album() {
+                            root.open = false;
+                        }
                     }
                 }
                 TouchArea {
@@ -247,8 +249,9 @@ export component Player inherits Rectangle {
                     width: controls.width - 92.2px - 111.8px;
                     height: 24px;
                     clicked => {
-                        root.open = false;
-                        Now.open-artist(-1);
+                        if Now.open-artist(-1) {
+                            root.open = false;
+                        }
                     }
                 }
                 HorizontalLayout {
@@ -518,8 +521,9 @@ export component Player inherits Rectangle {
                     }
                     TouchArea {
                         clicked => {
-                            root.open = false;
-                            Now.open-artist(i);
+                            if Now.open-artist(i) {
+                                root.open = false;
+                            }
                         }
                     }
                     Rectangle {
@@ -703,7 +707,7 @@ export component Player inherits Rectangle {
     }
 
     if root.mini && !(root.lyrics-full && Now.has-lyrics) && !root.queue-open: MiniPlayer {
-        fill: Now.bg.mix(#ffffff, 82%);
+        fill: Now.bg.mix(#000000, 78%);
         ink: #fff;
         button: root.tint;
         button-ink: root.ink;
@@ -760,7 +764,7 @@ export component Player inherits Rectangle {
             }
         }
         MiniPlayer {
-            fill: Now.bg.mix(#ffffff, 82%);
+            fill: Now.bg.mix(#000000, 78%);
             ink: #fff;
             button: root.tint;
             button-ink: root.ink;
@@ -894,10 +898,11 @@ export component Player inherits Rectangle {
         width: root.width - 160px;
         height: 48px;
         clicked => {
-            root.queue-open = false;
-            root.lyrics-full = false;
-            root.open = false;
-            Now.open-source();
+            if Now.open-source() {
+                root.queue-open = false;
+                root.lyrics-full = false;
+                root.open = false;
+            }
         }
     }
     Rectangle {

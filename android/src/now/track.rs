@@ -20,7 +20,16 @@ pub fn track_changed(track: Option<&Track>) {
         let Some(ui) = s.ui.upgrade() else { return };
         let now = ui.global::<Now>();
         now.set_has_track(track.is_some());
-        let Some(t) = track else { return };
+        let Some(t) = track else {
+            // Волна ждёт новую пачку: на плашке статус, а не прошлый трек.
+            now.set_title(Default::default());
+            now.set_version(Default::default());
+            now.set_artists(Default::default());
+            now.set_artist(Default::default());
+            now.set_explicit(false);
+            now.set_has_lyrics(false);
+            return clear_details(&now);
+        };
         now.set_title(t.title.clone().into());
         now.set_version(t.version.clone().into());
         now.set_artists(t.artists.clone().into());

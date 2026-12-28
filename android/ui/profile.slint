@@ -289,6 +289,10 @@ component EqSlider inherits Rectangle {
             }
         }
         moved => {
+            // Мышь и перо двигаются и без нажатия.
+            if !self.pressed {
+                return;
+            }
             root.changed(-12 + (1 - max(0, min(1, (self.mouse-y - 8px) / (root.height - 16px)))) * 24);
         }
     }

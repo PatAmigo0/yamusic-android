@@ -33,6 +33,18 @@ impl Session {
     }
 }
 
+/// Выполнить в фоне строго по очереди: лайк и его отмена не должны обогнать друг друга.
+pub(crate) fn in_order(job: impl FnOnce() + Send + 'static) {
+    type Job = Box<dyn FnOnce() + Send>;
+    static QUEUE: std::sync::OnceLock<std::sync::mpsc::Sender<Job>> = std::sync::OnceLock::new();
+    let queue = QUEUE.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Job>();
+        std::thread::spawn(move || rx.into_iter().for_each(|job| job()));
+        tx
+    });
+    let _ = queue.send(Box::new(job));
+}
+
 pub(super) static PLUS_WARNED: AtomicBool = AtomicBool::new(false);
 
 /// Предупредить один раз за сессию, если нет подписки Яндекс Плюс.

@@ -1,6 +1,7 @@
 //! Что известно об играющем треке. Живёт в UI-потоке.
 
 use super::account::load_playlists;
+use yamusic_core::data::edits::Edits;
 use super::*;
 
 /// Сколько плейлистов показывает сам плеер.
@@ -21,6 +22,8 @@ pub(super) struct State {
     pub(super) artists: Vec<String>,
     pub(super) liked_artists: HashSet<String>,
     pub(super) disliked_artists: HashSet<String>,
+    /// Отметки исполнителей, на которые сервер ещё не ответил.
+    pub(super) artist_edits: Edits<artists::Marks>,
     pub(super) similar: Vec<Track>,
     pub(super) playlists: Vec<Playlist>,
     pub(super) playlist_rows: Rc<VecModel<Row>>,
@@ -79,15 +82,11 @@ pub fn clear(ui: &App) {
     track_changed(None);
     NOW.with(|n| *n.borrow_mut() = None);
     let now = ui.global::<Now>();
-    now.set_title(Default::default());
-    now.set_artists(Default::default());
-    now.set_artist(Default::default());
     now.set_playlists(ModelRc::default());
     now.set_devices(ModelRc::default());
     now.set_devices_loading(false);
     now.set_remote_device_active(false);
     now.set_queue(ModelRc::default());
-    clear_details(&now);
 }
 
 pub fn start(ui: &App, api: Arc<Api>, images: Images) {
@@ -116,6 +115,7 @@ pub fn start(ui: &App, api: Arc<Api>, images: Images) {
             artists: Vec::new(),
             liked_artists: HashSet::new(),
             disliked_artists: HashSet::new(),
+            artist_edits: Edits::default(),
             similar: Vec::new(),
             playlists: Vec::new(),
             playlist_rows: Rc::default(),

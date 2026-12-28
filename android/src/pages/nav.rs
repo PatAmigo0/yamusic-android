@@ -26,6 +26,7 @@ pub fn start(ui: &App, api: Arc<Api>, player: Player) {
             search_seq: 0,
             menu_track: None,
             heard: Default::default(),
+            likes: Edits::default(),
         })
     });
     ui.on_tab_clicked(tab);
@@ -166,6 +167,19 @@ pub(super) fn part(shown: i32) -> (usize, usize) {
 pub fn online() {
     retry();
     with(|s| s.reload_images());
+}
+
+/// Отметки исполнителей поменялись не здесь: перерисовать шапку открытой страницы.
+pub fn marks_changed() {
+    with(|s| {
+        let is_artist = s.top().and_then(|e| e.data.as_ref()).is_some_and(|d| matches!(d.entity, Entity::Artist(_)));
+        if is_artist {
+            if let Some(data) = s.stack.last_mut().and_then(|e| e.data.as_mut()) {
+                data.mark_artist();
+            }
+            s.rebuild_block(0);
+        }
+    });
 }
 
 /// Загрузить заново страницу, которая не открылась.

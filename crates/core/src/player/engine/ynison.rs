@@ -54,7 +54,8 @@ impl Engine {
         Some(Playback {
             duration_ms: current.duration_ms,
             progress_ms: ((pos * 1000.0).round() as u64).min(current.duration_ms),
-            paused: self.paused || !self.loaded || self.sink().is_some_and(|s| s.is_paused()),
+            // Перемотка ждёт сеть, но музыка включена: сказать «пауза» значит отдать её другому устройству.
+            paused: self.paused || !self.loaded || self.seek_wait.is_none() && self.sink().is_some_and(|s| s.is_paused()),
         })
     }
 
@@ -216,6 +217,11 @@ impl Engine {
         while let Some(event) = self.ynison.session.as_mut().and_then(Session::poll) {
             match event {
                 Event::Lost => self.lose_ynison(),
+                // Соединение закрылось на паузе само. Успели нажать «Играть»: открываем новое.
+                Event::Idle => {
+                    self.ynison.session = None;
+                    self.publish_start();
+                }
                 Event::AuthFailed(e) => self.fail_auth(e),
                 // Громкостью телефона заправляет система: усиление трека трогать нельзя, вернуть его было бы нечем.
                 Event::Volume(_) if self.ynison.system_volume.is_some() => {}

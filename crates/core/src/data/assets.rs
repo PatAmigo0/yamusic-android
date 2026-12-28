@@ -163,7 +163,7 @@ impl WebCache {
             return None;
         }
         let bytes = resp.bytes().ok()?.to_vec();
-        let ok = if rel.ends_with(".woff") { woff_to_sfnt(&bytes).is_some() } else { bytes.windows(4).take(512).any(|w| w == b"<svg") };
+        let ok = if rel.ends_with(".woff") { woff_to_sfnt(&bytes).is_some() } else { is_sprite(&bytes) };
         if !ok {
             log(format!("ассет {rel}: неожиданный ответ"));
             return None;
@@ -177,6 +177,12 @@ impl WebCache {
         }
         Some(bytes)
     }
+}
+
+/// Спрайт, а не чужая страница со своим логотипом внутри.
+fn is_sprite(bytes: &[u8]) -> bool {
+    let head = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes).trim_ascii_start();
+    (head.starts_with(b"<svg") || head.starts_with(b"<?xml")) && bytes.windows(7).any(|w| w == b"<symbol")
 }
 
 /// Шрифты и иконки, которые интерфейс берёт с music.yandex.ru.

@@ -21,10 +21,8 @@ use std::time::{Duration, Instant};
 use yamusic_core::api::{self, Api, Playlist, SyncLine, Track};
 use yamusic_core::config::{log, Config};
 
-use artists::*;
 use state::*;
 use text::*;
-use track::*;
 
 pub use account::{playlist, reload_playlists, set_uid, uid};
 pub use artists::{artist_disliked, artist_id, artist_liked, toggle_artist, toggle_artist_dislike, toggle_artist_like};

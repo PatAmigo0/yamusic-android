@@ -88,6 +88,11 @@ pub fn load(http: &Client, url: &str) -> Result<Vec<u8>, String> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err("слишком большая картинка".into());
     }
+    // Публичный Wi-Fi отвечает своей страницей с кодом 200: на диске она осталась бы вместо обложки.
+    use image::ImageFormat::{Jpeg, Png, WebP};
+    if !matches!(image::guess_format(&bytes), Ok(Jpeg | Png | WebP)) {
+        return Err("ответ не картинка".into());
+    }
     // Аватар по тому же адресу меняется, обложка нет.
     if !url.contains("/get-yapic/") {
         disk().write(&name, &bytes, epoch);

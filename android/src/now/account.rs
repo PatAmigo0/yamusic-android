@@ -19,19 +19,12 @@ pub fn set_uid(uid: &str) {
             let liked = api.liked_artists(&uid);
             let disliked = api.disliked_artists(&uid);
             session.post(move || {
-                with(|s| {
-                    match liked {
-                        Ok(a) => {
-                            s.liked_artists = a.into_iter().map(|a| a.id).collect();
-                            refresh_liked(s);
-                        }
-                        Err(e) => log(format!("исполнители в коллекции: {e}")),
-                    }
-                    match disliked {
-                        Ok(a) => s.disliked_artists = a.into_iter().map(|a| a.id).collect(),
-                        Err(e) => log(format!("дизлайки исполнителей: {e}")),
-                    }
-                });
+                let ids = |list: api::Res<Vec<api::Artist>>, what: &str| {
+                    list.inspect_err(|e| log(format!("{what}: {e}"))).ok().map(|list| list.into_iter().map(|a| a.id).collect())
+                };
+                let (liked, disliked) = (ids(liked, "исполнители в коллекции"), ids(disliked, "дизлайки исполнителей"));
+                with(|s| s.load_marks(liked, disliked));
+                crate::pages::marks_changed();
             });
         });
     });
@@ -65,5 +58,11 @@ pub fn reload_playlists() {
 
 /// Id аккаунта, а пока сервер не ответил, тот, что был в прошлый раз.
 pub fn uid() -> String {
-    with(|s| if s.uid.is_empty() { s.last_uid.clone() } else { s.uid.clone() }).unwrap_or_default()
+    with(|s| s.uid()).unwrap_or_default()
+}
+
+impl State {
+    pub(super) fn uid(&self) -> String {
+        if self.uid.is_empty() { self.last_uid.clone() } else { self.uid.clone() }
+    }
 }

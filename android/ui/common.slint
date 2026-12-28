@@ -147,10 +147,10 @@ export global Now {
     callback playlists-shown();
     callback start-timer(int, bool);
     callback stop-timer();
-    // -1 — первый исполнитель текущего трека.
-    callback open-artist(int);
-    callback open-album();
-    callback open-source();
+    // -1 — первый исполнитель текущего трека. `false`: открывать нечего.
+    callback open-artist(int) -> bool;
+    callback open-album() -> bool;
+    callback open-source() -> bool;
     // Что играет вместо обычной волны: плейлист, альбом, вайб. Пусто — обычная волна.
     in property <string> pill;
     callback back-to-wave();

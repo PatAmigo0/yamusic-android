@@ -85,7 +85,11 @@ pub(super) fn prow(t: &Track, pos: Option<&String>, best: bool) -> PRow {
 pub(super) fn pblock(b: &Block, rows: Range<usize>, icons: &Icons) -> PBlock {
     let first = rows.start;
     let (cards, rows) = if matches!(b.kind, GRID | ROWS) { (&b.shown_cards()[rows], 0..0) } else { (b.shown_cards(), rows) };
-    let cards: Vec<PCard> = cards.iter().map(|c| pcard(c, icons)).collect();
+    let mut cards: Vec<PCard> = cards.iter().map(|c| pcard(c, icons)).collect();
+    // На карточках новинок текст всегда белый.
+    if b.kind == RELEASES {
+        cards.iter_mut().for_each(|c| c.bg = crate::look::under_white([c.bg.red(), c.bg.green(), c.bg.blue()]));
+    }
     let mut rows: Vec<PRow> = rows.map(|i| prow(&b.tracks[i], b.pos.get(i), b.best)).collect();
     if b.dates {
         let today = chrono::Local::now().date_naive();

@@ -275,25 +275,24 @@ pub(super) fn action(b: usize, n: i32) {
                     Entity::Playlist(u, k) => format!("{u}:{k}"),
                     _ => id.clone(),
                 };
-                let remove = block.liked;
-                let (api, uid, session, page) = (s.api.clone(), now::uid(), Session::now(), e.key.clone());
-                std::thread::spawn(move || {
-                    if let Err(e) = api.like_entity(&uid, what, &key, remove) {
-                        log(format!("лайк: {e}"));
-                        session.post(move || {
-                            crate::toast("Отметка не сохранилась");
-                            with(|s| s.undo_like(&page, b, !remove));
-                        });
-                    }
-                });
-                if let Some(e) = s.stack.last_mut() {
-                    e.liked = Some(!remove);
-                    if let Some(bl) = e.data.as_mut().and_then(|d| Rc::make_mut(d).visible_mut(b)) {
-                        bl.liked = !remove;
-                    }
+                let (liked, uid) = (!block.liked, now::uid());
+                if uid.is_empty() {
+                    return;
                 }
-                s.remember_top();
-                s.rebuild_block(b);
+                let (page, name) = (e.key.clone(), format!("{what}:{key}"));
+                let number = s.likes.start(&name, !liked, liked);
+                s.show_like(&page, b, liked);
+                let (api, session) = (s.api.clone(), Session::now());
+                crate::session::in_order(move || {
+                    let sent = api.like_entity(&uid, what, &key, !liked);
+                    let accepted = sent.inspect_err(|e| log(format!("лайк: {e}"))).is_ok();
+                    session.post(move || {
+                        let back = with(|s| s.likes.finish(&name, number, liked, accepted).inspect(|&saved| s.show_like(&page, b, saved))).flatten();
+                        if back.is_some() {
+                            crate::toast("Отметка не сохранилась");
+                        }
+                    });
+                });
             }
             (6, _) => {
                 let tracks: Vec<Track> = d.tracks().to_vec();

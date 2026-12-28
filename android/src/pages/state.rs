@@ -36,6 +36,8 @@ pub(super) struct St {
     pub(super) menu_track: Option<Track>,
     /// Трек и источник, для которых уже решено, играет ли открытая страница.
     pub(super) heard: (String, Source),
+    /// Лайки альбомов и плейлистов, на которые сервер ещё не ответил.
+    pub(super) likes: Edits<bool>,
 }
 
 thread_local! {
@@ -162,7 +164,8 @@ impl St {
             return;
         };
         // Пока ехали подсказки, начали набирать: на экране уже найденное.
-        let is_searching = key == Key::Search && self.ui.upgrade().is_some_and(|ui| !ui.global::<Pages>().get_query().trim().is_empty());
+        let query = if is_top { self.ui.upgrade().map(|ui| ui.global::<Pages>().get_query()).unwrap_or_default() } else { e.query.clone() };
+        let is_searching = key == Key::Search && !query.trim().is_empty();
         if is_searching {
             if let Ok(d) = res {
                 self.cache.insert(key, Rc::new(d), id);
@@ -303,23 +306,20 @@ impl St {
         }
     }
 
-    /// Сервер лайк не принял: вернуть сердце на странице, где бы она ни была открыта.
-    pub(super) fn undo_like(&mut self, key: &Key, block: usize, liked: bool) {
-        self.serial += 1;
-        let mut kept = self.cache.get(key);
-        for data in self.stack.iter_mut().filter(|e| e.key == *key && e.liked == Some(liked)).filter_map(|e| {
-            e.liked = None;
-            e.data.as_mut()
-        }) {
+    /// Показать лайк на странице, где бы она ни была открыта.
+    pub(super) fn show_like(&mut self, key: &Key, block: usize, liked: bool) {
+        let mark = |data: &mut Rc<PageData>| {
             if let Some(b) = Rc::make_mut(data).visible_mut(block) {
-                b.liked = !liked;
+                b.liked = liked;
             }
-            kept = Some(data.clone());
+        };
+        self.serial += 1;
+        for e in self.stack.iter_mut().filter(|e| e.key == *key) {
+            (e.liked, e.edited) = (Some(liked), self.serial);
+            e.data.as_mut().map(mark);
         }
-        if let Some(mut data) = kept {
-            if let Some(b) = Rc::make_mut(&mut data).visible_mut(block) {
-                b.liked = !liked;
-            }
+        if let Some(mut data) = self.cache.get(key) {
+            mark(&mut data);
             self.cache.update(key.clone(), data, self.serial);
         }
         if self.top().is_some_and(|e| e.key == *key) {

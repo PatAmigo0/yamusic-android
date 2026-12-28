@@ -96,28 +96,30 @@ pub(super) fn bind_player(ui: &App, player: &Player, sleep: &Rc<RefCell<SleepTim
     now.on_like_artist(|i| now::toggle_artist_like(i as usize));
     let p = player.clone();
     now.on_open_artist(move |i| {
-        if i < 0 {
-            pages::open_artists(&p.state().track.map(|t| t.artist_list).unwrap_or_default());
-        } else if let Some(id) = now::artist_id(i) {
-            pages::open(&format!("artist:{id}"));
+        if i >= 0 {
+            let id = now::artist_id(i);
+            return id.inspect(|id| pages::open(&format!("artist:{id}"))).is_some();
         }
+        let artists = p.state().track.map(|t| t.artist_list).unwrap_or_default();
+        pages::open_artists(&artists);
+        artists.iter().any(|a| !a.id.is_empty())
     });
     let p = player.clone();
     now.on_open_album(move || {
-        if let Some(a) = p.state().track.and_then(|t| t.album_id) {
-            pages::open(&format!("album:{a}"));
-        }
+        let album = p.state().track.and_then(|t| t.album_id);
+        album.inspect(|a| pages::open(&format!("album:{a}"))).is_some()
     });
     let p = player.clone();
     now.on_open_source(move || {
-        let Source::List { kind, id, .. } = p.state().source else { return };
+        let Source::List { kind, id, .. } = p.state().source else { return false };
         match kind {
             ListKind::Album => pages::open(&format!("album:{id}")),
             ListKind::Playlist => pages::open(&format!("playlist:{id}")),
             ListKind::Artist => pages::open(&format!("artist:{id}")),
             ListKind::Likes => pages::open("likes:"),
-            ListKind::Tracks => {}
+            ListKind::Tracks => return false,
         }
+        true
     });
     let p = player.clone();
     now.on_back_to_wave(move || {
@@ -155,27 +157,29 @@ pub(super) fn bind_player(ui: &App, player: &Player, sleep: &Rc<RefCell<SleepTim
     now.on_load_devices(now::load_devices);
     let p = player.clone();
     now.on_select_device(move |i| {
-        let session = Session::now();
-        if i < 0 {
-            p.send(Cmd::TransferDevice(
-                None,
-                Box::new(move |res| match res {
-                    Ok(()) => session.post(|| now::mark_active_device(None)),
-                    Err(e) => toast(format!("Не удалось переключить: {e}")),
-                }),
-            ));
+        // Ответ на прошлый выбор не должен перебить новый.
+        thread_local!(static PICKED: Cell<u64> = const { Cell::new(0) });
+        let picked = PICKED.get() + 1;
+        PICKED.set(picked);
+        let dev = if i < 0 { None } else { now::device(i as usize) };
+        if i >= 0 && dev.is_none() {
             return;
         }
-        let Some(dev) = now::device(i as usize) else { return };
-        let (id, title) = (dev.id, dev.title);
+        let (id, title) = dev.map(|d| (d.id, d.title)).unzip();
+        let session = Session::now();
         p.send(Cmd::TransferDevice(
-            Some(id.clone()),
-            Box::new(move |res| match res {
-                Ok(()) => {
-                    toast(format!("Воспроизведение переведено на «{title}»"));
-                    session.post(move || now::mark_active_device(Some(&id)));
-                }
-                Err(e) => toast(format!("Не удалось переключить: {e}")),
+            id.clone(),
+            Box::new(move |res| {
+                session.post(move || match res {
+                    _ if PICKED.get() != picked => {}
+                    Ok(()) => {
+                        if let Some(title) = title {
+                            toast(format!("Воспроизведение переведено на «{title}»"));
+                        }
+                        now::mark_active_device(id.as_deref());
+                    }
+                    Err(e) => toast(format!("Не удалось переключить: {e}")),
+                })
             }),
         ));
     });
@@ -213,12 +217,9 @@ pub(super) fn tick_sleep(ui: &App, player: &Player, s: &Shared, sleep: &RefCell<
     };
     if at.is_some() && left <= 0.0 {
         // Следующий трек мог ещё не загрузиться: остановить нужно и его.
-        if s.paused {
-            // Музыку прервал звонок: после него она бы заиграла снова.
-            media::forget_resume();
-        } else {
-            player.send(Cmd::Pause);
-        }
+        // Музыку мог прервать звонок: после него она бы заиграла снова.
+        media::forget_resume();
+        player.send(Cmd::Pause);
         sleep.take();
     }
     now.set_timer_on(left > 0.0);

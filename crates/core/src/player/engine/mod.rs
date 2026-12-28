@@ -42,7 +42,7 @@ fn account_pause(tries: u32) -> Duration {
 }
 
 /// Пауза перед новым запросом треков волны: 5 с, 10 с и так до пяти минут, а пока их ждут, до тридцати секунд.
-fn batch_pause(tries: u32, awaited: bool) -> Duration {
+pub(super) fn batch_pause(tries: u32, awaited: bool) -> Duration {
     Duration::from_secs((5 << tries.min(6)).min(if awaited { 30 } else { 300 }))
 }
 
@@ -533,7 +533,10 @@ impl Engine {
             Msg::Wake => {}
             Msg::Resume(gen, _) if gen != self.gen => {}
             Msg::Resume(_, res) => match res {
-                Ok(Some(r)) if self.paused && self.q.current.is_none() => drop(self.apply_resume(r, true)),
+                // Пока спрашивали, могли выбрать другую волну: её не трогаем.
+                Ok(Some(r)) if self.paused && self.q.current.is_none() && self.q.source == Source::Wave && !self.wave.fetching => {
+                    self.apply_resume(r, true);
+                }
                 Ok(_) => self.fetch_batch(),
                 Err(e) => {
                     log(format!("продолжение: {e}"));

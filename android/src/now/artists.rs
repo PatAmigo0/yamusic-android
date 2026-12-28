@@ -18,67 +18,88 @@ pub fn toggle_artist_like(i: usize) {
     }
 }
 
-/// Лайк исполнителя по id; возвращает, лайкнут ли он теперь.
-pub fn toggle_artist(id: &str) -> bool {
-    with(|s| {
-        let id = id.to_string();
-        let remove = !s.liked_artists.insert(id.clone());
-        if remove {
-            s.liked_artists.remove(&id);
-        } else {
-            s.disliked_artists.remove(&id);
-        }
-        refresh_liked(s);
-        let (api, uid, session) = (s.api.clone(), s.uid.clone(), Session::now());
-        std::thread::spawn(move || {
-            if let Err(e) = api.like_entity(&uid, "artists", &id, remove) {
-                log(format!("лайк исполнителя: {e}"));
-                session.post(move || undo(|s| &mut s.liked_artists, id, remove));
-            }
-        });
-        !remove
-    })
-    .unwrap_or(false)
+/// Лайк исполнителя по id. Снимает «Не нравится».
+pub fn toggle_artist(id: &str) {
+    mark(id, false);
 }
 
 pub fn artist_disliked(id: &str) -> bool {
     with(|s| s.disliked_artists.contains(id)).unwrap_or(false)
 }
 
-/// Дизлайк исполнителя по id; возвращает, стоит ли он теперь. Дизлайк снимает лайк.
-pub fn toggle_artist_dislike(id: &str) -> bool {
-    with(|s| {
-        let id = id.to_string();
-        let remove = !s.disliked_artists.insert(id.clone());
-        if remove {
-            s.disliked_artists.remove(&id);
-        } else if s.liked_artists.remove(&id) {
-            refresh_liked(s);
-        }
-        let (api, uid, session) = (s.api.clone(), s.uid.clone(), Session::now());
-        std::thread::spawn(move || {
-            if let Err(e) = api.dislike_artist(&uid, &id, remove) {
-                log(format!("дизлайк исполнителя: {e}"));
-                session.post(move || undo(|s| &mut s.disliked_artists, id, remove));
-            }
-        });
-        !remove
-    })
-    .unwrap_or(false)
+/// Дизлайк исполнителя по id. Снимает лайк.
+pub fn toggle_artist_dislike(id: &str) {
+    mark(id, true);
 }
 
-/// Сервер отметку не принял: на экране снова то, что было.
-fn undo(marks: fn(&mut State) -> &mut HashSet<String>, id: String, was_marked: bool) {
-    crate::toast("Отметка не сохранилась");
+/// Лайк и дизлайк исполнителя.
+pub(super) type Marks = (bool, bool);
+
+/// Поставить или снять отметку: на экране сразу, на сервере по очереди. Лайк и дизлайк исключают друг
+/// друга, вторую отметку сервер снимает сам.
+fn mark(id: &str, dislike: bool) {
+    let id = id.to_string();
     with(|s| {
-        let marks = marks(s);
-        if was_marked {
-            marks.insert(id);
-        } else {
-            marks.remove(&id);
+        let uid = s.uid();
+        if uid.is_empty() {
+            return;
         }
-        refresh_liked(s);
+        let before = s.marks(&id);
+        let after = match (before, dislike) {
+            ((liked, true), true) => (liked, false),
+            ((true, disliked), false) => (false, disliked),
+            (_, true) => (false, true),
+            (_, false) => (true, false),
+        };
+        let number = s.artist_edits.start(&id, before, after);
+        s.set_marks(&id, after);
+        let (api, session) = (s.api.clone(), Session::now());
+        crate::session::in_order(move || {
+            let sent = if dislike { api.dislike_artist(&uid, &id, !after.1) } else { api.like_entity(&uid, "artists", &id, !after.0) };
+            let accepted = sent.inspect_err(|e| log(format!("отметка исполнителя: {e}"))).is_ok();
+            session.post(move || finish(&id, number, after, accepted));
+        });
     });
+}
+
+fn finish(id: &str, number: u64, sent: Marks, accepted: bool) {
+    let back = with(|s| s.artist_edits.finish(id, number, sent, accepted).inspect(|&saved| s.set_marks(id, saved))).flatten();
+    if back.is_some() {
+        crate::toast("Отметка не сохранилась");
+        crate::pages::marks_changed();
+    }
+}
+
+impl State {
+    fn marks(&self, id: &str) -> Marks {
+        (self.liked_artists.contains(id), self.disliked_artists.contains(id))
+    }
+
+    fn set_marks(&mut self, id: &str, (liked, disliked): Marks) {
+        for (set, on) in [(&mut self.liked_artists, liked), (&mut self.disliked_artists, disliked)] {
+            if on {
+                set.insert(id.to_string());
+            } else {
+                set.remove(id);
+            }
+        }
+        refresh_liked(self);
+    }
+
+    /// Списки с сервера; отметки, которые ещё едут, новее их.
+    pub(super) fn load_marks(&mut self, liked: Option<HashSet<String>>, disliked: Option<HashSet<String>>) {
+        if let Some(liked) = liked {
+            self.liked_artists = liked;
+        }
+        if let Some(disliked) = disliked {
+            self.disliked_artists = disliked;
+        }
+        let waiting: Vec<(String, Marks)> = self.artist_edits.waiting().map(|(id, marks)| (id.to_string(), marks)).collect();
+        for (id, marks) in waiting {
+            self.set_marks(&id, marks);
+        }
+        refresh_liked(self);
+    }
 }
 
 pub(super) fn refresh_liked(s: &State) {
