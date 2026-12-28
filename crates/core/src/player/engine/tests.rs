@@ -137,6 +137,30 @@ fn next_track_waits_after_a_failure_and_is_skipped_when_not_needed() {
 }
 
 #[test]
+fn lost_network_keeps_the_track_and_tries_again() {
+    let mut engine = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
+    engine.api = Some(Api::local_server("http://127.0.0.1:1".into()));
+    engine.q.current = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "track"}));
+    engine.paused = false;
+    engine.on_load_error("download-info: сеть: нет маршрута".into());
+    assert_eq!(engine.q.current.as_ref().unwrap().id, "7");
+    assert!(engine.sh().loading && engine.errors_in_row == 0);
+    engine.retry_load();
+    assert!(engine.load_retry.is_some(), "попытка раньше времени");
+    engine.load_retry = Some(Instant::now());
+    engine.paused = true;
+    engine.retry_load();
+    assert!(engine.load_retry.is_some(), "на паузе не пробуем");
+    engine.paused = false;
+    engine.retry_load();
+    assert!(engine.load_retry.is_none());
+
+    // Другая ошибка трека по-прежнему ведёт к следующему.
+    engine.on_load_error("не удалось декодировать".into());
+    assert_eq!(engine.errors_in_row, 1);
+}
+
+#[test]
 fn superseded_prefetch_starts_a_new_worker() {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;

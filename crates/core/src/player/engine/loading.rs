@@ -12,6 +12,16 @@ use crate::player::{Audio, Msg, PrefetchKey, Repeat};
 use super::output::NO_OUTPUT;
 use super::Engine;
 
+/// С этого начинаются ошибки соединения в `Api` и в [`Buf`].
+pub(super) const NETWORK: &str = "сеть:";
+/// Сколько раз пробовать снова: вместе с паузами около десяти минут.
+const NETWORK_TRIES: u32 = 24;
+
+/// Пауза перед новой попыткой загрузить текущий трек: 2 с, 4 с и так до тридцати.
+fn network_pause(tries: u32) -> Duration {
+    Duration::from_secs((2 << tries.min(4)).min(30))
+}
+
 /// FLAC взяли по быстрой сети, а качать остаток пришлось бы по медленной или лимитной.
 fn too_heavy(key: &PrefetchKey, (buf, _, format): &Audio) -> bool {
     format == "FLAC" && buf.is_held() && adaptive::resolve(key.quality) != adaptive::LOSSLESS
@@ -46,6 +56,8 @@ impl Engine {
     pub(super) fn start_current(&mut self) {
         self.gen += 1;
         self.loaded = false;
+        self.load_retry = None;
+        self.load_tries = 0;
         self.ynison.seek_due = None;
         self.wave.listen = None;
         self.current_buf = None;
@@ -185,6 +197,7 @@ impl Engine {
         self.current_buf = Some(buf);
         self.sh().format = format;
         self.loaded = true;
+        self.load_tries = 0;
         self.sh().loading = false;
         if let Some(l) = self.wave.listen.as_mut().filter(|_| !paused) {
             l.go();
@@ -208,10 +221,38 @@ impl Engine {
         self.prefetch_next();
     }
 
+    /// Сети нет: трек остаётся текущим и загрузится, когда она вернётся. `false`: ждём уже слишком долго.
+    fn wait_for_network(&mut self) -> bool {
+        if self.load_tries >= NETWORK_TRIES || self.q.current.is_none() {
+            return false;
+        }
+        if self.load_tries == 0 {
+            self.error("Нет сети. Музыка продолжится, когда она появится");
+        }
+        self.stop_audio();
+        self.load_retry = Some(Instant::now() + network_pause(self.load_tries));
+        self.load_tries += 1;
+        self.sh().loading = true;
+        true
+    }
+
+    /// Пора ли пробовать ещё раз. На паузе не пробуем: сеть сейчас никому не нужна.
+    pub(super) fn retry_load(&mut self) {
+        if self.paused || self.loaded || self.load_retry.is_none_or(|at| Instant::now() < at) {
+            return;
+        }
+        self.load_retry = None;
+        self.start_download();
+    }
+
     pub(super) fn on_load_error(&mut self, e: String) {
         if crate::api::is_auth_error(&e) {
             self.wave.listen = None;
             self.fail_auth(e);
+            return;
+        }
+        if e.contains(NETWORK) && self.wait_for_network() {
+            log(format!("трек ждёт сеть: {e}"));
             return;
         }
         self.errors_in_row += 1;

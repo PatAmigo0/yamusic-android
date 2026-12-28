@@ -95,6 +95,9 @@ pub(super) struct Engine {
     /// Следующий трек не загрузился: когда пробовать снова и какая это попытка.
     prefetch_failed: Option<(PrefetchKey, Instant, u32)>,
     errors_in_row: u32,
+    /// Когда снова пробовать загрузить текущий трек и сколько раз сеть уже подвела.
+    load_retry: Option<Instant>,
+    load_tries: u32,
     was_playing: bool,
     handled_seek: u64,
 }
@@ -150,6 +153,8 @@ impl Engine {
             prefetch_request: 0,
             prefetch_failed: None,
             errors_in_row: 0,
+            load_retry: None,
+            load_tries: 0,
             was_playing: false,
             handled_seek: 0,
             fade_out: Arc::default(),
@@ -292,6 +297,7 @@ impl Engine {
         self.check_output();
         self.check_broken();
         self.check_stall();
+        self.retry_load();
         self.tick_ynison();
         let playing = self.loaded && !self.paused;
         if playing && self.progress_at.elapsed() >= progress::PROGRESS_EVERY {
@@ -345,6 +351,10 @@ impl Engine {
 
     pub(super) fn finish_track(&mut self) {
         if let Some(error) = self.current_buf.as_ref().and_then(|buf| buf.error()) {
+            if error.contains(loading::NETWORK) {
+                // Трек дождётся сети и продолжится с этого места.
+                self.resume_at = self.q.current.as_ref().map(|t| (t.id.clone(), self.pos()));
+            }
             self.stop_audio();
             self.on_load_error(error);
             return;

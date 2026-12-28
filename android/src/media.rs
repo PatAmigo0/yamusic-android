@@ -1,5 +1,6 @@
 //! Плеер в шторке уведомлений и на экране блокировки. Саму шторку ведёт MediaService.java.
 
+use yamusic_core::api::Track;
 use yamusic_core::config::log;
 use yamusic_core::data::images;
 use yamusic_core::player::{Cmd, Player};
@@ -58,6 +59,7 @@ pub fn start(player: Player) {
         let mut shown: Option<Shown> = None;
         // У какого трека обложка уже дошла до Java.
         let mut cover_of: Option<String> = None;
+        let mut last: Option<Track> = None;
         // Для какого трека обложку уже запросили: после неудачи не долбим сеть.
         let mut asked_for = String::new();
         while rx.recv().is_ok() {
@@ -68,13 +70,16 @@ pub fn start(player: Player) {
             // Следующий трек ещё качается: для шторки и блокировки сна это та же музыка, а не пауза.
             let buffering = s.loading && !s.paused && !s.playing;
             let playing = s.playing || buffering;
-            let Some(t) = s.track else {
+            // Волна ждёт новую пачку: трека ещё нет, но убрать шторку значит лишиться переднего
+            // плана, и система вправе закрыть приложение.
+            let Some(t) = s.track.or_else(|| last.take().filter(|_| s.loading)) else {
                 if shown.take().is_some() {
                     cover_of = None;
                     hide();
                 }
                 continue;
             };
+            last = Some(t.clone());
             // Шторку оригинал показывает, только когда музыку включили.
             if shown.is_none() && !playing {
                 continue;

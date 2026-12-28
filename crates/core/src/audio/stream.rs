@@ -299,7 +299,7 @@ impl Buf {
             let (next, t) = self.cv.wait_timeout(st, STALL).unwrap();
             st = next;
             if t.timed_out() && st.have <= pos && !st.done {
-                return Err(io::Error::new(io::ErrorKind::TimedOut, "трек перестал загружаться"));
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "сеть: трек перестал загружаться"));
             }
         }
         Ok(st)
