@@ -137,12 +137,13 @@ export component WaveSeek inherits TouchArea {
     Rectangle {
         x: 0;
         width: max(0px, root.at - 6px);
-        height: 20px;
+        height: 24px;
         clip: true;
         Path {
             x: 0;
             width: T.wave-width;
-            height: 20px;
+            // Slint вписывает контур вместе с толщиной линии: без запаса он сжался бы и уехал к середине.
+            height: 24px;
             viewbox-width: T.wave-width / 1px;
             viewbox-height: 20;
             stroke: root.ink;

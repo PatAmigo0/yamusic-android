@@ -60,6 +60,11 @@ export component Player inherits Rectangle {
     in-out property <bool> lyrics-full;
     in-out property <bool> queue-open;
     changed queue-open => { Now.queue-toggled(root.queue-open); }
+    changed open => {
+        if self.open {
+            flick.content-y = 0;
+        }
+    }
     // У следующего трека текста может не быть: закрытый им экран не должен всплыть потом.
     property <bool> has-lyrics: Now.has-lyrics;
     changed has-lyrics => {

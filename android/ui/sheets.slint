@@ -1,6 +1,6 @@
 // Шторки плеера на светлом фоне: меню трека, настройки звука, таймер сна.
 
-import { Now, Sheet, Cover, QualityOption, DeviceIcon, T } from "common.slint";
+import { Now, Sheet, Cover, QualityOption, DeviceIcon, T, FillButton, Press, Toggle, TextButton } from "common.slint";
 import { Pages } from "pages.slint";
 
 component MenuItem inherits Rectangle {
@@ -9,6 +9,15 @@ component MenuItem inherits Rectangle {
     in property <bool> grey;
     callback clicked();
     height: 48px;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    Press {
+        x: 8px;
+        width: root.width - 16px;
+        border-radius: 16px;
+        pressed: ta.pressed;
+    }
     Image {
         x: 22.4px;
         width: 24px;
@@ -23,7 +32,7 @@ component MenuItem inherits Rectangle {
         font-size: 17px;
         vertical-alignment: center;
     }
-    TouchArea {
+    ta := TouchArea {
         clicked => { root.clicked(); }
     }
 }
@@ -31,34 +40,30 @@ component MenuItem inherits Rectangle {
 component RoundItem inherits Rectangle {
     in property <image> icon;
     in property <string> text;
-    in property <color> tint: T.fg.with-alpha(0.90);
+    in property <bool> on;
     callback clicked();
     width: 96px;
     height: 112px;
-    Rectangle {
+    FillButton {
         x: 16px;
         y: 0;
         width: 64px;
         height: 64px;
-        border-radius: 32px;
-        background: T.c.second;
-        Image {
-            width: 28px;
-            height: 28px;
-            source: root.icon;
-            colorize: root.tint;
-        }
+        icon: root.icon;
+        icon-size: 28px;
+        label: root.text;
+        on: root.on;
+        clicked => { root.clicked(); }
     }
     Text {
         y: 76px;
         width: parent.width;
         text: root.text;
         color: T.fg.with-alpha(0.90);
-        font-size: 15px;
+        font-size: 14px;
+        font-weight: 500;
         horizontal-alignment: center;
-    }
-    TouchArea {
-        clicked => { root.clicked(); }
+        overflow: elide;
     }
 }
 
@@ -71,7 +76,7 @@ export component TrackSheet inherits Sheet {
         y: 38.4px;
         width: 80px;
         height: 80px;
-        radius: 8px;
+        radius: 20px;
         source: Pages.menu-track.cover;
     }
     Text {
@@ -98,14 +103,14 @@ export component TrackSheet inherits Sheet {
         y: 140px;
         width: parent.width - 32px;
         height: 64px;
-        border-radius: 16px;
+        border-radius: T.round-card;
         clip: true;
-        background: @linear-gradient(170deg, #2b2626 0%, #110f0f 50%, #3a3535 100%);
+        background: T.c.box;
         Text {
             y: 10px;
             width: parent.width;
             text: "Моя волна по треку";
-            color: #ffffffb3;
+            color: T.c.on-box.with-alpha(0.75);
             font-size: 15px;
             font-weight: 500;
             horizontal-alignment: center;
@@ -120,11 +125,11 @@ export component TrackSheet inherits Sheet {
                 width: 20px;
                 height: 20px;
                 source: Now.icons.play-small;
-                colorize: #fff;
+                colorize: T.c.on-box;
             }
             Text {
                 text: Pages.menu-track.title;
-                color: #fff;
+                color: T.c.on-box;
                 font-family: "YS Music Headline";
                 font-weight: 700;
                 font-size: 21px;
@@ -143,7 +148,7 @@ export component TrackSheet inherits Sheet {
         x: parent.width / 2 - 144px;
         y: 232px;
         icon: Pages.menu-liked ? Now.icons.liked : Now.icons.like;
-        tint: Pages.menu-liked ? #f2c200 : T.fg.with-alpha(0.90);
+        on: Pages.menu-liked;
         text: "Нравится";
         clicked => { Pages.menu-action(1); }
     }
@@ -410,7 +415,7 @@ export component MenuSheet inherits Sheet {
         y: 38.4px;
         width: 80px;
         height: 80px;
-        radius: 8px;
+        radius: 20px;
         source: Now.cover;
     }
     Text {
@@ -452,9 +457,9 @@ export component MenuSheet inherits Sheet {
         y: 203.3px;
         width: parent.width - 32px;
         height: 64px;
-        border-radius: 16px;
+        border-radius: T.round-card;
         clip: true;
-        background: @linear-gradient(170deg, #2b2626 0%, #110f0f 50%, #3a3535 100%);
+        background: T.c.box;
         Rectangle {
             x: parent.width * 0.5;
             y: 24px;
@@ -467,7 +472,7 @@ export component MenuSheet inherits Sheet {
             y: 10px;
             width: parent.width;
             text: "Моя волна по треку";
-            color: #ffffffb3;
+            color: T.c.on-box.with-alpha(0.75);
             font-size: 15px;
             font-weight: 500;
             horizontal-alignment: center;
@@ -482,11 +487,11 @@ export component MenuSheet inherits Sheet {
                 width: 20px;
                 height: 20px;
                 source: Now.icons.play-small;
-                colorize: #fff;
+                colorize: T.c.on-box;
             }
             Text {
                 text: Now.title;
-                color: #fff;
+                color: T.c.on-box;
                 font-family: "YS Music Headline";
                 font-weight: 700;
                 font-size: 21px;
@@ -505,7 +510,7 @@ export component MenuSheet inherits Sheet {
         x: parent.width / 2 - 96px;
         y: 307.4px;
         icon: Now.liked ? Now.icons.liked : Now.icons.like;
-        tint: Now.liked ? #f2c200 : T.fg.with-alpha(0.90);
+        on: Now.liked;
         text: "Нравится";
         clicked => { Now.like(); }
     }
@@ -830,28 +835,10 @@ export component TimerSheet inherits Sheet {
         color: T.fg.with-alpha(0.90);
         font-size: 16px;
     }
-    Rectangle {
-        x: parent.width - 54px;
-        y: 117px;
-        width: 34px;
-        height: 24px;
-        Rectangle {
-            y: 5px;
-            height: 14px;
-            border-radius: 7px;
-            background: root.end-of-track ? T.fg.with-alpha(0.70) : T.fg.with-alpha(0.30);
-        }
-        Rectangle {
-            x: root.end-of-track ? parent.width - self.width : 0;
-            animate x { duration: 150ms; }
-            width: 22px;
-            height: 22px;
-            y: 1px;
-            border-radius: 11px;
-            background: #fff;
-            drop-shadow-blur: 3px;
-            drop-shadow-color: #0000004d;
-        }
+    Toggle {
+        x: parent.width - 68px;
+        y: 112px;
+        on: root.end-of-track;
         TouchArea {
             clicked => { root.end-of-track = !root.end-of-track; }
         }
@@ -977,27 +964,17 @@ export component TimerSheet inherits Sheet {
         }
     }
 
-    Rectangle {
-        x: (parent.width - 253px) / 2;
-        y: 523px;
-        width: 253px;
-        height: 47px;
-        border-radius: 23.5px;
-        background: T.c.primary;
-        Text {
-            text: Now.timer-on ? "Остановить" : "Запустить";
-            color: T.c.on-primary;
-            font-size: 17px;
-            font-weight: 500;
-        }
-        go := TouchArea {
-            clicked => {
-                if Now.timer-on {
-                    Now.stop-timer();
-                } else if root.end-of-track || root.minutes > 0 {
-                    Now.start-timer(root.minutes, root.end-of-track);
-                    root.open = false;
-                }
+    TextButton {
+        x: 16px;
+        y: 518px;
+        width: parent.width - 32px;
+        text: Now.timer-on ? "Остановить" : "Запустить";
+        clicked => {
+            if Now.timer-on {
+                Now.stop-timer();
+            } else if root.end-of-track || root.minutes > 0 {
+                Now.start-timer(root.minutes, root.end-of-track);
+                root.open = false;
             }
         }
     }
