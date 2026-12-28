@@ -278,14 +278,14 @@ export component Sheet inherits Rectangle {
     in-out property <bool> open;
     in property <length> panel-height;
     in property <color> panel-color: T.sheet;
-    // Пока палец крутит что-то внутри, шторку вниз не тянем.
-    in property <bool> swipe-enabled: true;
+    // Какую часть шторки сверху можно тянуть вниз: ниже может стоять то, что крутят пальцем.
+    in property <length> swipe-zone: 10000px;
     visible: root.open || panel.y < root.height - 1px;
     // Насколько шторку утянули пальцем вниз.
     property <length> drag: swipe.swiping ? max(0px, swipe.current-position.y - swipe.pressed-position.y) : 0px;
 
     swipe := SwipeGestureHandler {
-        handle-swipe-down: root.open && root.swipe-enabled && list.content-y >= 0;
+        handle-swipe-down: root.open && list.content-y >= 0 && self.pressed-position.y < panel.y + root.swipe-zone;
         swiped => {
             if self.current-position.y - self.pressed-position.y > min(120px, panel.height / 4) {
                 root.open = false;

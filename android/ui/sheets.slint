@@ -773,7 +773,7 @@ export component DevicesSheet inherits Sheet {
 }
 
 export component TimerSheet inherits Sheet {
-    swipe-enabled: !dial.pressed;
+    swipe-zone: 150px;
     in-out property <int> minutes: 30;
     in-out property <bool> end-of-track;
     // Центр циферблата и радиусы кольца и подписей.
@@ -882,7 +882,7 @@ export component TimerSheet inherits Sheet {
         horizontal-alignment: center;
         vertical-alignment: center;
     }
-    dial := TouchArea {
+    TouchArea {
         x: root.cx - root.r - 40px;
         y: root.cy - root.r - 40px;
         width: 2 * root.r + 80px;
