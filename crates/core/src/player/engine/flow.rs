@@ -131,6 +131,7 @@ impl Engine {
             self.clear_prefetch();
         }
         if skip_current {
+            self.ynison.cancel_remote();
             if self.q.queue.is_empty() {
                 self.publish_end(false);
             }
@@ -248,12 +249,16 @@ impl Engine {
         }
     }
 
-    pub(super) fn apply_resume(&mut self, r: Resume) {
-        let Some(track) = r.tracks.get(r.index).cloned() else { return };
-        if !crate::api::allow_explicit() && track.explicit {
-            self.fetch_batch();
-            return;
-        }
+    /// Продолжить то, что играло в другом месте. `false`: такой трек здесь включить нельзя.
+    pub(super) fn apply_resume(&mut self, r: Resume, paused: bool) -> bool {
+        let track = r.tracks.get(r.index).filter(|t| crate::api::allow_explicit() || !t.explicit).cloned();
+        let Some(track) = track else {
+            if self.q.current.is_none() {
+                self.fetch_batch();
+            }
+            return false;
+        };
+        self.paused = paused;
         self.end_current(Some("skip"), true, "other_track");
         self.stop_audio();
         self.clear_queue();
@@ -275,5 +280,6 @@ impl Engine {
             self.fetch_batch();
         }
         self.sh().resumed = true;
+        true
     }
 }

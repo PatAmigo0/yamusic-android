@@ -31,7 +31,10 @@ pub(super) fn bind_player(ui: &App, player: &Player, sleep: &Rc<RefCell<SleepTim
     });
     let p = player.clone();
     now.on_toggle_repeat(move || {
-        let next = match p.state().repeat {
+        let s = p.state();
+        let next = match s.repeat {
+            // У волны нет конца: повторять можно только трек.
+            Repeat::Off if s.source.station().is_some() => Repeat::One,
             Repeat::Off => Repeat::All,
             Repeat::All => Repeat::One,
             Repeat::One => Repeat::Off,

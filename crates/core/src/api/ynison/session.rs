@@ -1,6 +1,7 @@
 //! Один сокет на время локального воспроизведения. Движок только передаёт снимки и читает команды.
 
 mod bell;
+mod clock;
 #[cfg(test)]
 mod tests;
 
@@ -16,6 +17,7 @@ use tungstenite::Message;
 use crate::config::log;
 
 use bell::{Bell, Sleeper};
+use clock::uptime;
 
 use super::{connect, device_id, num, parse, player_request, request, send_json, version, Now, Playback, Playing, Res, Socket};
 
@@ -249,7 +251,8 @@ struct Worker {
     /// Отправленный захват активности, пока сервер его ещё не отразил в ответе.
     claiming: Option<(u64, Instant)>,
     started: u64,
-    started_at: Instant,
+    /// [`uptime`] в начале сессии: телефон между попытками мог проспать часы.
+    started_at: Duration,
     retried: bool,
     /// Без него поток просыпается по таймауту чтения.
     sleeper: Option<Sleeper>,
@@ -264,7 +267,7 @@ impl Worker {
             updates,
             volume,
             started,
-            started_at: Instant::now(),
+            started_at: uptime(),
             retried: false,
             sleeper: None,
             wake: Arc::new(|| {}),
@@ -367,7 +370,7 @@ impl Worker {
         // После задержки без сети сверяем время по серверным часам, а не по локальным.
         let server_now = num(&state["timestamp_ms"]).unwrap_or_default();
         let origin = if server_now > 0 {
-            server_now.saturating_sub(self.started_at.elapsed().as_millis() as u64)
+            server_now.saturating_sub(uptime().saturating_sub(self.started_at).as_millis() as u64)
         } else {
             self.started
         };

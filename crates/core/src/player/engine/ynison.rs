@@ -170,11 +170,11 @@ impl Engine {
                     n
                 })
             };
-            let tx = self.tx.clone();
+            let (tx, auth_gen) = (self.tx.clone(), self.auth_gen);
             std::thread::spawn(move || {
                 let res = crate::api::ynison::transfer(api.token(), &crate::api::ynison::device_id(), &target_id, now);
                 if res.is_ok() {
-                    let _ = tx.send(Msg::TransferOut);
+                    let _ = tx.send(Msg::TransferOut { auth_gen });
                 }
                 done(res);
             });
@@ -184,11 +184,11 @@ impl Engine {
             done(Ok(()));
             return;
         }
-        let tx = self.tx.clone();
+        let (tx, auth_gen, request) = (self.tx.clone(), self.auth_gen, self.ynison.remote_request);
         std::thread::spawn(move || {
             let ctl = format!("{}-ctl", crate::api::ynison::device_id());
             let res = crate::api::ynison::playing(api.token(), &ctl).and_then(|p| resolve_playing(&api, p));
-            let _ = tx.send(Msg::Claimed { res, done });
+            let _ = tx.send(Msg::Claimed { auth_gen, request, res, done });
         });
     }
 

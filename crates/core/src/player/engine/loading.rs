@@ -27,7 +27,7 @@ fn network_pause(tries: u32) -> Duration {
 }
 
 /// FLAC взяли по быстрой сети, а качать остаток пришлось бы по медленной или лимитной.
-fn too_heavy(key: &PrefetchKey, (buf, _, format): &Audio) -> bool {
+pub(super) fn too_heavy(key: &PrefetchKey, (buf, _, format): &Audio) -> bool {
     format == "FLAC" && buf.is_held() && adaptive::resolve(key.quality) != adaptive::LOSSLESS
 }
 

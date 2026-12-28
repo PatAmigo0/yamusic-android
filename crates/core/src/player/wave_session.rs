@@ -544,6 +544,7 @@ impl WaveTracker {
         self.retry.reset();
         self.retry_replaces = false;
         self.in_flight = None;
+        self.tune = None;
         self.batch_id.clear();
         self.seeds.clear();
         self.session.clear();
@@ -556,7 +557,6 @@ impl WaveTracker {
         self.wave_restored = false;
         self.clone_pending = false;
         self.restore_last = None;
-        self.tune = None;
     }
 
     /// «Моя волна» после перезапуска продолжается клонированием прошлой сессии.

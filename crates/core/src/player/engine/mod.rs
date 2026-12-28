@@ -457,20 +457,26 @@ impl Engine {
             Msg::Remote { request, .. } if request != self.ynison.remote_request || self.ynison.session.is_none() => {}
             Msg::Remote { paused, res, .. } => {
                 self.ynison.remote_pending = false;
-                if let Ok(Some(r)) = res {
-                    self.paused = paused;
-                    self.apply_resume(r);
-                } else {
+                let applied = res.ok().flatten().is_some_and(|r| self.apply_resume(r, paused));
+                if !applied {
                     self.lose_ynison();
                 }
             }
-            Msg::TransferOut => self.lose_ynison(),
-            Msg::Claimed { res, done } => {
+            Msg::TransferOut { auth_gen } => {
+                if auth_gen == self.auth_gen {
+                    self.lose_ynison();
+                }
+            }
+            // Пока ждали ответ, сменили аккаунт или включили что-то сами.
+            Msg::Claimed { auth_gen, request, done, .. } if auth_gen != self.auth_gen || request != self.ynison.remote_request => {
+                done(Err("отменено".into()));
+            }
+            Msg::Claimed { res, done, .. } => {
                 match res {
                     Ok(Some(r)) => {
-                        self.paused = false;
-                        self.apply_resume(r);
-                        self.ynison.remote_load = None;
+                        if self.apply_resume(r, false) {
+                            self.ynison.remote_load = None;
+                        }
                     }
                     _ => self.resume(),
                 }
@@ -527,7 +533,7 @@ impl Engine {
             Msg::Wake => {}
             Msg::Resume(gen, _) if gen != self.gen => {}
             Msg::Resume(_, res) => match res {
-                Ok(Some(r)) if self.paused && self.q.current.is_none() => self.apply_resume(r),
+                Ok(Some(r)) if self.paused && self.q.current.is_none() => drop(self.apply_resume(r, true)),
                 Ok(_) => self.fetch_batch(),
                 Err(e) => {
                     log(format!("продолжение: {e}"));
@@ -866,6 +872,7 @@ impl Engine {
                 let remove = self.dislikes.lock().unwrap().contains(&track.id);
                 self.write_reaction(&track, Reaction::Dislike, remove, done);
                 if !remove {
+                    self.ynison.cancel_remote();
                     self.advance(End::Dislike);
                 }
             }
@@ -912,8 +919,10 @@ impl Engine {
                 }
             }
             Cmd::Repeat(r) => {
-                if r != self.q.repeat {
-                    self.q.set_repeat(r);
+                // В волне повтора списка нет, и просьба о нём ничего не меняет.
+                let before = std::mem::replace(&mut self.q.repeat, Repeat::Off);
+                self.q.set_repeat(r);
+                if self.q.repeat != before {
                     self.publish_queue();
                     if r == Repeat::One {
                         self.clear_prefetch();

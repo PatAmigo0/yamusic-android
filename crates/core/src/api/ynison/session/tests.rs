@@ -194,7 +194,7 @@ fn retry_checks_foreign_updates_in_server_clock() {
     let (_session, updates, events) = Session::channel();
     let mut worker = Worker::new("pc".into(), events, updates, 0.5, 50);
     worker.retried = true;
-    worker.started_at = Instant::now() - Duration::from_secs(60);
+    worker.started_at = uptime() - Duration::from_secs(60);
 
     // Старое состояние телефона до старта сессии не мешает даже при отстающих часах ПК.
     let old = json!({

@@ -842,6 +842,14 @@ export component App inherits EdgeSwipeGuard {
             reject
         }
     }
+    // Под открытым слоем поле поиска не должно держать клавиатуру и курсор.
+    property <bool> covered: player.open || menu.open || quality.open || devices.open || timer.open || Pages.menu-open || Pages.pick-open
+        || Pages.artists-open || Pages.about-open || Pages.sort-open || Pages.viewer-open || Prof.logout-open || Prof.about-open;
+    changed covered => {
+        if self.covered {
+            back.focus();
+        }
+    }
     forward-focus: back;
 
     public function refocus() {

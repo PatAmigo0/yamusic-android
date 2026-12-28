@@ -195,7 +195,7 @@ impl Engine {
             return false;
         }
         let next_ready = match (self.q.queue.front(), &self.prefetch) {
-            (Some(next), Some((key, _))) => key.matches(&next.id),
+            (Some(next), Some((key, audio))) => key.matches(&next.id) && !super::loading::too_heavy(key, audio),
             _ => false,
         };
         let fade = self.crossfade.as_secs_f32();
@@ -295,10 +295,11 @@ impl Engine {
 
     pub(super) fn restore_at(&mut self, pos: f32) -> bool {
         let Some(buf) = self.current_buf.clone() else { return false };
+        // Сначала файл: выход без источника сошёл бы за доигравший трек.
+        let Ok(src) = Decoded::of(&buf, false) else { return false };
         if !self.ensure_audio() {
             return false;
         }
-        let Ok(src) = Decoded::of(&buf, false) else { return false };
         let src = self.source(src, Duration::ZERO);
         let (vol, paused) = (self.gain(), self.paused);
         let Some(sink) = self.sink() else { return false };

@@ -201,8 +201,8 @@ enum Msg {
     Prefetch { request: u64, key: PrefetchKey, res: Res<Audio> },
     Resume(u64, Res<Option<Resume>>),
     Remote { request: u64, paused: bool, res: Res<Option<Resume>> },
-    TransferOut,
-    Claimed { res: Res<Option<Resume>>, done: Box<dyn FnOnce(Res<()>) + Send> },
+    TransferOut { auth_gen: u64 },
+    Claimed { auth_gen: u64, request: u64, res: Res<Option<Resume>>, done: Box<dyn FnOnce(Res<()>) + Send> },
     PlaySent,
     /// В другом потоке появилось событие: движку пора проверить свои каналы.
     Wake,

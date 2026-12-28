@@ -346,7 +346,7 @@ fn closing_while_restored_track_loads_keeps_ynison_position() {
     let track = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "Track", "durationMs": 120000})).unwrap();
     engine.apply_resume(Resume {
         source: Source::Wave, tracks: vec![track], index: 0, position: 37.5, repeat: Repeat::Off, order: None,
-    });
+    }, true);
     assert!(!engine.loaded);
     let now = engine.ynison_now().unwrap();
     assert_eq!(now.playback.progress_ms, 37_500);
@@ -826,4 +826,25 @@ fn play_does_not_wait_out_the_network_pause() {
     e.cmd(Cmd::PlayPause);
     e.cmd(Cmd::PlayPause);
     assert!(!e.paused && e.load_retry.due().is_some_and(|at| at <= Instant::now()));
+}
+
+#[test]
+fn wave_repeats_only_the_track() {
+    let mut e = engine_with(&[1]);
+    e.q.source = Source::Wave;
+    e.cmd(Cmd::Repeat(Repeat::All));
+    assert_eq!(e.q.repeat, Repeat::Off);
+    e.cmd(Cmd::Repeat(Repeat::One));
+    assert_eq!(e.q.repeat, Repeat::One);
+}
+
+#[test]
+fn late_claim_does_not_touch_what_plays_now() {
+    let mut e = engine_with(&[1]);
+    e.pause();
+    let (auth_gen, request) = (e.auth_gen, e.ynison.remote_request);
+    e.ynison.cancel_remote();
+    let (tx, rx) = mpsc::channel();
+    e.handle(Msg::Claimed { auth_gen, request, res: Err("нет".into()), done: Box::new(move |res| tx.send(res.is_err()).unwrap()) });
+    assert!(rx.recv().unwrap() && e.paused);
 }
