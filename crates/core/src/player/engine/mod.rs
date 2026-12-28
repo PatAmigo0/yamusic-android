@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use rodio::Sink;
 
+use crate::api::ynison::Update;
 use crate::api::{Api, Track};
 use crate::audio::decode::Decoded;
 use crate::audio::eq::EqParams;
@@ -780,7 +781,12 @@ impl Engine {
                 }
                 if !self.loaded && self.q.current.is_some() {
                     self.drop_prefetch();
-                    self.start_current();
+                    // Трек, который уже слушали, продолжается, а не начинается заново.
+                    if self.wave.listen.is_some() {
+                        self.reload_current();
+                    } else {
+                        self.start_current();
+                    }
                 }
             }
             Cmd::Logout => {
@@ -805,6 +811,10 @@ impl Engine {
                 self.load_retry.hurry();
                 self.wave.retry.hurry();
                 self.account_retry.hurry();
+                self.prefetch_failed = None;
+                if let Some(session) = &self.ynison.session {
+                    session.send(Update::Reconnect);
+                }
                 if let Some(buf) = &self.current_buf {
                     buf.hurry();
                 }
@@ -896,6 +906,7 @@ impl Engine {
                 }
                 self.end_current(Some("skip"), true, "other_track");
                 if self.q.jump(i) {
+                    self.resume_at = None;
                     self.stop_audio();
                     self.play_from_queue();
                     self.refresh_wave();

@@ -65,8 +65,6 @@ impl Engine {
         self.wave.listen = None;
         self.current_buf = None;
         let Some(t) = self.q.current.clone() else { return };
-        // Место остановки относится к одному треку: на другом оно всплыло бы позже и некстати.
-        self.resume_at.take_if(|(id, _)| *id != t.id);
         self.wave.begin_listen(&self.q.source, &self.uid, &t, false, false);
         self.feedback("trackStarted", Some(&t), None);
         {
@@ -320,6 +318,7 @@ impl Engine {
         self.wave.listen = None;
         if self.errors_in_row < 5 {
             self.q.current = None;
+            self.resume_at = None;
             self.stop_audio();
             self.play_from_queue();
         } else {

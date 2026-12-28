@@ -26,6 +26,8 @@ pub(crate) enum Update {
     Status(Playback),
     Volume(f32),
     Leave(Option<Playback>, Sender<()>),
+    /// Сеть сменилась: прежнее соединение уже не ответит.
+    Reconnect,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -111,6 +113,7 @@ struct Pending {
     status: Option<Playback>,
     volume: Option<f32>,
     done: Option<Sender<()>>,
+    reconnect: bool,
 }
 
 impl Pending {
@@ -122,6 +125,7 @@ impl Pending {
             }
             Update::Status(status) => self.status = Some(status),
             Update::Volume(v) => self.volume = Some(v),
+            Update::Reconnect => self.reconnect = true,
             Update::Leave(status, done) => {
                 self.done = Some(done);
                 self.status = status.or(self.status).map(|p| Playback { paused: true, ..p });
@@ -294,6 +298,7 @@ impl Worker {
     fn drain(&mut self) -> bool {
         loop {
             match self.updates.try_recv() {
+                Ok((_, Update::Reconnect)) => self.pending.push(Update::Reconnect),
                 Ok((revision, update)) if revision == self.revision => self.pending.push(update),
                 Ok((_, Update::Leave(_, _))) => return false,
                 Ok(_) => continue,
@@ -308,6 +313,8 @@ impl Worker {
         self.pending.push(first);
         let mut retry = 1;
         while self.drain() {
+            // Соединение и так будет новым.
+            self.pending.reconnect = false;
             let start = Instant::now();
             match self.connected(token) {
                 Ok(()) => break,
@@ -330,6 +337,7 @@ impl Worker {
             let deadline = Instant::now() + Duration::from_secs(retry);
             while Instant::now() < deadline {
                 match self.updates.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                    Ok((_, Update::Reconnect)) => break,
                     Ok((_, Update::Leave(_, _))) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
                     Ok((rev, update)) if rev == self.revision => self.pending.push(update),
                     _ => {}
@@ -509,6 +517,9 @@ impl Worker {
                     let idle = self.queue_version.is_none() && self.inflight_queue.is_none();
                     if !self.drain() || (idle && self.pending.status.is_some_and(|s| s.paused)) {
                         return Ok(());
+                    }
+                    if self.pending.reconnect {
+                        return Err("сеть сменилась".into());
                     }
                     // До Pong успеем получить уже отправленные сервером команды другого клиента.
                     if self.pending.done.is_some() && matches!(leave, Leave::Open) {

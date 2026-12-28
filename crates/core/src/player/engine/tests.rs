@@ -815,3 +815,15 @@ fn broken_download_keeps_the_place_of_the_seek() {
     e.check_network();
     assert!(e.seek_wait.is_none() && !e.loaded);
 }
+
+#[test]
+fn play_does_not_wait_out_the_network_pause() {
+    let mut e = engine_with(&[1]);
+    e.api = Some(Api::local_server("http://127.0.0.1:1".into()));
+    for _ in 0..5 {
+        e.on_load_error("сеть: нет маршрута".into());
+    }
+    e.cmd(Cmd::PlayPause);
+    e.cmd(Cmd::PlayPause);
+    assert!(!e.paused && e.load_retry.due().is_some_and(|at| at <= Instant::now()));
+}

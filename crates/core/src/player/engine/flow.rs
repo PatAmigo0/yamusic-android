@@ -81,6 +81,7 @@ impl Engine {
     }
 
     pub(super) fn advance(&mut self, end: End) {
+        self.resume_at = None;
         if self.loaded {
             self.errors_in_row = 0;
         }
@@ -189,6 +190,8 @@ impl Engine {
                 self.fetch_batch();
             }
         }
+        // Трек ждал сеть, а его попросили сейчас.
+        self.load_retry.hurry();
         if self.q.current.is_some() && !self.loaded && !self.sh().loading {
             self.start_current();
         }
@@ -235,6 +238,7 @@ impl Engine {
             return;
         }
         if let Some(p) = self.q.pop_prev() {
+            self.resume_at = None;
             self.end_current(Some("skip"), false, "back_skip");
             self.stop_audio();
             self.q.current = Some(p);
