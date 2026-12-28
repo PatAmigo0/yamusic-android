@@ -245,6 +245,7 @@ export component PickSheet inherits Sheet {
     open <=> Pages.pick-open;
     changed open => {
         if (root.open) {
+            root.opened = true;
             Now.playlists-shown();
         }
     }
@@ -264,7 +265,9 @@ export component PickSheet inherits Sheet {
         color: T.fg.with-alpha(0.55);
         font-size: 16px;
     }
-    for row[i] in Now.playlists: Rectangle {
+    // До первого открытия строки не нужны.
+    property <bool> opened;
+    for row[i] in root.opened ? Now.playlists : []: Rectangle {
         y: 76px + i * 72px;
         height: 72px;
         Cover {

@@ -35,6 +35,8 @@ component LyricsLines inherits Rectangle {
     // Спетые строки: в окошке на месте обложки их не видно, на весь экран — тусклые.
     in property <bool> show-past: true;
     property <length> target;
+    property <int> lines-shown: Now.lyrics.length;
+    changed lines-shown => { root.target = 0; }
     clip: true;
     lines := VerticalLayout {
         y: root.anchor - root.target;
@@ -62,6 +64,12 @@ component LyricsLines inherits Rectangle {
                 }
             }
             changed active => {
+                if self.active {
+                    root.target = self.y;
+                }
+            }
+            // Повернули экран: строки переносятся иначе.
+            changed y => {
                 if self.active {
                     root.target = self.y;
                 }
@@ -141,6 +149,7 @@ export component MiniPlayer inherits Rectangle {
         x: parent.width - 90px;
         y: 4px;
         width: 44px;
+        label: Now.liked ? "Убрать из «Мне нравится»" : "Нравится";
         icon: Now.liked ? Now.icons.liked : Now.icons.like;
         tint: Now.liked ? #ff0 : #fff;
         clicked => { Now.like(); }
@@ -148,6 +157,7 @@ export component MiniPlayer inherits Rectangle {
     IconButton {
         x: parent.width - 48px;
         y: 4px;
+        label: Now.playing ? "Пауза" : "Слушать";
         icon: Now.playing ? Now.icons.pause : Now.icons.play;
         icon-size: 28px;
         clicked => { Now.play-pause(); }
@@ -281,6 +291,7 @@ export component Player inherits Rectangle {
                 IconButton {
                     x: parent.width - 52px;
                     y: 4px;
+                    label: "Текст на весь экран";
                     icon: Now.icons.fullscreen;
                     tint: #ffffffb3;
                     clicked => { root.lyrics-full = true; }
@@ -365,6 +376,7 @@ export component Player inherits Rectangle {
                 IconButton {
                     x: controls.width - 99.8px - 12px;
                     y: 26.3px;
+                    label: "Поделиться";
                     icon: Now.icons.share;
                     tint: #ffffffe6;
                     clicked => { Now.share(); }
@@ -372,6 +384,7 @@ export component Player inherits Rectangle {
                 IconButton {
                     x: controls.width - 51.8px - 12px;
                     y: 26.3px;
+                    label: "Ещё";
                     icon: Now.icons.more;
                     tint: #ffffffe6;
                     clicked => { root.open-menu(); }
@@ -430,6 +443,7 @@ export component Player inherits Rectangle {
                 IconButton {
                     x: 16.8px;
                     y: 150.7px;
+                    label: "Не нравится";
                     icon: Now.icons.dislike;
                     tint: #ffffffcc;
                     clicked => { Now.dislike(); }
@@ -477,6 +491,7 @@ export component Player inherits Rectangle {
                 IconButton {
                     x: controls.width - 63.6px;
                     y: 150.7px;
+                    label: Now.liked ? "Убрать из «Мне нравится»" : "Нравится";
                     icon: Now.liked ? Now.icons.liked : Now.icons.like;
                     tint: Now.liked ? #ff0 : #ffffffcc;
                     clicked => { Now.like(); }
@@ -716,7 +731,7 @@ export component Player inherits Rectangle {
                 Text {
                     x: 120.4px;
                     y: 21px;
-                    width: 227px;
+                    width: max(0px, body.width - 120.4px - 72px);
                     text: item.title;
                     color: #fff;
                     font-size: 17px;
@@ -726,14 +741,16 @@ export component Player inherits Rectangle {
                 Text {
                     x: 120.4px;
                     y: 43.1px;
-                    width: 227px;
+                    width: max(0px, body.width - 120.4px - 72px);
                     text: item.subtitle;
                     color: #ffffff80;
                     font-size: 14px;
+                    overflow: elide;
                 }
                 IconButton {
                     x: body.width - 63.6px;
                     y: 16px;
+                    label: "Добавить в плейлист";
                     icon: Now.icons.add;
                     tint: #ffffffe6;
                     clicked => { Now.add-to-playlist(i); }
@@ -759,7 +776,7 @@ export component Player inherits Rectangle {
         }
     }
 
-    if root.mini && !root.lyrics-full && !root.queue-open: MiniPlayer {
+    if root.mini && !(root.lyrics-full && Now.has-lyrics) && !root.queue-open: MiniPlayer {
         x: (root.width - self.width) / 2;
         y: root.height - max(104px, 56px + root.bottom-inset + 16px);
         width: min(root.width - 32px, 680px);
@@ -767,7 +784,7 @@ export component Player inherits Rectangle {
     }
 
     // Текст песни на весь экран.
-    if root.lyrics-full: Rectangle {
+    if root.lyrics-full && Now.has-lyrics: Rectangle {
         background: Now.bg;
         TouchArea { }
         if Now.lyric >= 0: LyricsLines {
@@ -905,6 +922,7 @@ export component Player inherits Rectangle {
     IconButton {
         x: 0;
         y: root.header-y;
+        label: "Свернуть";
         icon: Now.icons.chevron-down;
         tint: #ffffffe6;
         clicked => {
@@ -916,8 +934,11 @@ export component Player inherits Rectangle {
         }
     }
     Text {
+        // Справа две кнопки, слева одна: поля одинаковые, чтобы название стояло по центру.
+        x: 104px;
         y: root.header-y + 15px;
-        width: root.width;
+        width: max(0px, root.width - 208px);
+        overflow: elide;
         text: Now.source;
         color: #ffffffe6;
         font-size: 14px;
@@ -931,6 +952,7 @@ export component Player inherits Rectangle {
         width: root.width - 160px;
         height: 48px;
         clicked => {
+            root.queue-open = false;
             root.open = false;
             Now.open-source();
         }
@@ -948,6 +970,7 @@ export component Player inherits Rectangle {
     IconButton {
         x: root.width - 47.8px;
         y: root.header-y;
+        label: "Очередь";
         icon: Now.icons.queue;
         tint: #ffffffe6;
         clicked => { root.queue-open = !root.queue-open; }

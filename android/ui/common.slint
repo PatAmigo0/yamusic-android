@@ -158,12 +158,16 @@ export global Now {
 }
 
 export component IconButton inherits Rectangle {
+    in property <string> label;
     in property <image> icon;
     in property <length> icon-size: 24px;
     in property <color> tint: #fff;
     callback clicked();
     width: 48px;
     height: 48px;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
     Image {
         source: root.icon;
         width: root.icon-size;
@@ -295,7 +299,7 @@ export component Sheet inherits Rectangle {
                 easing: ease-out;
             }
             width: min(root.width, 520px);
-            height: min(root.panel-height, max(0px, root.height - 24px));
+            height: min(root.panel-height + T.bottom, max(0px, root.height - 24px));
             background: root.panel-color;
             border-top-left-radius: 24px;
             border-top-right-radius: 24px;
@@ -303,8 +307,8 @@ export component Sheet inherits Rectangle {
             TouchArea { }
             list := Flickable {
                 content-width: self.width;
-                content-height: max(self.height, root.panel-height);
-                interactive: root.panel-height > self.height;
+                content-height: max(self.height, root.panel-height + T.bottom);
+                interactive: self.content-height > self.height;
                 Rectangle {
                     x: 0;
                     y: 0;
@@ -365,6 +369,8 @@ export global T {
     in property <bool> dark;
     // Высота статус-бара: окно лежит под ним.
     in property <length> top: 52px;
+    // Высота системной навигации снизу.
+    in-out property <length> bottom;
     out property <color> bg: root.dark ? #000 : #fff;
     out property <color> fg: root.dark ? #fff : #000;
     out property <color> card: root.dark ? #141414 : #f5f5f5;

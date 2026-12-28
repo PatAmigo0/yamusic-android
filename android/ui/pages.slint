@@ -332,10 +332,14 @@ component RoundButton inherits Rectangle {
     in property <color> tint: #fff;
     in property <color> label-color: #fff;
     callback clicked();
-    width: 96px;
+    // На узком экране четыре кнопки по 96 dp не помещаются.
+    preferred-width: 96px;
+    max-width: 96px;
+    min-width: 72px;
+    horizontal-stretch: 0;
     height: 100px;
     Rectangle {
-        x: 16px;
+        x: (root.width - self.width) / 2;
         width: 64px;
         height: 64px;
         y: 0;

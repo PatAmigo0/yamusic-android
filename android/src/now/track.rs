@@ -35,7 +35,9 @@ pub fn track_changed(track: Option<&Track>) {
         if !leafing {
             return s.load_details();
         }
-        s.details.start(slint::TimerMode::SingleShot, LEAFING, || drop(with(|s| s.load_details())));
+        s.details.start(slint::TimerMode::SingleShot, LEAFING, || {
+            with(State::load_details);
+        });
     });
 }
 

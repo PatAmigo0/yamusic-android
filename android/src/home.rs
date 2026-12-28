@@ -41,7 +41,9 @@ pub fn start(ui: &App, api: Arc<Api>, images: Images) {
             match api.wheel(&[]) {
                 Ok(items) => {
                     let blobs = blob::for_colors(items.iter().map(|w| w.color));
-                    return session.post(move || drop(with_home(|h| h.set_wheel(items, blobs))));
+                    return session.post(move || {
+                        with_home(|h| h.set_wheel(items, blobs));
+                    });
                 }
                 Err(e) => log(format!("колесо: {e}")),
             }
