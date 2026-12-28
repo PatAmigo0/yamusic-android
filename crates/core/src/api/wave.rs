@@ -82,6 +82,11 @@ pub fn session_event(
     body
 }
 
+/// Сервер не знает эту сессию. Обрыв сети, 401 и сбои сервера сюда не входят: сессия ещё жива.
+fn session_gone(e: &str) -> bool {
+    e.starts_with("HTTP 4") && !e.starts_with("HTTP 408") && !e.starts_with("HTTP 429")
+}
+
 impl Api {
     fn session_req(&self, path: &str, body: &Value) -> Res<Value> {
         let mut rb = self.desktop_req(Method::POST, path).json(body);
@@ -92,8 +97,8 @@ impl Api {
     }
 
     /// Треки волны через сессию ротора.
-    pub fn wave_session(&self, station: &str, session: WaveSession, queue: &[String], feedbacks: &[Value]) -> Res<Batch> {
-        match &session {
+    pub fn wave_session(&self, station: &str, session: &WaveSession, queue: &[String], feedbacks: &[Value]) -> Res<Batch> {
+        match session {
             WaveSession::Next(id) => {
                 let mut body = json!({ "queue": queue });
                 if !feedbacks.is_empty() {
@@ -101,6 +106,7 @@ impl Api {
                 }
                 match self.session_req(&format!("/rotor/session/{id}/tracks"), &body) {
                     Ok(v) => return parse_batch(&v, id.to_string()),
+                    Err(e) if !session_gone(&e) => return Err(e),
                     Err(e) => crate::config::log(format!("сессия {id}: {e}, начинаем новую")),
                 }
             }
@@ -119,6 +125,7 @@ impl Api {
                         let id = str_of(&v, "radioSessionId");
                         return parse_batch(&v, id);
                     }
+                    Err(e) if !session_gone(&e) => return Err(e),
                     Err(e) => crate::config::log(format!("сессия {id}: {e}, начинаем новую")),
                 }
             }
@@ -128,7 +135,7 @@ impl Api {
         let mut seeds: Vec<String> = station.split(',').map(String::from).collect();
         if station == WAVE {
             match session {
-                WaveSession::Tuned(settings) => seeds.extend(settings.into_iter().filter(|s| !s.is_empty())),
+                WaveSession::Tuned(settings) => seeds.extend(settings.iter().filter(|s| !s.is_empty()).cloned()),
                 _ => seeds.extend(self.wave_settings()),
             }
         }

@@ -2624,6 +2624,7 @@ dependencies = [
  "chrono",
  "hmac",
  "image",
+ "libc",
  "md-5",
  "miniz_oxide 0.8.9",
  "reqwest",

@@ -1,5 +1,6 @@
 //! Звуковой выход: поток cpal с микшером rodio, который замечает поломку потока.
 
+use super::limit::soft_limit;
 use crate::config::log;
 use rodio::cpal::traits::{DeviceTrait, StreamTrait};
 use rodio::cpal::{self, FromSample, SampleFormat, SizedSample, StreamConfig, SupportedStreamConfig};
@@ -56,12 +57,7 @@ const PEAK_KNEE: f32 = 0.8912509;
 /// и шипящих это плоский срез. Здесь та же гладкая кривая, что у эквалайзера: в колене
 /// производная равна единице, дальше кривая подходит к ±1 и до края не доходит.
 fn hold_peak(sample: f32) -> f32 {
-    let magnitude = sample.abs();
-    if magnitude <= PEAK_KNEE {
-        return sample;
-    }
-    let rise = (1.0 - PEAK_KNEE) * ((magnitude - PEAK_KNEE) / (1.0 - PEAK_KNEE)).tanh();
-    (PEAK_KNEE + rise).copysign(sample)
+    soft_limit(sample, PEAK_KNEE)
 }
 
 /// Заполнить буфер звуковой карты из микшера. Пока отвод слушают, последние `TAP_LEN` кадров

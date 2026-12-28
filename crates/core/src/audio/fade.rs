@@ -94,6 +94,9 @@ impl<S: Source<Item = f32>> Source for Fade<S> {
     }
 
     fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
-        self.inner.try_seek(pos)
+        self.inner.try_seek(pos)?;
+        // На новом месте трек звучит в полную силу, а не доигрывает чужое нарастание.
+        (self.gain, self.step, self.fading_out, self.count) = (1.0, 0.0, false, 0);
+        Ok(())
     }
 }

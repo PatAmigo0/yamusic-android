@@ -8,6 +8,7 @@ use crate::api::{Api, Res, Track, WaveSession, WAVE};
 use crate::config::log;
 
 use super::queue::QueueState;
+use super::retry::Retry;
 use super::{Job, ListKind, Repeat, Source};
 use crate::api::ynison::{Now, Playable, Playback, Playing};
 
@@ -22,6 +23,7 @@ struct WaveState {
     session: String,
     /// Последний трек волны: с ним сессия клонируется после перезапуска.
     last: String,
+    seeds: Vec<String>,
     at: u64,
 }
 
@@ -61,7 +63,7 @@ fn save_source_at(path: &std::path::Path, s: &SavedSource) {
         "header": s.header,
         "title": s.title,
     });
-    if let Err(e) = std::fs::write(path, v.to_string()) {
+    if let Err(e) = crate::config::replace_file(path, v.to_string().as_bytes()) {
         log(format!("source.json: {e}"));
     }
 }
@@ -94,6 +96,7 @@ fn load_wave_state() -> Option<WaveState> {
         uid: str_at("uid"),
         session: str_at("session"),
         last: str_at("last"),
+        seeds: v.get("seeds").and_then(|x| serde_json::from_value(x.clone()).ok()).unwrap_or_default(),
         at: v.get("at").and_then(|x| x.as_u64()).unwrap_or(0),
     })
 }
@@ -208,7 +211,11 @@ fn resolve_playing_with(api: &Api, p: Playing, saved: Option<&SavedSource>) -> R
     // API может пропустить недоступные треки. Считаем позиции до выбранного вхождения.
     let index = ids[..selected].iter().filter(|id| by_id.contains_key(*id)).count();
     let tracks: Vec<_> = ids.iter().filter_map(|id| by_id.get(id).cloned()).collect();
-    let order = p.shuffle_indices.filter(|o| o.len() == tracks.len() && p.entity_type != "RADIO");
+    // Перемешанный порядок записан в исходных номерах, а недоступные треки из списка выпали.
+    let mut place = 0;
+    let places: Vec<_> = ids.iter().map(|id| by_id.contains_key(id).then(|| (place, place += 1).0)).collect();
+    let order = p.shuffle_indices.filter(|o| o.len() == ids.len() && p.entity_type != "RADIO")
+        .map(|o| o.into_iter().filter_map(|i| places.get(i).copied().flatten()).collect::<Vec<_>>());
     let artist = |id: &str| track.artist_list.iter().find(|a| a.id == id).map(|a| a.name.clone()).unwrap_or_default();
     let album = |id: &str| if track.album_id.as_deref() == Some(id) { track.album_title.clone() } else { String::new() };
     let entity = p.entity_id;
@@ -216,7 +223,9 @@ fn resolve_playing_with(api: &Api, p: Playing, saved: Option<&SavedSource>) -> R
     let source = match p.entity_type.as_str() {
         "RADIO" if entity == WAVE => Source::Wave,
         "RADIO" => {
-            let (kind, id) = entity.split_once(':').unwrap_or((entity.as_str(), ""));
+            // У волны может быть несколько сидов через запятую, название берём по первому.
+            let first = entity.split(',').next().unwrap_or_default();
+            let (kind, id) = first.split_once(':').unwrap_or((first, ""));
             let (default_header, track_title) = match kind {
                 "artist" => ("Моя волна по исполнителю", artist(id)),
                 "album" => ("Моя волна по альбому", album(id)),
@@ -297,7 +306,16 @@ pub(super) struct WaveTracker {
     pub listen: Option<Listen>,
     pub fetching: bool,
     pub batch_gen: u64,
-    pub retry_at: Option<Instant>,
+    pub retry: Retry,
+    /// Неудавшийся запрос должен был заменить очередь.
+    pub retry_replaces: bool,
+}
+
+/// Запрос треков волны; не дошедший возвращается через [`WaveTracker::take_back`].
+pub(super) struct BatchRequest {
+    pub session: WaveSession,
+    pub queue: Vec<String>,
+    pub feedbacks: Vec<serde_json::Value>,
 }
 
 /// Параметры отправки фидбека волне.
@@ -448,7 +466,8 @@ impl WaveTracker {
             let t = l.track.clone();
             self.send_feedback(source, api.clone(), bg, Feedback { kind, track: Some(&t), played: Some(played), defer });
         }
-        let (Some(api), false) = (api, uid.is_empty()) else { return };
+        // Пролистанный трек не звучал: в истории ему делать нечего.
+        let (Some(api), false) = (api, uid.is_empty() || played <= 0.0) else { return };
         send_play(api, uid, bg, self.play_body(&l, played, end, reason), sent);
     }
 
@@ -518,7 +537,8 @@ impl WaveTracker {
         self.flush_feedback(api, bg);
         self.fetching = false;
         self.batch_gen += 1;
-        self.retry_at = None;
+        self.retry.reset();
+        self.retry_replaces = false;
         self.batch_id.clear();
         self.seeds.clear();
         self.session.clear();
@@ -544,6 +564,7 @@ impl WaveTracker {
         let fresh = crate::config::now_secs().saturating_sub(w.at) < WAVE_SESSION_TTL;
         if first && fresh && self.session.is_empty() && !w.session.is_empty() {
             self.session = w.session;
+            self.seeds = w.seeds;
             self.clone_pending = true;
             self.restore_last = Some(w.last).filter(|l| !l.is_empty());
         }
@@ -578,11 +599,12 @@ impl WaveTracker {
             "uid": uid,
             "session": self.session,
             "last": last.unwrap_or_default(),
+            "seeds": self.seeds,
             "at": crate::config::now_secs(),
         });
         let _ = bg.send(Box::new(move || {
             let path = crate::config::dir().join("wave.json");
-            if let Err(e) = std::fs::write(&path, w.to_string()) {
+            if let Err(e) = crate::config::replace_file(&path, w.to_string().as_bytes()) {
                 log(format!("wave.json: {e}"));
             }
         }));
@@ -645,7 +667,7 @@ impl WaveTracker {
         replace: bool,
         history: &[Track],
         current: Option<&Track>,
-    ) -> (WaveSession, Vec<String>, Vec<serde_json::Value>) {
+    ) -> BatchRequest {
         if self.played_station != station {
             self.played_station = station.to_string();
             if station == WAVE {
@@ -661,8 +683,14 @@ impl WaveTracker {
         } else {
             (WaveSession::Next(self.session.clone()), Self::rotor_queue(history, current))
         };
-        let feedbacks = std::mem::take(&mut self.deferred);
-        (session, queue, feedbacks)
+        BatchRequest { session, queue, feedbacks: std::mem::take(&mut self.deferred) }
+    }
+
+    pub fn take_back(&mut self, request: BatchRequest) {
+        self.deferred.splice(0..0, request.feedbacks);
+        if let WaveSession::Tuned(settings) = request.session {
+            self.tune.get_or_insert(settings);
+        }
     }
 }
 

@@ -1,59 +1,34 @@
 //! Трек играет, пока докачивается: декодер читает то, что уже пришло, и ждёт остальное.
 //! Байты идут во временный файл: lossless весит 30–40 МБ, а кэш файла держит ядро, не процесс.
 
+mod meter;
+mod range;
+
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use reqwest::blocking::Response;
 
-use crate::api::adaptive::SPEED;
+use meter::Meter;
+use range::Segment;
 
-/// Сколько ждать следующих байтов, прежде чем считать загрузку оборвавшейся. Дольше, чем
-/// загрузчик тратит на все попытки переподключиться.
-const STALL: Duration = Duration::from_secs(90);
-
-/// Сколько раз подряд переподключаться, если байты после этого так и не пошли.
-const RETRIES: u32 = 4;
+/// Сколько раз подряд переподключаться, если байты после этого так и не пошли: вместе с паузами
+/// около десяти минут. Всё это время скачанное остаётся на месте.
+const RETRIES: u32 = 60;
+/// Дольше этого между попытками не ждём.
+const PAUSE: Duration = Duration::from_secs(10);
+/// Запас при оценке, докачано ли место перемотки: битрейт внутри трека гуляет.
+const SEEK_MARGIN: u64 = 256 * 1024;
 
 /// Сколько качать заранее для трека, который, может быть, и не включат: секунды звука.
 const HEAD: u64 = 512 * 1024;
-/// По скольким байтам считать скорость сети.
-const SPEED_WINDOW: u64 = 512 * 1024;
 /// Простоявшее дольше этого соединение не ждём, а открываем заново: сервер его уже мог бросить.
 const IDLE: Duration = Duration::from_secs(10);
 /// Как часто придержанная загрузка проверяет, нужен ли ещё трек.
-const HOLD_CHECK: Duration = Duration::from_secs(5);
-
-struct Segment {
-    total: Option<u64>,
-    end: Option<u64>,
-}
-
-impl Segment {
-    fn from_response(resp: &Response, from: u64, known_total: Option<u64>) -> Result<Self, String> {
-        let length = resp.content_length();
-        if from == 0 && resp.status() == reqwest::StatusCode::OK {
-            return Ok(Self { total: length, end: length });
-        }
-        let invalid = "сервер вернул неверный диапазон байтов";
-        if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT { return Err(invalid.into()); }
-        let raw = resp.headers().get(reqwest::header::CONTENT_RANGE)
-            .and_then(|v| v.to_str().ok()).ok_or(invalid)?;
-        let (unit, raw) = raw.split_once(' ').ok_or(invalid)?;
-        if !unit.eq_ignore_ascii_case("bytes") { return Err(invalid.into()); }
-        let (range, total) = raw.split_once('/').ok_or(invalid)?;
-        let (start, last) = range.split_once('-').ok_or(invalid)?;
-        let number = |s: &str| s.parse::<u64>().map_err(|_| invalid);
-        let end = number(last)?.checked_add(1).ok_or(invalid)?;
-        let total = if total == "*" { known_total.ok_or(invalid)? } else { number(total)? };
-        if number(start)? != from || end <= from || end > total || length.is_some_and(|n| n != end - from) {
-            return Err(invalid.into());
-        }
-        Ok(Self { total: Some(total), end: Some(end) })
-    }
-}
+const HOLD_CHECK: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 struct State {
@@ -66,50 +41,39 @@ struct State {
     held: bool,
 }
 
-/// Скорость одной загрузки для «Автоматического» качества.
-#[derive(Default)]
-struct Meter {
-    since: Option<Instant>,
-    bytes: u64,
-    /// Первое окно прошло: оно частью лежало в сокете, пока открывался декодер.
-    warm: bool,
-    stopped: bool,
+/// Рубильник чтения. Декодер, который ждёт сеть, держит источник: пока он стоит, трек нельзя ни
+/// перемотать, ни закрыть.
+#[derive(Clone)]
+pub struct Interrupt {
+    buf: Weak<Buf>,
+    gate: Arc<Gate>,
 }
 
-impl Meter {
-    /// Пока загрузку держали, байты копились в сокете: их скорость не говорит о сети. После
-    /// долгого ожидания соединение новое, и замер начинается сначала.
-    fn stop(&mut self) {
-        self.stopped = true;
-    }
+#[derive(Default)]
+struct Gate {
+    closed: AtomicBool,
+    /// До какого момента ждать данные при перемотке.
+    deadline: Mutex<Option<Instant>>,
+}
 
-    /// Перед чтением: ожидание первых байтов тоже считается.
-    fn start(&mut self) {
-        self.since.get_or_insert_with(Instant::now);
-    }
-
-    fn waited(&self) -> Duration {
-        self.since.map_or(Duration::ZERO, |since| since.elapsed())
-    }
-
-    fn add(&mut self, bytes: u64) {
-        self.bytes += bytes;
-        if self.stopped || self.bytes < SPEED_WINDOW {
-            return;
+impl Interrupt {
+    /// Оборвать чтение, которое идёт, и не начинать новых.
+    pub fn close(&self) {
+        self.gate.closed.store(true, Ordering::SeqCst);
+        if let Some(buf) = self.buf.upgrade() {
+            // Под замком: иначе ждущий мог бы проверить флаг и уснуть уже после сигнала.
+            drop(buf.state.lock().unwrap());
+            buf.cv.notify_all();
         }
-        if self.warm {
-            SPEED.sample(self.bytes, self.waited());
-        }
-        *self = Self { since: Some(Instant::now()), warm: true, ..Self::default() };
     }
 
-    /// Обрыв после долгого ожидания тоже говорит о скорости, мгновенный ни о чём.
-    fn broken(&mut self) {
-        let waited = self.waited();
-        if !self.stopped && waited >= Duration::from_secs(1) {
-            SPEED.sample(self.bytes, waited);
-        }
-        *self = Self { warm: true, stopped: self.stopped, ..Self::default() };
+    pub fn open(&self) {
+        self.gate.closed.store(false, Ordering::SeqCst);
+    }
+
+    /// Ждать данные не дольше `limit`; `None`: сколько понадобится.
+    pub fn limit(&self, limit: Option<Duration>) {
+        *self.gate.deadline.lock().unwrap() = limit.map(|limit| Instant::now() + limit);
     }
 }
 
@@ -239,6 +203,13 @@ impl Buf {
     }
 
     #[cfg(test)]
+    pub(crate) fn partial_for_test(have: u64, len: u64) -> Arc<Self> {
+        let buf = Arc::new(Self::new().unwrap());
+        *buf.state.lock().unwrap() = State { have, len: Some(len), ..State::default() };
+        buf
+    }
+
+    #[cfg(test)]
     pub(crate) fn from_bytes(bytes: &[u8]) -> Arc<Self> {
         let buf = Arc::new(Buf::new().unwrap());
         write_at(&buf.file, bytes, 0).unwrap();
@@ -252,7 +223,13 @@ impl Buf {
     }
 
     pub fn reader(self: &Arc<Self>) -> Reader {
-        Reader { buf: self.clone(), pos: 0 }
+        Reader { buf: self.clone(), pos: 0, gate: Arc::default() }
+    }
+
+    /// Докачано ли место на доле `at` от начала трека.
+    pub fn covers(&self, at: f32) -> bool {
+        let st = self.state.lock().unwrap();
+        st.done || st.len.is_none_or(|len| st.have >= ((len as f64 * f64::from(at)) as u64 + SEEK_MARGIN).min(len))
     }
 
     pub(crate) fn error(&self) -> Option<String> {
@@ -265,8 +242,10 @@ impl Buf {
         self.state.lock().unwrap().held = true;
     }
 
+    /// Придержана ли загрузка. Трек, который успел скачаться целиком, держать уже нечему.
     pub(crate) fn is_held(&self) -> bool {
-        self.state.lock().unwrap().held
+        let st = self.state.lock().unwrap();
+        st.held && !st.done
     }
 
     /// Трек понадобился: качать до конца.
@@ -292,17 +271,35 @@ impl Buf {
         self.state.lock().unwrap().done
     }
 
-    /// Ждёт, пока придёт больше `pos` байтов или загрузка закончится.
-    fn wait_past(&self, pos: u64) -> io::Result<MutexGuard<'_, State>> {
+    /// Ждёт, пока придёт больше `pos` байтов или загрузка закончится. Сколько ждать сеть, решает
+    /// загрузчик: он сам закончит загрузку, когда попытки выйдут.
+    fn wait_past(&self, pos: u64, gate: &Gate) -> io::Result<MutexGuard<'_, State>> {
         let mut st = self.state.lock().unwrap();
         while st.have <= pos && !st.done {
-            let (next, t) = self.cv.wait_timeout(st, STALL).unwrap();
-            st = next;
-            if t.timed_out() && st.have <= pos && !st.done {
-                return Err(io::Error::new(io::ErrorKind::TimedOut, "сеть: трек перестал загружаться"));
+            if gate.closed.load(Ordering::SeqCst) {
+                return Err(io::Error::other("чтение прервано"));
             }
+            let deadline = *gate.deadline.lock().unwrap();
+            st = match deadline.map(|at| at.saturating_duration_since(Instant::now())) {
+                Some(Duration::ZERO) => return Err(io::Error::other("место перемотки ещё не скачано")),
+                Some(left) => self.cv.wait_timeout(st, left).unwrap().0,
+                None => self.cv.wait(st).unwrap(),
+            };
         }
         Ok(st)
+    }
+
+    /// Пауза загрузчика; кончается раньше, если трек стал не нужен.
+    fn nap(self: &Arc<Self>, pause: Duration) {
+        let until = Instant::now() + pause;
+        let mut st = self.state.lock().unwrap();
+        while Arc::strong_count(self) > 1 {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            st = self.cv.wait_timeout(st, left).unwrap().0;
+        }
     }
 }
 
@@ -314,7 +311,7 @@ where
     while *failures < RETRIES {
         *failures += 1;
         if !next_segment || *failures > 1 {
-            std::thread::sleep(Duration::from_secs(1 << (*failures - 1)));
+            buf.nap(Duration::from_secs(1 << (*failures - 1).min(4)).min(PAUSE));
         }
         if Arc::strong_count(buf) == 1 {
             return Err(());
@@ -382,13 +379,18 @@ fn read_at(f: &File, out: &mut [u8], at: u64) -> io::Result<usize> {
 pub struct Reader {
     buf: Arc<Buf>,
     pos: u64,
+    gate: Arc<Gate>,
+}
+
+impl Reader {
+    pub fn interrupt(&self) -> Interrupt {
+        Interrupt { buf: Arc::downgrade(&self.buf), gate: self.gate.clone() }
+    }
 }
 
 impl Read for Reader {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        let st = self.buf.wait_past(self.pos).inspect_err(|e| {
-            self.buf.state.lock().unwrap().err.get_or_insert_with(|| e.to_string());
-        })?;
+        let st = self.buf.wait_past(self.pos, &self.gate)?;
         let have = st.have;
         if self.pos >= have {
             return match &st.err {
@@ -416,7 +418,7 @@ impl Seek for Reader {
                 };
                 let len = match len {
                     Some(n) => n,
-                    None => self.buf.wait_past(u64::MAX)?.have,
+                    None => self.buf.wait_past(u64::MAX, &self.gate)?.have,
                 };
                 len.checked_add_signed(d)
             }
@@ -464,7 +466,7 @@ mod tests {
         let buf = Buf::download(resp, |_| Err("переподключаться незачем".into())).unwrap();
         buf.hold();
         go.send(()).unwrap();
-        drop(buf.wait_past(HEAD - 1).unwrap());
+        drop(buf.wait_past(HEAD - 1, &Gate::default()).unwrap());
         std::thread::sleep(Duration::from_millis(150));
         let have = buf.state.lock().unwrap().have;
         assert!((HEAD..HEAD + 64 * 1024).contains(&have), "{have}");
@@ -513,6 +515,44 @@ mod tests {
         let mut all = Vec::new();
         buf.reader().read_to_end(&mut all).unwrap();
         assert_eq!(all, b"abcdef");
+    }
+
+    #[test]
+    fn interrupt_frees_a_reader_that_waits_for_the_network() {
+        let buf = Arc::new(Buf::new().unwrap());
+        push(&buf, b"abc", false);
+        let mut r = buf.reader();
+        let stop = r.interrupt();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut all = Vec::new();
+            tx.send((r.read_to_end(&mut all).is_err(), all, r)).unwrap();
+        });
+        std::thread::sleep(Duration::from_millis(30));
+        stop.close();
+        let (failed, all, mut r) = rx.recv_timeout(Duration::from_secs(2)).expect("чтение не прервалось");
+        assert!(failed && all == b"abc" && buf.error().is_none());
+
+        // При перемотке ждём недолго, а потом читаем дальше как ни в чём не бывало.
+        stop.open();
+        stop.limit(Some(Duration::from_millis(20)));
+        assert!(r.read(&mut [0; 4]).is_err());
+        stop.limit(None);
+        push(&buf, b"de", true);
+        let mut rest = Vec::new();
+        r.read_to_end(&mut rest).unwrap();
+        assert_eq!(rest, b"de");
+    }
+
+    #[test]
+    fn seek_target_is_covered_only_by_downloaded_bytes() {
+        let buf = Arc::new(Buf::new().unwrap());
+        let mut st = buf.state.lock().unwrap();
+        (st.have, st.len) = (5 << 20, Some(10 << 20));
+        drop(st);
+        assert!(buf.covers(0.1) && buf.covers(0.45) && !buf.covers(0.5) && !buf.covers(1.0));
+        buf.state.lock().unwrap().done = true;
+        assert!(buf.covers(1.0));
     }
 
     #[test]

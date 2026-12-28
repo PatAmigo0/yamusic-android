@@ -1,10 +1,12 @@
 //! Один сокет на время локального воспроизведения. Движок только передаёт снимки и читает команды.
 
+mod bell;
 #[cfg(test)]
 mod tests;
 
 use std::io::ErrorKind;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
@@ -13,7 +15,11 @@ use tungstenite::Message;
 
 use crate::config::log;
 
+use bell::{Bell, Sleeper};
+
 use super::{connect, device_id, num, parse, player_request, request, send_json, version, Now, Playback, Playing, Res, Socket};
+
+type Wake = Arc<dyn Fn() + Send + Sync>;
 
 pub(crate) enum Update {
     Queue(Now),
@@ -34,6 +40,8 @@ pub(crate) enum Event {
     AuthFailed(String),
     Player(Playing, Change),
     Volume(f32),
+    /// После обрыва никто не играет: нужно свежее состояние, чтобы вернуть себе воспроизведение.
+    Resync,
 }
 
 pub(crate) struct Session {
@@ -41,22 +49,33 @@ pub(crate) struct Session {
     rx: Receiver<Event>,
     /// Ответ плеера относится к последнему полученному изменению очереди или позиции.
     revision: u64,
+    bell: Option<Bell>,
 }
 
 impl Session {
     pub fn channel() -> (Self, Receiver<(u64, Update)>, Sender<Event>) {
         let (tx, updates) = mpsc::channel();
         let (events, rx) = mpsc::channel();
-        (Self { tx, rx, revision: 0 }, updates, events)
+        (Self { tx, rx, revision: 0, bell: None }, updates, events)
     }
 
-    pub fn start(token: String, volume: f32) -> Self {
-        let (session, updates, events) = Self::channel();
+    /// `wake` зовётся из потока сессии, когда в [`Session::poll`] появилось событие.
+    pub fn start(token: String, volume: f32, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        let (mut session, updates, events) = Self::channel();
+        let (bell, sleeper) = bell::pair().inspect_err(|e| log(format!("ynison: {e}"))).ok().unzip();
+        session.bell = bell;
         let started = now_ms();
         std::thread::Builder::new()
             .name("ynison".into())
             .spawn(move || {
-                Worker::new(device_id(), events, updates, volume, started).run(&token);
+                let wake: Wake = Arc::new(wake);
+                let mut worker = Worker::new(device_id(), events, updates, volume, started);
+                worker.sleeper = sleeper;
+                worker.wake = wake.clone();
+                worker.run(&token);
+                // Конец потока тоже событие, но видно его, лишь когда закрыт канал.
+                drop(worker);
+                wake();
             })
             .expect("ynison thread");
         session
@@ -64,6 +83,9 @@ impl Session {
 
     pub fn send(&self, update: Update) {
         let _ = self.tx.send((self.revision, update));
+        if let Some(bell) = &self.bell {
+            bell.ring();
+        }
     }
 
     pub fn poll(&mut self) -> Option<Event> {
@@ -190,6 +212,21 @@ enum Leave {
 
 const CLAIM_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Самое позднее время в состоянии сервера: наши отметки должны быть новее, даже если часы отстают.
+pub(super) fn server_floor(state: &Value) -> u64 {
+    let player = &state["player_state"];
+    [&state["timestamp_ms"], &player["status"]["version"]["timestamp_ms"], &player["player_queue"]["version"]["timestamp_ms"]]
+        .into_iter()
+        .filter_map(num)
+        .filter(|&t| t < u64::MAX)
+        .max()
+        .unwrap_or_default()
+}
+
+const PING_EVERY: Duration = Duration::from_secs(20);
+/// Столько сервер может молчать, прежде чем соединение считается мёртвым.
+const SILENCE: Duration = Duration::from_secs(60);
+
 struct Worker {
     device: String,
     events: Sender<Event>,
@@ -210,6 +247,9 @@ struct Worker {
     started: u64,
     started_at: Instant,
     retried: bool,
+    /// Без него поток просыпается по таймауту чтения.
+    sleeper: Option<Sleeper>,
+    wake: Wake,
 }
 
 impl Worker {
@@ -222,6 +262,8 @@ impl Worker {
             started,
             started_at: Instant::now(),
             retried: false,
+            sleeper: None,
+            wake: Arc::new(|| {}),
             pending: Pending::default(),
             versions: Versions::default(),
             revision: 0,
@@ -234,15 +276,13 @@ impl Worker {
     }
 
     fn bump_floor(&mut self, state: &Value) {
-        for v in [
-            &state["timestamp_ms"],
-            &state["player_state"]["status"]["version"]["timestamp_ms"],
-            &state["player_state"]["player_queue"]["version"]["timestamp_ms"],
-        ] {
-            if let Some(t) = num(v).filter(|&t| t < u64::MAX) {
-                self.floor = self.floor.max(t);
-            }
-        }
+        self.floor = self.floor.max(server_floor(state));
+    }
+
+    fn emit(&self, event: Event) -> bool {
+        let sent = self.events.send(event).is_ok();
+        (self.wake)();
+        sent
     }
 
     fn next_ts(&mut self) -> u64 {
@@ -273,7 +313,7 @@ impl Worker {
                 Ok(()) => break,
                 Err(e) if crate::api::is_auth_error(&e) => {
                     log(format!("ynison: {e}"));
-                    let _ = self.events.send(Event::AuthFailed(e));
+                    self.emit(Event::AuthFailed(e));
                     break;
                 }
                 Err(e) => {
@@ -354,8 +394,9 @@ impl Worker {
                     self.volume = v;
                     self.pending.volume = None;
                 }
+                Event::Resync => {}
             }
-            if self.events.send(event).is_err() {
+            if !self.emit(event) {
                 return Ok(false);
             }
         }
@@ -369,11 +410,22 @@ impl Worker {
             MaybeTlsStream::Plain(stream) => stream,
             _ => return Err("неизвестный транспорт".into()),
         };
-        tcp.set_read_timeout(Some(Duration::from_millis(80))).map_err(|e| e.to_string())?;
+        // Когда поток спит на звонке, читаем только готовое.
+        let limit = if self.sleeper.is_some() { 5 } else { 80 };
+        tcp.set_read_timeout(Some(Duration::from_millis(limit))).map_err(|e| e.to_string())?;
         let result = self.exchange(&mut ws, &state);
         self.claiming = None;
         let _ = ws.close(None);
         result
+    }
+
+    fn sleep(&self, ws: &Socket, limit: Duration) {
+        let Some(sleeper) = &self.sleeper else { return };
+        match ws.get_ref() {
+            MaybeTlsStream::Rustls(stream) => sleeper.sleep(stream.get_ref(), limit),
+            MaybeTlsStream::Plain(stream) => sleeper.sleep(stream, limit),
+            _ => std::thread::sleep(limit.min(Duration::from_millis(80))),
+        }
     }
 
     /// Возвращает true, если отправили позицию и можно ждать подтверждения.
@@ -448,6 +500,9 @@ impl Worker {
         let mut last_read = ping;
         let mut leave = Leave::Open;
         let mut reclaim = reconnect && state["active_device_id_optional"].as_str().is_none_or(str::is_empty);
+        if reclaim && self.pending.status.is_none() {
+            self.emit(Event::Resync);
+        }
         loop {
             match leave {
                 Leave::Open | Leave::SendPause => {
@@ -473,15 +528,22 @@ impl Worker {
                 Leave::WaitPause(at) if at.elapsed() >= Duration::from_secs(2) => return Ok(()),
                 _ => {}
             }
-            if last_read.elapsed() >= Duration::from_secs(60) {
+            if last_read.elapsed() >= SILENCE {
                 return Err("сервер не отвечает".into());
             }
-            if ping.elapsed() >= Duration::from_secs(20) {
+            if ping.elapsed() >= PING_EVERY {
                 ws.send(Message::Ping(Default::default())).map_err(|e| e.to_string())?;
                 ping = Instant::now();
             }
             let frame = match ws.read() {
-                Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => continue,
+                Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
+                    let limit = match leave {
+                        Leave::Open => (PING_EVERY.saturating_sub(ping.elapsed())).min(SILENCE.saturating_sub(last_read.elapsed())),
+                        _ => Duration::from_millis(80),
+                    };
+                    self.sleep(ws, limit);
+                    continue;
+                }
                 result => result.map_err(|e| e.to_string())?,
             };
             last_read = Instant::now();

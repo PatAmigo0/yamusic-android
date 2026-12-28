@@ -292,11 +292,7 @@ impl Config {
         // Спрятать некуда (Linux без связки ключей) — открытым текстом, в файле только для владельца.
         disk.token_plain = if disk.token_sealed.is_none() { self.token.clone() } else { None };
         if let Ok(s) = serde_json::to_string_pretty(&disk) {
-            let path = dir().join("config.json");
-            let tmp = dir().join("config.json.tmp");
-            if write_private(&tmp, s.as_bytes()).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
-            }
+            let _ = replace_file(&dir().join("config.json"), s.as_bytes());
         }
     }
 
@@ -317,6 +313,15 @@ impl Config {
 
 /// На Linux без связки ключей токен лежит открытым текстом, поэтому файл сразу создаётся
 /// только для владельца, а не получает права после записи.
+/// Заменить файл целиком: оборвись запись посередине, останется прежний.
+pub fn replace_file(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = std::path::PathBuf::from(tmp);
+    write_private(&tmp, data)?;
+    std::fs::rename(&tmp, path)
+}
+
 fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let mut o = std::fs::OpenOptions::new();

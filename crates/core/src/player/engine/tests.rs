@@ -146,14 +146,14 @@ fn lost_network_keeps_the_track_and_tries_again() {
     assert_eq!(engine.q.current.as_ref().unwrap().id, "7");
     assert!(engine.sh().loading && engine.errors_in_row == 0);
     engine.retry_load();
-    assert!(engine.load_retry.is_some(), "попытка раньше времени");
-    engine.load_retry = Some(Instant::now());
+    assert!(engine.load_retry.due().is_some(), "попытка раньше времени");
+    engine.load_retry.delay(Duration::ZERO);
     engine.paused = true;
     engine.retry_load();
-    assert!(engine.load_retry.is_some(), "на паузе не пробуем");
+    assert!(engine.load_retry.due().is_some(), "на паузе не пробуем");
     engine.paused = false;
     engine.retry_load();
-    assert!(engine.load_retry.is_none());
+    assert!(engine.load_retry.due().is_none());
 
     // Другая ошибка трека по-прежнему ведёт к следующему.
     engine.on_load_error("не удалось декодировать".into());
@@ -241,17 +241,16 @@ fn login_retries_after_network_error() {
     e.handle(Msg::Account(0, Err("сеть: operation timed out".into())));
     assert!(matches!(e.sh().status, Status::Failed(_)));
     assert!(e.api.is_some());
-    let (at, n) = e.account_retry.expect("повтор назначен");
-    assert_eq!(n, 1);
-    assert!(at > Instant::now() + Duration::from_millis(1500));
+    assert_eq!(e.account_retry.tries(), 1);
+    assert!(e.account_retry.due().expect("повтор назначен") > Instant::now() + Duration::from_millis(1500));
     e.handle(Msg::Account(0, Err("сеть: connection refused".into())));
     assert_eq!(e.sh().status, Status::Connecting);
-    assert_eq!(e.account_retry.map(|(_, n)| n), Some(2));
+    assert_eq!(e.account_retry.tries(), 2);
     e.handle(Msg::Account(0, Err("нет доступа (HTTP 401) — токен не подошёл или истёк.".into())));
-    assert!(e.account_retry.is_none() && e.api.is_none());
-    assert_eq!(account_retry_delay(1), Duration::from_secs(2));
-    assert_eq!(account_retry_delay(5), Duration::from_secs(30));
-    assert_eq!(account_retry_delay(9), Duration::from_secs(60));
+    assert!(e.account_retry.due().is_none() && e.api.is_none());
+    assert_eq!(account_pause(0), Duration::from_secs(2));
+    assert_eq!(account_pause(4), Duration::from_secs(30));
+    assert_eq!(account_pause(8), Duration::from_secs(60));
 }
 
 #[test]
@@ -635,4 +634,131 @@ fn stream_and_decode() {
     let dec = Decoded::open(Cursor::new(bytes)).expect("decode");
     let samples = dec.take(44100).count();
     assert!(samples > 1000);
+}
+
+fn engine_with(ids: &[u64]) -> Engine {
+    let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
+    let mut tracks: VecDeque<_> = ids.iter()
+        .map(|id| crate::api::parse_track(&serde_json::json!({"id": id, "title": "t", "durationMs": 120000})).unwrap()).collect();
+    e.q.current = tracks.pop_front();
+    e.q.queue = tracks;
+    e.paused = false;
+    e
+}
+
+#[test]
+fn play_starts_the_track_again_after_giving_up() {
+    let mut e = engine_with(&[1]);
+    e.api = Some(Api::local_server("http://127.0.0.1:1".into()));
+    e.errors_in_row = 4;
+    e.on_load_error("не удалось декодировать".into());
+    assert!(e.paused && !e.sh().loading && e.errors_in_row == 0);
+    assert_eq!(e.q.current.as_ref().unwrap().id, "1");
+    let gen = e.gen;
+    e.cmd(Cmd::PlayPause);
+    assert!(!e.paused && e.sh().loading && e.gen > gen);
+}
+
+#[test]
+fn sleep_timer_leaves_the_next_track_paused() {
+    for repeat in [Repeat::Off, Repeat::One] {
+        let mut e = engine_with(&[1, 2]);
+        e.q.repeat = repeat;
+        e.loaded = true;
+        e.current_buf = Some(Buf::from_bytes(include_bytes!("../../../tests/fixtures/silence.mp3")));
+        e.cmd(Cmd::StopAfterTrack(true));
+        e.finish_track();
+        assert!(e.paused && !e.sh().stop_after_track);
+        assert_eq!(e.q.current.as_ref().unwrap().id, if repeat == Repeat::One { "1" } else { "2" });
+    }
+}
+
+#[test]
+fn renewed_token_drops_answers_to_the_old_one() {
+    let mut e = engine_with(&[1]);
+    e.uid = "u1".into();
+    e.wave.fetching = true;
+    let (gen, batch_gen) = (e.gen, e.wave.batch_gen);
+    e.cmd(Cmd::UpdateToken("fresh".into()));
+    let refused = || "нет доступа (HTTP 401)".to_string();
+    e.handle(Msg::Audio { gen, res: Err(refused()) });
+    e.handle(Msg::Batch { res: Err(refused()), replace: false, gen: batch_gen, unsent: None });
+    assert!(!e.paused && !matches!(e.sh().status, Status::Failed(_)));
+}
+
+#[test]
+fn stop_position_belongs_to_one_track() {
+    let mut e = engine_with(&[1, 2]);
+    e.resume_at = Some(("1".into(), 100.0));
+    e.start_current();
+    assert!(e.resume_at.is_some());
+    e.cmd(Cmd::Next);
+    assert!(e.resume_at.is_none());
+}
+
+#[test]
+fn failed_wave_request_keeps_its_events() {
+    let mut e = engine_with(&[1]);
+    e.wave.session = "s".into();
+    e.wave.deferred = vec!["skip".into()];
+    let request = e.wave.next_batch_request("artist:1", "u", false, &[], None);
+    e.wave.deferred.push("later".into());
+    let gen = e.wave.batch_gen;
+    e.handle(Msg::Batch { res: Err("сеть: обрыв".into()), replace: true, gen, unsent: Some(request) });
+    assert_eq!(e.wave.deferred, ["skip", "later"]);
+    assert!(e.wave.retry.due().is_some() && e.wave.retry_replaces && !e.wave.session.is_empty());
+}
+
+#[test]
+fn paused_engine_sleeps_long_but_wakes_for_a_deadline() {
+    let mut e = engine_with(&[1]);
+    e.loaded = true;
+    assert_eq!(e.nap(), STEP);
+    e.pause();
+    assert_eq!(e.nap(), if cfg!(windows) { STEP } else { IDLE_STEP });
+    e.account_retry.schedule(account_pause);
+    assert!(e.nap() <= Duration::from_secs(2));
+}
+
+#[test]
+fn seek_past_the_download_waits_instead_of_blocking() {
+    let mut e = engine_with(&[1]);
+    let (out, _samples) = Output::for_test();
+    let sink = out.sink();
+    e.audio = Some((out, sink));
+    e.sh().duration = 100.0;
+    e.current_buf = Some(Buf::partial_for_test(1 << 20, 10 << 20));
+    e.loaded = true;
+    let since = Instant::now();
+    e.cmd(Cmd::Seek(50.0));
+    assert!(since.elapsed() < Duration::from_millis(200));
+    assert_eq!((e.seek_wait, e.pos()), (Some(50.0), 50.0));
+    e.check_network();
+    assert!(e.sh().loading);
+}
+
+#[test]
+fn wave_keeps_tracks_queued_by_hand() {
+    let mut q = QueueState { source: Source::Wave, ..Default::default() };
+    let mut from_wave = crate::api::parse_track(&serde_json::json!({"id": 1, "title": "t"})).unwrap();
+    from_wave.batch_id = "b".into();
+    let mut other = from_wave.clone();
+    other.id = "2".into();
+    q.queue.push_back(other);
+    q.enqueue(vec![from_wave], true);
+    q.retain_wave_refresh();
+    assert_eq!(q.queue.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["1"]);
+}
+
+#[test]
+fn repeated_shuffled_list_is_shuffled_again() {
+    let all: Vec<_> = (0..60).map(|id| crate::api::parse_track(&serde_json::json!({"id": id, "title": "t"})).unwrap()).collect();
+    let mut q = QueueState { repeat: Repeat::All, shuffle: true, ..Default::default() };
+    q.list = Some(ListPlay { deferred: VecDeque::new(), all: all.clone(), after: After::Loop });
+    let first = q.pop_next().0.unwrap();
+    let mut again: Vec<_> = std::iter::once(first).chain(q.queue).map(|t| t.id).collect();
+    let ordered: Vec<_> = all.into_iter().map(|t| t.id).collect();
+    assert_ne!(again, ordered);
+    again.sort_by_key(|id| id.parse::<u32>().unwrap());
+    assert_eq!(again, ordered);
 }

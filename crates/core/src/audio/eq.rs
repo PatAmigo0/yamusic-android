@@ -95,13 +95,8 @@ const LIMIT_KNEE: f32 = 0.9;
 
 /// Мягкий порог вместо жёсткого среза. До колена сигнал тот же, дальше производная
 /// в колене равна единице и кривая подходит к ±1, без плоской площадки на пике.
-fn soft_limit(sample: f32) -> f32 {
-    let magnitude = sample.abs();
-    if magnitude <= LIMIT_KNEE {
-        return sample;
-    }
-    let rise = (1.0 - LIMIT_KNEE) * ((magnitude - LIMIT_KNEE) / (1.0 - LIMIT_KNEE)).tanh();
-    (LIMIT_KNEE + rise).copysign(sample)
+fn hold(sample: f32) -> f32 {
+    super::limit::soft_limit(sample, LIMIT_KNEE)
 }
 
 /// Предусиление меняется, как у оригинала: каждое применение настроек эквалайзера —
@@ -201,7 +196,11 @@ impl<S: Source<Item = f32>> Eq<S> {
             return;
         }
         self.version = v;
-        self.on = self.params.on.load(Ordering::Relaxed);
+        let was_on = std::mem::replace(&mut self.on, self.params.on.load(Ordering::Relaxed));
+        if self.on && !was_on {
+            // В фильтрах остался звук с прошлого раза: первый сэмпл щёлкнул бы.
+            self.state.fill([[0.0; 4]; 10]);
+        }
         let rate = self.rate();
         // Оригинал применяет настройки, только пока эквалайзер включён.
         if self.on {
@@ -278,7 +277,7 @@ impl<S: Source<Item = f32>> Iterator for Eq<S> {
             s[2] = out;
             y = out;
         }
-        Some(soft_limit(y))
+        Some(hold(y))
     }
 }
 
@@ -300,9 +299,9 @@ impl<S: Source<Item = f32>> Source for Eq<S> {
     }
 
     fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
+        // Канал не трогаем: перемотка может прийтись на середину кадра, и `Ahead` его дополнит.
         self.inner.try_seek(pos)?;
         self.state.fill([[0.0; 4]; 10]);
-        self.ch = 0;
         Ok(())
     }
 }
@@ -352,13 +351,13 @@ mod tests {
 
     #[test]
     fn soft_limit_leaves_the_knee_and_rounds_what_would_have_been_cut() {
-        assert_eq!(soft_limit(0.25), 0.25);
-        assert_eq!(soft_limit(-0.9), -0.9);
-        let rounded = soft_limit(1.2);
+        assert_eq!(hold(0.25), 0.25);
+        assert_eq!(hold(-0.9), -0.9);
+        let rounded = hold(1.2);
         assert!(rounded > LIMIT_KNEE && rounded < 1.0, "{rounded}");
-        assert!(soft_limit(-1.2) > -1.0 && soft_limit(-1.2) < -LIMIT_KNEE);
-        assert!(soft_limit(6.0) <= 1.0);
-        assert!(soft_limit(-6.0) >= -1.0);
+        assert!(hold(-1.2) > -1.0 && hold(-1.2) < -LIMIT_KNEE);
+        assert!(hold(6.0) <= 1.0);
+        assert!(hold(-6.0) >= -1.0);
     }
 
     #[test]

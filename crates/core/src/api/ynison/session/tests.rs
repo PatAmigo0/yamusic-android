@@ -316,3 +316,23 @@ fn socket_handles_play_seek_volume_ping_and_final_pause_on_one_connection() {
     handle.join().unwrap();
     assert!(matches!(session.poll(), Some(Event::Lost)));
 }
+
+#[test]
+#[cfg(unix)]
+fn bell_interrupts_the_sleep_and_closing_it_does_too() {
+    let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let tcp = TcpStream::connect(server.local_addr().unwrap()).unwrap();
+    let (bell, sleeper) = super::bell::pair().unwrap();
+    let nap = |limit| {
+        let since = Instant::now();
+        sleeper.sleep(&tcp, Duration::from_millis(limit));
+        since.elapsed()
+    };
+    assert!(nap(60) >= Duration::from_millis(55), "без звонка спит до срока");
+    bell.ring();
+    bell.ring();
+    assert!(nap(5000) < Duration::from_secs(1));
+    assert!(nap(60) >= Duration::from_millis(55), "один сон съедает все звонки");
+    drop(bell);
+    assert!(nap(5000) < Duration::from_secs(1));
+}

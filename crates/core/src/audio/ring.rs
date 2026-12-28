@@ -12,6 +12,8 @@ struct Padded(AtomicUsize);
 
 /// Индексы только растут, место в буфере даёт маска.
 struct Shared {
+    /// Сколько сэмплов держать. Сам буфер больше: его размер округлён до степени двойки.
+    limit: usize,
     cells: Box<[AtomicU32]>,
     /// Сколько прочитано. Пишет только читатель.
     head: Padded,
@@ -37,20 +39,20 @@ impl Shared {
 pub(super) struct Producer(Arc<Shared>);
 pub(super) struct Consumer(Arc<Shared>);
 
-/// Буфер не меньше чем на `samples` сэмплов.
+/// Буфер на `samples` сэмплов.
 pub(super) fn ring(samples: usize) -> (Producer, Consumer) {
     let cells = (0..samples.next_power_of_two()).map(|_| AtomicU32::new(0)).collect();
-    let shared = Arc::new(Shared { cells, head: Padded::default(), tail: Padded::default() });
+    let shared = Arc::new(Shared { limit: samples, cells, head: Padded::default(), tail: Padded::default() });
     (Producer(shared.clone()), Consumer(shared))
 }
 
 impl Producer {
     pub fn capacity(&self) -> usize {
-        self.0.cells.len()
+        self.0.limit
     }
 
     pub fn free(&self) -> usize {
-        self.capacity() - self.0.len()
+        self.0.limit - self.0.len()
     }
 
     /// Место, куда ляжет следующий сэмпл.
@@ -78,7 +80,7 @@ impl Consumer {
     }
 
     pub fn free(&self) -> usize {
-        self.0.cells.len() - self.len()
+        self.0.limit - self.len()
     }
 
     /// Прочитать, сколько есть, но не больше `out`. Возвращает число сэмплов.

@@ -27,6 +27,7 @@ use crate::audio::stream::Buf;
 use crate::config::log;
 
 use super::queue::QueueState;
+use super::retry::Retry;
 use super::wave_session::{fetch_resume, Feedback, WaveTracker};
 use super::{Audio, Cmd, Job, Likes, Loudness, Msg, Notify, PrefetchKey, Reaction, Repeat, Shared, Source, Status};
 
@@ -34,10 +35,22 @@ use reactions::ReactionWrite;
 use ynison::Ynison;
 
 /// Пауза перед повтором входа после сетевой ошибки: 2, 5, 10, 20, 30 с, дальше раз в минуту.
-fn account_retry_delay(attempt: u32) -> Duration {
+fn account_pause(tries: u32) -> Duration {
     const STEPS: [u64; 5] = [2, 5, 10, 20, 30];
-    Duration::from_secs(STEPS.get(attempt.saturating_sub(1) as usize).copied().unwrap_or(60))
+    Duration::from_secs(STEPS.get(tries as usize).copied().unwrap_or(60))
 }
+
+/// Пауза перед новым запросом треков волны: 5 с, 10 с и так до пяти минут, а пока их ждут, до тридцати секунд.
+fn batch_pause(tries: u32, awaited: bool) -> Duration {
+    Duration::from_secs((5 << tries.min(6)).min(if awaited { 30 } else { 300 }))
+}
+
+/// После стольких отказов сервера сессию волны считаем пропавшей.
+const SESSION_TRIES: u32 = 3;
+/// Шаг проверок, пока звучит трек.
+const STEP: Duration = Duration::from_millis(200);
+/// Шаг проверок на паузе: всё срочное приходит командой или имеет свой срок.
+const IDLE_STEP: Duration = Duration::from_secs(30);
 
 enum End {
     Finished,
@@ -78,11 +91,15 @@ pub(super) struct Engine {
     wave: WaveTracker,
     current_buf: Option<Arc<Buf>>,
     resume_at: Option<(String, f32)>,
+    /// Перемотка в место, которое ещё не скачано: выполнится, когда докачается.
+    seek_wait: Option<f32>,
+    /// Трек молчит, потому что сеть не успевает.
+    starving: bool,
     /// Места в выпусках, записанные за этот запуск: свежее, чем `streamProgress` в треках.
     progress: HashMap<String, f32>,
     progress_at: Instant,
     ynison: Ynison,
-    account_retry: Option<(Instant, u32)>,
+    account_retry: Retry,
     auth_gen: u64,
     gen: u64,
     loaded: bool,
@@ -96,8 +113,9 @@ pub(super) struct Engine {
     prefetch_failed: Option<(PrefetchKey, Instant, u32)>,
     errors_in_row: u32,
     /// Когда снова пробовать загрузить текущий трек и сколько раз сеть уже подвела.
-    load_retry: Option<Instant>,
-    load_tries: u32,
+    load_retry: Retry,
+    started_at: Option<Instant>,
+    metered_check: Instant,
     was_playing: bool,
     handled_seek: u64,
 }
@@ -138,10 +156,12 @@ impl Engine {
             wave: WaveTracker::default(),
             current_buf: None,
             resume_at: None,
+            seek_wait: None,
+            starving: false,
             progress: HashMap::new(),
             progress_at: Instant::now(),
             ynison: Ynison::default(),
-            account_retry: None,
+            account_retry: Retry::default(),
             auth_gen: 0,
             gen: 0,
             loaded: false,
@@ -153,8 +173,9 @@ impl Engine {
             prefetch_request: 0,
             prefetch_failed: None,
             errors_in_row: 0,
-            load_retry: None,
-            load_tries: 0,
+            load_retry: Retry::default(),
+            started_at: None,
+            metered_check: Instant::now(),
             was_playing: false,
             handled_seek: 0,
             fade_out: Arc::default(),
@@ -167,9 +188,11 @@ impl Engine {
 
     pub(super) fn run(mut self, rx: Receiver<Msg>) {
         loop {
-            match rx.recv_timeout(self.ynison.timeout()) {
+            match rx.recv_timeout(self.nap()) {
                 Ok(msg) => {
                     let leave = matches!(msg, Msg::Cmd(Cmd::Leave(_)));
+                    // Команда с другого устройства пришла раньше этой: иначе она отменила бы свежую.
+                    self.poll_ynison();
                     self.handle(msg);
                     if leave {
                         break;
@@ -182,6 +205,18 @@ impl Engine {
             }
             self.tick();
         }
+    }
+
+    /// Сколько спать без команд.
+    fn nap(&self) -> Duration {
+        let active = cfg!(windows) || self.audio.is_some() || self.loaded && !self.paused;
+        let load = self.load_retry.due().filter(|_| !self.load_waits_for_play());
+        let now = Instant::now();
+        [load, self.wave.retry.due(), self.account_retry.due(), self.ynison.seek_due, self.ynison.volume_due]
+            .into_iter()
+            .flatten()
+            .map(|at| at.saturating_duration_since(now))
+            .fold(if active { STEP } else { IDLE_STEP }, Duration::min)
     }
 
     pub(super) fn sh(&self) -> std::sync::MutexGuard<'_, Shared> {
@@ -227,6 +262,14 @@ impl Engine {
         self.drop_prefetch();
     }
 
+    fn request_account(&self) {
+        let Some(api) = self.api.clone() else { return };
+        let (tx, auth_gen) = (self.tx.clone(), self.auth_gen);
+        thread::spawn(move || {
+            let _ = tx.send(Msg::Account(auth_gen, api.account()));
+        });
+    }
+
     fn reset(&mut self) {
         self.ynison.reset();
         self.paused = true;
@@ -244,6 +287,7 @@ impl Engine {
         let mut s = self.sh();
         s.track = None;
         s.resumed = false;
+        s.stop_after_track = false;
         s.source = Source::Wave;
         s.loading = false;
         s.playing = false;
@@ -257,8 +301,8 @@ impl Engine {
 
     pub(super) fn fail_auth(&mut self, e: String) {
         log(format!("auth: {e}"));
-        self.account_retry = None;
-        self.wave.retry_at = None;
+        self.account_retry.reset();
+        self.wave.retry.reset();
         self.ynison.reset();
         if !self.paused {
             self.pause();
@@ -297,7 +341,9 @@ impl Engine {
         self.check_output();
         self.check_broken();
         self.check_stall();
+        self.check_network();
         self.retry_load();
+        self.spare_metered();
         self.tick_ynison();
         let playing = self.loaded && !self.paused;
         if playing && self.progress_at.elapsed() >= progress::PROGRESS_EVERY {
@@ -307,21 +353,12 @@ impl Engine {
             let (pos, sent) = (self.pos(), self.play_sent());
             self.wave.report_partial(self.api.clone(), &self.uid, &self.bg, pos, sent);
         }
-        if let Some(at) = self.wave.retry_at {
-            if Instant::now() >= at {
-                self.wave.retry_at = None;
-                self.fetch_batch();
-            }
+        if self.wave.retry.take_due() {
+            self.fetch_batch();
         }
-        if let (Some((at, n)), Some(api)) = (self.account_retry, self.api.clone()) {
-            if Instant::now() >= at {
-                self.account_retry = Some((Instant::now() + Duration::from_secs(3600), n));
-                self.sh().status = Status::Connecting;
-                let (tx, auth_gen) = (self.tx.clone(), self.auth_gen);
-                thread::spawn(move || {
-                    let _ = tx.send(Msg::Account(auth_gen, api.account()));
-                });
-            }
+        if self.account_retry.take_due() {
+            self.sh().status = Status::Connecting;
+            self.request_account();
         }
         if self.fading.as_ref().is_some_and(|s| s.empty()) {
             self.fading = None;
@@ -360,12 +397,19 @@ impl Engine {
             return;
         }
         self.errors_in_row = 0;
+        // Таймер сна: следующий трек встанет на паузе, не прозвучав.
+        let stop = std::mem::take(&mut self.sh().stop_after_track);
+        self.paused |= stop;
         if self.q.repeat == Repeat::One && self.current_buf.is_some() {
             if let Some(l) = &mut self.wave.listen {
                 l.repeated = true;
             }
             self.end_current(None, true, "finish");
-            if self.replay() {
+            if stop {
+                self.release_output();
+                self.held_pos = Some(0.0);
+            }
+            if stop || self.replay() {
                 self.publish_status();
                 if let Some(t) = self.q.current.clone() {
                     self.wave.begin_listen(&self.q.source, &self.uid, &t, self.loaded && !self.paused, false);
@@ -378,7 +422,7 @@ impl Engine {
 
     fn replay(&mut self) -> bool {
         let Some(buf) = self.current_buf.clone() else { return false };
-        let Ok(src) = Decoded::open(buf.reader()) else { return false };
+        let Ok(src) = Decoded::of(&buf, false) else { return false };
         let src = self.source(src, Duration::ZERO);
         let Some(sink) = self.track_sink() else { return false };
         sink.append(src);
@@ -420,7 +464,7 @@ impl Engine {
             Msg::Account(gen, _) if gen != self.auth_gen => {}
             Msg::Account(_, res) => match res {
                 Ok(acc) => {
-                    self.account_retry = None;
+                    self.account_retry.reset();
                     self.uid = acc.uid.clone();
                     {
                         let mut s = self.sh();
@@ -448,18 +492,18 @@ impl Engine {
                 }
                 Err(e) if e.starts_with("сеть") && self.api.is_some() => {
                     log(format!("account: {e}"));
-                    let n = self.account_retry.map_or(0, |(_, n)| n) + 1;
-                    self.account_retry = Some((Instant::now() + account_retry_delay(n), n));
-                    self.sh().status = if n == 1 { Status::Failed(e) } else { Status::Connecting };
+                    self.account_retry.schedule(account_pause);
+                    self.sh().status = if self.account_retry.tries() == 1 { Status::Failed(e) } else { Status::Connecting };
                 }
                 Err(e) => {
                     log(format!("account: {e}"));
-                    self.account_retry = None;
+                    self.account_retry.reset();
                     self.api = None;
                     self.sh().status = Status::Failed(e);
                 }
             },
             Msg::PlaySent => self.sh().plays_sent += 1,
+            Msg::Wake => {}
             Msg::Resume(gen, _) if gen != self.gen => {}
             Msg::Resume(_, res) => match res {
                 Ok(Some(r)) if self.paused && self.q.current.is_none() => self.apply_resume(r),
@@ -484,7 +528,7 @@ impl Engine {
                     self.finish_reaction(&id, seq, kind, remove, result);
                 }
             }
-            Msg::Batch { res, replace, gen } => {
+            Msg::Batch { res, replace, gen, unsent } => {
                 if gen != self.wave.batch_gen {
                     return;
                 }
@@ -493,13 +537,22 @@ impl Engine {
                     Ok(b) => self.on_batch(b, replace),
                     Err(e) if crate::api::is_auth_error(&e) => self.fail_auth(e),
                     Err(e) => {
-                        if e.contains(loading::NETWORK) {
-                            log(format!("волна ждёт сеть: {e}"));
+                        let (offline, first) = (e.contains(loading::NETWORK), self.wave.retry.tries() == 0);
+                        log(format!("волна: {e}"));
+                        if first && offline {
                             self.error("Нет сети. Волна продолжится, когда она появится");
-                        } else {
+                        } else if first {
                             self.error(format!("Не удалось получить треки волны: {e}"));
                         }
-                        self.wave.retry_at = Some(Instant::now() + Duration::from_secs(5));
+                        if let Some(request) = unsent {
+                            self.wave.take_back(request);
+                        }
+                        self.wave.retry_replaces |= replace;
+                        let awaited = !self.paused && self.q.queue.is_empty();
+                        self.wave.retry.schedule(|tries| batch_pause(tries, awaited));
+                        if !offline && self.wave.retry.tries() >= SESSION_TRIES {
+                            self.wave.session.clear();
+                        }
                     }
                 }
             }
@@ -562,17 +615,57 @@ impl Engine {
             l.seek = true;
         }
         self.fading = None;
-        if let Some(s) = self.sink() {
-            if let Err(e) = s.try_seek(Duration::from_secs_f32(sec)) {
-                log(format!("seek: {e:?}"));
-                return false;
-            }
+        if self.sink().is_some() {
+            self.seek_or_wait(sec);
         } else if self.held_pos.is_some() {
             self.held_pos = Some(sec);
         } else {
             return false;
         }
         true
+    }
+
+    /// Скачано ли место на этой секунде.
+    fn is_downloaded(&self, sec: f32) -> bool {
+        let duration = self.sh().duration;
+        duration <= 0.0 || self.current_buf.as_ref().is_none_or(|buf| buf.covers(sec / duration))
+    }
+
+    /// Перемотать сразу или замолчать, пока не докачается нужное место.
+    pub(super) fn seek_or_wait(&mut self, sec: f32) {
+        let ready = self.is_downloaded(sec);
+        let paused = self.paused;
+        let Some(sink) = self.sink() else { return };
+        let done = ready && sink.try_seek(Duration::from_secs_f32(sec)).inspect_err(|e| log(format!("перемотка: {e:?}"))).is_ok();
+        if done && !paused {
+            sink.play();
+        } else if !done {
+            sink.pause();
+        }
+        self.seek_wait = (!done).then_some(sec);
+    }
+
+    /// Докачалось ли место перемотки, и не молчит ли трек из-за сети.
+    fn check_network(&mut self) {
+        if let Some(sec) = self.seek_wait.filter(|&sec| self.loaded && self.is_downloaded(sec)) {
+            self.seek_or_wait(sec);
+        }
+        let starving = self.loaded && !self.paused && (self.seek_wait.is_some() || self.gap.is_open());
+        if starving == self.starving {
+            return;
+        }
+        self.starving = starving;
+        if self.loaded {
+            self.sh().loading = starving;
+        }
+        // Тишина прослушиванием не считается.
+        if let Some(l) = &mut self.wave.listen {
+            if starving {
+                l.stop();
+            } else if self.loaded && !self.paused {
+                l.go();
+            }
+        }
     }
 
     pub(super) fn cmd(&mut self, c: Cmd) {
@@ -583,7 +676,7 @@ impl Engine {
         match c {
             Cmd::Login(token) => {
                 self.auth_gen = self.auth_gen.wrapping_add(1);
-                self.account_retry = None;
+                self.account_retry.reset();
                 self.reset();
                 self.reaction_writes.clear();
                 self.dislikes.lock().unwrap().clear();
@@ -597,10 +690,7 @@ impl Engine {
                     s.status = Status::Connecting;
                     s.error = None;
                 }
-                let (tx, auth_gen) = (self.tx.clone(), self.auth_gen);
-                thread::spawn(move || {
-                    let _ = tx.send(Msg::Account(auth_gen, api.account()));
-                });
+                self.request_account();
             }
             Cmd::UpdateToken(token) => {
                 if self.uid.is_empty() {
@@ -618,15 +708,26 @@ impl Engine {
                     s.status = Status::Ready;
                     s.error = None;
                 }
-                if self.q.is_wave() && self.q.current.is_none() && !self.wave.fetching {
+                // Ответы на запросы со старым токеном больше не нужны: их отказ остановил бы плеер.
+                let fetching = std::mem::take(&mut self.wave.fetching);
+                self.wave.batch_gen += 1;
+                if self.q.is_wave() && (fetching || self.q.current.is_none()) {
                     self.fetch_batch();
-                } else if !self.loaded && self.q.current.is_some() {
+                }
+                if !self.loaded && self.q.current.is_some() {
+                    self.drop_prefetch();
+                    self.load_retry.reset();
+                    self.gen += 1;
+                    let mut s = self.sh();
+                    s.track_generation = self.gen;
+                    s.loading = true;
+                    drop(s);
                     self.start_download();
                 }
             }
             Cmd::Logout => {
                 self.auth_gen = self.auth_gen.wrapping_add(1);
-                self.account_retry = None;
+                self.account_retry.reset();
                 self.reset();
                 self.api = None;
                 self.uid.clear();
@@ -642,6 +743,7 @@ impl Engine {
                 s.has_plus = false;
             }
             Cmd::Resume => self.resume(),
+            Cmd::StopAfterTrack(on) => self.sh().stop_after_track = on,
             Cmd::Leave(done) => self.leave(done),
             Cmd::TransferDevice(target, done) => self.transfer_device(target, done),
             Cmd::PlayPause if self.paused => self.resume(),

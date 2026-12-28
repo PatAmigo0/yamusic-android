@@ -6,6 +6,7 @@
 //! идут в f32 как есть: в 16 битах, как у rodio, lossless в 24 бита терял бы младшие биты ещё до
 //! эквалайзера.
 
+use super::stream::{Buf, Interrupt};
 use rodio::source::SeekError;
 use rodio::Source;
 use std::io::{Read, Seek, SeekFrom};
@@ -62,9 +63,21 @@ pub struct Decoded {
     buffer: SampleBuffer<f32>,
     at: usize,
     total: Option<Duration>,
+    interrupt: Option<Interrupt>,
 }
 
 impl Decoded {
+    /// Декодер трека, который ещё качается: ожидание сети можно прервать.
+    pub(crate) fn of(buf: &Arc<Buf>, expect_flac: bool) -> Result<Decoded, String> {
+        let reader = buf.reader();
+        let interrupt = Some(reader.interrupt());
+        Ok(Decoded { interrupt, ..Self::open_stream(reader, expect_flac)? })
+    }
+
+    pub fn interrupt(&self) -> Option<Interrupt> {
+        self.interrupt.clone()
+    }
+
     /// Формат определяется по первым байтам, как у rodio.
     pub fn open<R: Read + Seek + Send + Sync + 'static>(inner: R) -> Result<Decoded, String> {
         Self::open_stream(inner, false)
@@ -94,7 +107,7 @@ impl Decoded {
         let track = track.id;
         // Заготовка до первого пакета: у SampleBuffer каналов не может быть ноль.
         let spec = SignalSpec::new(44100, Channels::FRONT_LEFT | Channels::FRONT_RIGHT);
-        let mut d = Decoded { format, decoder, track, spec, buffer: SampleBuffer::new(0, spec), at: 0, total };
+        let mut d = Decoded { format, decoder, track, spec, buffer: SampleBuffer::new(0, spec), at: 0, total, interrupt: None };
         if !d.decode_next() {
             return Err("в треке нет звука".into());
         }

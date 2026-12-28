@@ -12,6 +12,10 @@ use crate::player::{Audio, Msg, PrefetchKey, Repeat};
 use super::output::NO_OUTPUT;
 use super::Engine;
 
+/// Как часто проверять, не стала ли сеть лимитной.
+const METERED_EVERY: Duration = Duration::from_secs(5);
+/// Треки, сменившиеся быстрее, пролистывают, а не слушают.
+const LEAFING: Duration = Duration::from_millis(250);
 /// С этого начинаются ошибки соединения в `Api` и в [`Buf`].
 pub(super) const NETWORK: &str = "сеть:";
 /// Сколько раз пробовать снова: вместе с паузами около десяти минут.
@@ -48,7 +52,7 @@ fn open_track(api: &Api, t: &Track, link: StreamUrl) -> Res<Audio> {
     let (first, format) = (api.open_from(&link.url, 0)?, link.format.clone());
     let (again, id) = (api.clone(), t.id.clone());
     let buf = Buf::download(first, move |from| again.open_from(&again.stream_again(&id, &link)?, from))?;
-    let dec = Decoded::open_stream(buf.reader(), expect_flac).map_err(|e| format!("не удалось декодировать: {e}"))?;
+    let dec = Decoded::of(&buf, expect_flac).map_err(|e| format!("не удалось декодировать: {e}"))?;
     Ok((buf, dec, format))
 }
 
@@ -56,12 +60,13 @@ impl Engine {
     pub(super) fn start_current(&mut self) {
         self.gen += 1;
         self.loaded = false;
-        self.load_retry = None;
-        self.load_tries = 0;
+        self.load_retry.reset();
         self.ynison.seek_due = None;
         self.wave.listen = None;
         self.current_buf = None;
         let Some(t) = self.q.current.clone() else { return };
+        // Место остановки относится к одному треку: на другом оно всплыло бы позже и некстати.
+        self.resume_at.take_if(|(id, _)| *id != t.id);
         self.wave.begin_listen(&self.q.source, &self.uid, &t, false, false);
         self.feedback("trackStarted", Some(&t), None);
         {
@@ -83,7 +88,13 @@ impl Engine {
         }
         self.prefetching = None;
         self.prefetch = None;
-        self.start_download();
+        // «Дальше» жмут несколько раз подряд: качать каждый пролистанный трек незачем.
+        let hurried = self.started_at.replace(Instant::now()).is_some_and(|at| at.elapsed() < LEAFING);
+        if hurried {
+            self.load_retry.delay(LEAFING);
+        } else {
+            self.start_download();
+        }
     }
 
     pub(super) fn start_download(&mut self) {
@@ -127,7 +138,9 @@ impl Engine {
             return;
         }
         let Some(next) = self.q.queue.front() else { return };
-        let next = next.clone();
+        if self.prefetching.as_ref().is_some_and(|key| key.matches(&next.id)) {
+            return;
+        }
         if let Some((key, audio)) = self.prefetch.as_ref().filter(|(key, _)| key.matches(&next.id)) {
             if !near_end || !audio.0.is_held() {
                 return;
@@ -136,16 +149,13 @@ impl Engine {
                 audio.0.release();
                 return;
             }
-            self.clear_prefetch();
-        }
-        if self.prefetching.as_ref().is_some_and(|key| key.matches(&next.id)) {
-            return;
         }
         let Some(api) = self.api.clone() else { return };
         let key = PrefetchKey::current(&next.id);
         if self.prefetch_failed.as_ref().is_some_and(|(failed, at, _)| *failed == key && Instant::now() < *at) {
             return;
         }
+        let next = next.clone();
         self.prefetch = None;
         let level = adaptive::resolve(key.quality);
         self.prefetch_request = self.prefetch_request.wrapping_add(1);
@@ -197,7 +207,7 @@ impl Engine {
         self.current_buf = Some(buf);
         self.sh().format = format;
         self.loaded = true;
-        self.load_tries = 0;
+        self.load_retry.reset();
         self.sh().loading = false;
         if let Some(l) = self.wave.listen.as_mut().filter(|_| !paused) {
             l.go();
@@ -223,26 +233,48 @@ impl Engine {
 
     /// Сети нет: трек остаётся текущим и загрузится, когда она вернётся. `false`: ждём уже слишком долго.
     fn wait_for_network(&mut self) -> bool {
-        if self.load_tries >= NETWORK_TRIES || self.q.current.is_none() {
+        if self.load_retry.tries() >= NETWORK_TRIES || self.q.current.is_none() {
             return false;
         }
-        if self.load_tries == 0 {
+        if self.load_retry.tries() == 0 {
             self.error("Нет сети. Музыка продолжится, когда она появится");
         }
         self.stop_audio();
-        self.load_retry = Some(Instant::now() + network_pause(self.load_tries));
-        self.load_tries += 1;
+        self.load_retry.schedule(network_pause);
         self.sh().loading = true;
         true
     }
 
-    /// Пора ли пробовать ещё раз. На паузе не пробуем: сеть сейчас никому не нужна.
-    pub(super) fn retry_load(&mut self) {
-        if self.paused || self.loaded || self.load_retry.is_none_or(|at| Instant::now() < at) {
+    /// FLAC, начатый по Wi-Fi, по лимитной сети не докачиваем: дальше с того же места играет MP3.
+    pub(super) fn spare_metered(&mut self) {
+        if self.metered_check.elapsed() < METERED_EVERY {
             return;
         }
-        self.load_retry = None;
+        self.metered_check = Instant::now();
+        let auto = crate::api::QUALITY.load(std::sync::atomic::Ordering::Relaxed) == adaptive::AUTO;
+        let heavy = auto && self.loaded && !self.paused && self.sh().format == "FLAC";
+        let unfinished = self.current_buf.as_ref().is_some_and(|buf| !buf.done());
+        if !heavy || !unfinished || !adaptive::is_metered() {
+            return;
+        }
+        log("сеть стала лимитной: трек продолжается в MP3");
+        self.resume_at = self.q.current.as_ref().map(|t| (t.id.clone(), self.pos()));
+        self.stop_audio();
+        self.gen += 1;
+        self.sh().loading = true;
         self.start_download();
+    }
+
+    /// Повтор после обрыва на паузе не нужен: трек никто не ждёт.
+    pub(super) fn load_waits_for_play(&self) -> bool {
+        self.paused && self.load_retry.tries() > 0
+    }
+
+    /// Пора ли пробовать ещё раз.
+    pub(super) fn retry_load(&mut self) {
+        if !self.loaded && !self.load_waits_for_play() && self.load_retry.take_due() {
+            self.start_download();
+        }
     }
 
     pub(super) fn on_load_error(&mut self, e: String) {
@@ -251,8 +283,13 @@ impl Engine {
             self.fail_auth(e);
             return;
         }
-        if e.contains(NETWORK) && self.wait_for_network() {
-            log(format!("трек ждёт сеть: {e}"));
+        if e.contains(NETWORK) {
+            if self.wait_for_network() {
+                log(format!("трек ждёт сеть: {e}"));
+            } else {
+                self.error("Сети всё нет. Музыка на паузе");
+                self.give_up();
+            }
             return;
         }
         self.errors_in_row += 1;
@@ -264,8 +301,20 @@ impl Engine {
             self.stop_audio();
             self.play_from_queue();
         } else {
-            self.sh().loading = false;
-            self.release_output();
+            self.give_up();
         }
+    }
+
+    /// Дальше пробовать бессмысленно: пауза, а «Играть» начнёт этот же трек заново.
+    fn give_up(&mut self) {
+        if self.wave.listen.as_ref().is_some_and(|l| l.played() > 0.0) {
+            self.end_current(None, true, "skip");
+        }
+        self.errors_in_row = 0;
+        self.load_retry.reset();
+        self.stop_audio();
+        self.release_output();
+        self.paused = true;
+        self.sh().loading = false;
     }
 }

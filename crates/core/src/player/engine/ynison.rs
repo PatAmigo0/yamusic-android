@@ -13,6 +13,8 @@ use crate::player::Msg;
 use super::Engine;
 
 const YNISON_EVERY: Duration = Duration::from_secs(60);
+/// Столько соединение живёт на паузе: дольше оно только будило бы радио.
+const IDLE_SESSION: Duration = Duration::from_secs(300);
 
 #[derive(Default)]
 pub(super) struct Ynison {
@@ -27,15 +29,10 @@ pub(super) struct Ynison {
     /// Позиция на случай выхода, пока следующий трек ещё грузится.
     pub last_playback: Option<Playback>,
     published: Option<Instant>,
+    paused_since: Option<Instant>,
 }
 
 impl Ynison {
-    pub fn timeout(&self) -> Duration {
-        let now = Instant::now();
-        [self.seek_due, self.volume_due].into_iter().flatten()
-            .map(|at| at.saturating_duration_since(now)).fold(Duration::from_millis(200), Duration::min)
-    }
-
     pub fn cancel_remote(&mut self) {
         self.remote_request += 1;
         self.remote_pending = false;
@@ -72,7 +69,12 @@ impl Engine {
             }
             let Some(api) = &self.api else { return };
             let volume = self.ynison.system_volume.unwrap_or(self.volume);
-            self.ynison.session = Some(Session::start(api.token().to_owned(), volume));
+            self.ynison.session = Some(Session::start(api.token().to_owned(), volume, {
+                let tx = self.tx.clone();
+                move || {
+                    let _ = tx.send(Msg::Wake);
+                }
+            }));
         }
         self.publish_queue();
     }
@@ -193,6 +195,11 @@ impl Engine {
     pub(super) fn tick_ynison(&mut self) {
         self.poll_ynison();
         let now = Instant::now();
+        if !self.paused {
+            self.ynison.paused_since = None;
+        } else if self.ynison.session.is_some() && now.duration_since(*self.ynison.paused_since.get_or_insert(now)) > IDLE_SESSION {
+            self.ynison.reset();
+        }
         let due = self.ynison.published.is_some_and(|at| at.elapsed() >= YNISON_EVERY);
         if self.ynison.seek_due.is_some_and(|at| now >= at) || (self.loaded && !self.paused && due) {
             self.publish_status();
@@ -205,11 +212,15 @@ impl Engine {
         }
     }
 
-    fn poll_ynison(&mut self) {
+    pub(super) fn poll_ynison(&mut self) {
         while let Some(event) = self.ynison.session.as_mut().and_then(Session::poll) {
             match event {
                 Event::Lost => self.lose_ynison(),
                 Event::AuthFailed(e) => self.fail_auth(e),
+                // Громкостью телефона заправляет система: усиление трека трогать нельзя, вернуть его было бы нечем.
+                Event::Volume(_) if self.ynison.system_volume.is_some() => {}
+                Event::Resync if self.paused => {}
+                Event::Resync => self.publish_status(),
                 Event::Volume(volume) => {
                     self.ynison.volume_due = None;
                     self.volume = volume;

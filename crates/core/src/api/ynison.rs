@@ -64,7 +64,7 @@ fn load_device_id() -> String {
     }
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let id = format!("{:032x}", nanos ^ ((std::process::id() as u128) << 64));
-    let _ = std::fs::write(&path, &id);
+    let _ = crate::config::replace_file(&path, id.as_bytes());
     id
 }
 
@@ -89,7 +89,7 @@ pub fn devices(token: &str, my_id: &str) -> Res<Vec<Device>> {
 pub fn transfer(token: &str, my_id: &str, target_id: &str, now: Option<Now>) -> Res<()> {
     let ctl = format!("{my_id}-ctl");
     let (mut ws, state) = connect_with(token, &ctl, None, true)?;
-    let mut ts = session::now_ms();
+    let mut ts = session::now_ms().max(session::server_floor(&state).saturating_add(1));
     let active = state["active_device_id_optional"].as_str().unwrap_or_default();
     if let Some(now) = now.filter(|_| active.is_empty() || active == my_id) {
         send_json(&mut ws, player_request(&ctl, ts, Some(&now), now.playback))?;

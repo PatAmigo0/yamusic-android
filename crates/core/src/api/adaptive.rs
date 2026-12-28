@@ -58,7 +58,11 @@ pub(crate) fn resolve(setting: u8) -> u8 {
     if setting != AUTO {
         return setting;
     }
-    choose(SPEED.known(), METERED.get().is_some_and(|check| check()))
+    choose(SPEED.known(), is_metered())
+}
+
+pub(crate) fn is_metered() -> bool {
+    METERED.get().is_some_and(|check| check())
 }
 
 fn choose(speed: Option<u64>, metered: bool) -> u8 {

@@ -67,6 +67,8 @@ pub(super) struct PlaylistSlot {
 pub struct Track {
     /// Позиция в исходном списке плеера до перемешивания. У добавленных вручную — `usize::MAX`.
     pub(crate) queue_index: usize,
+    /// Поставлен в очередь слушателем: обновление волны его не убирает.
+    pub(crate) manual: bool,
     /// Ревизия и серверная позиция строки, выбранной пользователем.
     pub(super) playlist_slot: Option<Box<PlaylistSlot>>,
     pub id: String,
@@ -638,6 +640,7 @@ pub fn parse_track(v: &Value) -> Option<Track> {
     let flag = |k: &str| li.and_then(|l| l.get(k)).and_then(|x| x.as_bool()).unwrap_or(false);
     Some(Track {
         queue_index: usize::MAX,
+        manual: false,
         playlist_slot: None,
         id,
         album_id: album.and_then(|a| s(a.get("id"))),

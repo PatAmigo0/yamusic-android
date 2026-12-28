@@ -2,6 +2,7 @@
 
 mod engine;
 mod queue;
+mod retry;
 pub mod trailer;
 mod wave_session;
 
@@ -16,7 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use engine::Engine;
-use wave_session::Resume;
+use wave_session::{BatchRequest, Resume};
 
 #[derive(Clone, PartialEq, Default, Debug)]
 pub enum Status {
@@ -101,6 +102,8 @@ pub struct Shared {
     pub format: String,
     /// Сколько прослушиваний принял сервер: по нему обновляется история.
     pub plays_sent: u64,
+    /// Таймер сна: пауза, когда доиграет текущий трек.
+    pub stop_after_track: bool,
 }
 
 /// Как положение ползунка громкости переводится в усиление.
@@ -119,6 +122,8 @@ pub enum Cmd {
     PlayPause,
     /// Снять с паузы (если уже играет — ничего не делать).
     Resume,
+    /// Остановиться, когда доиграет текущий трек.
+    StopAfterTrack(bool),
     Next,
     Prev,
     Seek(f32),
@@ -188,7 +193,8 @@ enum Msg {
     Likes(String, Res<Vec<String>>),
     Dislikes(String, Res<Vec<String>>),
     ReactionFinished { uid: String, id: String, seq: u64, kind: Reaction, remove: bool, result: Res<()> },
-    Batch { res: Res<Batch>, replace: bool, gen: u64 },
+    /// `unsent`: запрос, который не дошёл, его события уйдут со следующим.
+    Batch { res: Res<Batch>, replace: bool, gen: u64, unsent: Option<BatchRequest> },
     Audio { gen: u64, res: Res<Audio> },
     Prefetch { request: u64, key: PrefetchKey, res: Res<Audio> },
     Resume(u64, Res<Option<Resume>>),
@@ -196,6 +202,8 @@ enum Msg {
     TransferOut,
     Claimed { res: Res<Option<Resume>>, done: Box<dyn FnOnce(Res<()>) + Send> },
     PlaySent,
+    /// В другом потоке появилось событие: движку пора проверить свои каналы.
+    Wake,
 }
 
 type Notify = Arc<dyn Fn() + Send + Sync>;

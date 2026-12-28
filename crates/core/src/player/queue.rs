@@ -146,6 +146,7 @@ impl QueueState {
     pub fn enqueue(&mut self, mut tracks: Vec<Track>, next: bool) {
         for t in &mut tracks {
             t.queue_index = usize::MAX;
+            t.manual = true;
         }
         if next {
             if self.returned > 0 {
@@ -221,7 +222,7 @@ impl QueueState {
     /// Убирает несыгранные треки волны при пропуске, сохраняя возвращённые по «назад» и ручные.
     pub fn retain_wave_refresh(&mut self) {
         let back: Vec<Track> = self.queue.drain(..self.returned.min(self.queue.len())).collect();
-        self.queue.retain(|t| t.batch_id.is_empty());
+        self.queue.retain(|t| t.manual || t.batch_id.is_empty());
         for t in back.into_iter().rev() {
             self.queue.push_front(t);
         }
@@ -268,7 +269,10 @@ impl QueueState {
             self.trim_history();
             match (&self.list, self.repeat) {
                 (Some(l), Repeat::All) => {
-                    let all = l.all.clone();
+                    let mut all = l.all.clone();
+                    if self.shuffle {
+                        shuffle(&mut all);
+                    }
                     self.queue.extend(all);
                 }
                 _ => {

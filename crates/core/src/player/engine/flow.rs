@@ -30,24 +30,28 @@ impl Engine {
         let Some(station) = self.q.source.station().map(String::from) else { return };
         let Some(api) = self.api.clone() else { return };
         self.wave.fetching = true;
-        self.wave.retry_at = None;
-        let (session, queue, feedbacks) =
-            self.wave.next_batch_request(&station, &self.uid, replace, &self.q.history, self.q.current.as_ref());
+        self.wave.retry.cancel();
+        let replace = replace | std::mem::take(&mut self.wave.retry_replaces);
+        let request = self.wave.next_batch_request(&station, &self.uid, replace, &self.q.history, self.q.current.as_ref());
         let tx = self.tx.clone();
         let gen = self.wave.batch_gen;
-        let _ = self.bg.send(Box::new(move || {
-            let res = api.wave_session(&station, session, &queue, &feedbacks);
-            let _ = tx.send(Msg::Batch { res, replace, gen });
-        }));
+        // Не в общей очереди фоновых задач: застрявший там лайк оставил бы волну без треков.
+        std::thread::spawn(move || {
+            let res = api.wave_session(&station, &request.session, &request.queue, &request.feedbacks);
+            let unsent = res.is_err().then_some(request);
+            let _ = tx.send(Msg::Batch { res, replace, gen, unsent });
+        });
     }
 
     pub(super) fn on_batch(&mut self, b: Batch, replace: bool) {
         self.wave.batch_id = b.batch_id;
-        self.wave.clone_pending = false;
+        self.wave.retry.reset();
+        let cloned = std::mem::take(&mut self.wave.clone_pending);
         self.wave.restore_last = None;
         if !b.session.is_empty() {
             let changed = b.session != self.wave.session;
-            if changed || !b.seeds.is_empty() {
+            // У клона настройки те же, но в ответе их нет.
+            if changed && !cloned || !b.seeds.is_empty() {
                 self.wave.seeds = b.seeds;
             }
             self.wave.session = b.session;
@@ -180,7 +184,11 @@ impl Engine {
                 self.fetch_batch();
             }
         }
-        if let Some(sink) = self.sink() {
+        if self.q.current.is_some() && !self.loaded && !self.sh().loading {
+            self.start_current();
+        }
+        // Место перемотки ещё качается: заиграет само, когда придёт.
+        if let Some(sink) = self.sink().filter(|_| self.seek_wait.is_none()) {
             sink.play();
         }
     }

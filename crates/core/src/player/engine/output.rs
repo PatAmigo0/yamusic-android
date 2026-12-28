@@ -176,7 +176,8 @@ impl Engine {
         self.gap = Arc::default();
         let rate = self.audio.as_ref().map_or_else(|| src.sample_rate(), |(out, _)| out.sample_rate());
         // Эквалайзер стоит после запаса, иначе его правки были бы слышны через две секунды.
-        let ready = Ahead::new(src, rate, self.gap.clone());
+        let interrupt = src.interrupt();
+        let ready = Ahead::new(src, rate, self.gap.clone()).with_interrupt(interrupt);
         Fade::new(Eq::new(ready, self.eq.clone()), fade_in, self.fade_out.clone())
     }
 
@@ -207,6 +208,9 @@ impl Engine {
     }
 
     pub(super) fn pos(&self) -> f32 {
+        if let Some(sec) = self.seek_wait {
+            return sec;
+        }
         match self.sink() {
             Some(s) => s.get_pos().saturating_sub(self.gap.length()).as_secs_f32(),
             None => self.held_pos.unwrap_or(0.0),
@@ -233,6 +237,7 @@ impl Engine {
         let pos = self.sink().map_or(0.0, |s| s.get_pos().as_secs_f32());
         let playing = self.loaded
             && !self.paused
+            && self.seek_wait.is_none()
             && self.current_buf.as_ref().is_some_and(|b| b.done())
             && self.sink().is_some_and(|s| !s.empty());
         if !playing || pos != self.stall.0 {
@@ -287,20 +292,18 @@ impl Engine {
         if !self.ensure_audio() {
             return false;
         }
-        let Ok(src) = Decoded::open(buf.reader()) else { return false };
+        let Ok(src) = Decoded::of(&buf, false) else { return false };
         let src = self.source(src, Duration::ZERO);
         let (vol, paused) = (self.gain(), self.paused);
         let Some(sink) = self.sink() else { return false };
         sink.pause();
         sink.set_volume(vol);
         sink.append(src);
-        if let Err(e) = sink.try_seek(Duration::from_secs_f32(pos)) {
-            log(format!("seek: {e:?}"));
-        }
         if !paused {
             sink.play();
         }
         self.held_pos = None;
+        self.seek_or_wait(pos);
         true
     }
 
@@ -311,6 +314,7 @@ impl Engine {
         self.fading = None;
         self.loaded = false;
         self.held_pos = None;
+        self.seek_wait = None;
     }
 
     /// Закрыть звуковую карту. Пока поток cpal жив, колбэк пишет нули: на чистом ALSA
@@ -320,6 +324,7 @@ impl Engine {
         if self.loaded && self.audio.is_some() {
             self.held_pos = Some(self.pos());
         }
+        self.seek_wait = None;
         self.audio = None;
         self.fading = None;
     }
