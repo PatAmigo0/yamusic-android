@@ -137,9 +137,7 @@ pub(super) fn bind_player(ui: &App, player: &Player, sleep: &Rc<RefCell<SleepTim
     now.on_set_quality(move |i| {
         let q = [3, 0, 1, 2][i.clamp(0, 3) as usize];
         api::QUALITY.store(q, std::sync::atomic::Ordering::Relaxed);
-        let mut c = Config::load();
-        c.quality = q;
-        c.save();
+        Config::update(|c| c.quality = q);
         if let Some(ui) = weak.upgrade() {
             ui.global::<Now>().set_quality(i);
         }

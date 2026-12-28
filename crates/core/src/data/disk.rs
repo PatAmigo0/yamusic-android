@@ -38,7 +38,9 @@ struct State {
 impl DiskCache {
     pub(crate) fn new(dir: PathBuf, limit: u64) -> Self {
         // Очистка, которую прервало закрытие приложения.
-        let _ = std::fs::remove_dir_all(dir.with_extension("old1"));
+        for old in Self::cleared(&dir) {
+            let _ = std::fs::remove_dir_all(old);
+        }
         Self(Arc::new(Inner { dir, limit, state: Mutex::default() }))
     }
 
@@ -83,10 +85,22 @@ impl DiskCache {
         state.epoch += 1;
         state.total = None;
         // Папка исчезает сразу, а удаление тысяч файлов никого не задерживает.
-        let old = self.0.dir.with_extension(format!("old{}", state.epoch));
-        if std::fs::rename(&self.0.dir, &old).is_ok() {
-            std::thread::spawn(move || std::fs::remove_dir_all(old));
+        let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |t| t.as_nanos());
+        let old = self.0.dir.with_extension(format!("old{stamp}-{}", state.epoch));
+        match std::fs::rename(&self.0.dir, &old) {
+            Ok(()) => drop(std::thread::spawn(move || std::fs::remove_dir_all(old))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            // Чужие ответы не должны пережить выход из аккаунта.
+            Err(_) => drop(std::fs::remove_dir_all(&self.0.dir)),
         }
+    }
+
+    /// Папки прежних очисток рядом с кэшем.
+    fn cleared(dir: &Path) -> Vec<PathBuf> {
+        let Some((parent, name)) = dir.parent().zip(dir.file_stem()) else { return Vec::new() };
+        let prefix = format!("{}.old", name.to_string_lossy());
+        let entries = std::fs::read_dir(parent).into_iter().flatten().flatten();
+        entries.filter(|e| e.file_name().to_string_lossy().starts_with(&prefix)).map(|e| e.path()).collect()
     }
 
     /// Через соседний файл: читатель не увидит данные, записанные наполовину.
@@ -171,6 +185,18 @@ mod tests {
         assert!(cache.read("kept").is_none() && cache.read("late").is_none());
         cache.write("new", b"3", cache.epoch());
         assert_eq!(cache.read("new").as_deref(), Some(&b"3"[..]));
+    }
+
+    #[test]
+    fn folders_left_by_an_interrupted_cleanup_are_swept() {
+        let dir = TempDir::new("disk-sweep");
+        let cache = DiskCache::new(dir.0.clone(), 100);
+        cache.write("kept", b"1", cache.epoch());
+        let left = ["old1", "old2", "old17-3"].map(|ext| dir.0.with_extension(ext));
+        left.iter().for_each(|path| std::fs::create_dir_all(path.join("x")).unwrap());
+        let cache = DiskCache::new(dir.0.clone(), 100);
+        assert!(left.iter().all(|path| !path.exists()));
+        assert!(cache.read("kept").is_some());
     }
 
     #[test]

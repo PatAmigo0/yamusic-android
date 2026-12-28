@@ -130,7 +130,8 @@ fn run() -> Result<(), slint::PlatformError> {
             set_icons(&ui, load_icons(|name| {
                 apk.icon(name).and_then(|svg| slint::Image::load_from_svg_data(svg.as_bytes()).ok()).or_else(|| {
                     log(format!("иконки {name} нет в оригинале, берём с music.yandex.ru"));
-                    let sprite = sprite.get_or_insert_with(|| assets::Sprite::load(&mut assets::Source::open()));
+                    // Только с диска: окно ещё не показано, ждать сеть нельзя.
+                    let sprite = sprite.get_or_insert_with(|| assets::Sprite::load(&mut assets::Source::downloaded()));
                     web_icon(sprite.as_ref()?, name)
                 })
             }));

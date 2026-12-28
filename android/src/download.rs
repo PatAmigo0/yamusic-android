@@ -6,7 +6,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use yamusic_core::api::{self, Api, Track};
 use yamusic_core::config::log;
-use yamusic_core::data::save::{save_track, saved_already, Naming};
+use yamusic_core::data::save::{save_track, saved_file, Naming};
+
+/// Кем подписан FLAC.
+const VENDOR: &str = concat!("yamusic-rs ", env!("CARGO_PKG_VERSION"));
 
 static BUSY: AtomicBool = AtomicBool::new(false);
 
@@ -36,13 +39,14 @@ pub fn start(api: Arc<Api>, folder: &Path, naming: Naming, tracks: Vec<Track>) {
         let tmp = sys::cache_base().join("downloads");
         let (mut ok, mut failed) = (0, 0);
         for t in &tracks {
-            if saved_already(&dir, t, naming) {
+            // Готовый файл в кэше значит, что прошлый перенос оборвался: в «Музыке» лежит его начало.
+            let ready = saved_file(&tmp, t, naming);
+            if ready.is_none() && saved_file(&dir, t, naming).is_some() {
                 ok += 1;
                 continue;
             }
-            match save_track(&api, &tmp, t, naming, flac, concat!("yamusic-rs ", env!("CARGO_PKG_VERSION")), &AtomicBool::new(false))
-                .and_then(|file| move_to(&file, &dir))
-            {
+            let file = ready.map_or_else(|| save_track(&api, &tmp, t, naming, flac, VENDOR, &AtomicBool::new(false)), Ok);
+            match file.and_then(|file| move_to(&file, &dir)) {
                 Ok(path) => {
                     sys::scan_file(&path);
                     ok += 1;
@@ -68,7 +72,10 @@ fn move_to(file: &Path, dir: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let dst = dir.join(file.file_name().ok_or("пустое имя файла")?);
     if std::fs::rename(file, &dst).is_err() {
-        std::fs::copy(file, &dst).map_err(|e| e.to_string())?;
+        std::fs::copy(file, &dst).map_err(|e| {
+            let _ = std::fs::remove_file(&dst);
+            e.to_string()
+        })?;
         let _ = std::fs::remove_file(file);
     }
     Ok(dst)

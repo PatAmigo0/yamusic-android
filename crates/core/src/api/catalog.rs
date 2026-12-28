@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::OnceLock;
 
-use super::client::{joined, now, sign, Api, CLASSIC};
+use super::client::{is_auth_error, is_network_error, joined, now, optional, sign, Api, CLASSIC};
 use super::types::{
     album_card, album_tracks, artist_card, cards, parse_album, parse_artist, parse_credits, parse_lrc, parse_playlist, parse_track,
     plain_text, playlist_card, release_card, results, s, search_history, str_of, Album, Artist, ArtistFull, Card, ChartTrack, Lyrics, Res,
@@ -36,22 +36,20 @@ fn collect_genres(list: &Value, out: &mut HashMap<String, String>) {
 }
 
 fn collect_artist_tracks(mut fetch: impl FnMut(usize) -> Res<Value>) -> Res<Vec<Track>> {
-    let mut tracks = Vec::new();
+    let mut tracks: Vec<Track> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     let mut received = 0;
-    let mut previous = None;
     for page in 0.. {
         let data = fetch(page)?;
         let Some(items) = data.get("tracks").and_then(Value::as_array) else { break };
-        if items.is_empty() || previous.as_ref() == Some(items) {
-            break;
-        }
-        received += items.len();
-        tracks.extend(items.iter().filter_map(parse_track));
+        let before = tracks.len();
+        tracks.extend(items.iter().filter_map(parse_track).filter(|t| seen.insert(t.id.clone())));
+        received += items.len() as u64;
         let total = data.pointer("/pager/total").and_then(Value::as_u64);
-        if total.map_or(items.len() < 100, |total| received as u64 >= total) {
+        // Промежуточная страница может повторить прошлую: верим общему числу, если оно есть.
+        if items.is_empty() || total.map_or(items.len() < 100 || tracks.len() == before, |total| received >= total) {
             break;
         }
-        previous = Some(items.clone());
     }
     Ok(tracks)
 }
@@ -75,17 +73,29 @@ impl Api {
     }
 
     pub fn search_landing(&self) -> Res<SearchLanding> {
-        let sug = self.get_raw("/search/suggestions/q2v").unwrap_or_default();
-        let chart = self.get_raw("/landing/block/chart").unwrap_or_default();
+        let part = |path: &'static str| optional(self.get_raw(path));
+        let (sug, chart, mixes, missed, new_playlists, history) = std::thread::scope(|sc| {
+            let [sug, chart, missed, new_playlists, history] = [
+                "/search/suggestions/q2v",
+                "/landing/block/chart",
+                "/landing/block/editorial/compilation/foreign",
+                "/landing-blocks/new-playlists",
+                "/landing-blocks/history",
+            ]
+            .map(|path| sc.spawn(move || part(path)));
+            let mixes = self.get_raw("/landing/block/mixes/mixes_music");
+            (joined(sug), joined(chart), mixes, joined(missed), joined(new_playlists), joined(history))
+        });
+        let (sug, chart) = (sug?, chart?);
         Ok(SearchLanding {
             suggestions: sug
                 .get("items")
                 .and_then(|i| i.as_array())
                 .map(|a| a.iter().filter_map(|x| x.get("query")?.as_str().map(String::from)).collect())
                 .unwrap_or_default(),
-            mixes: cards(&self.get_raw("/landing/block/mixes/mixes_music")?),
-            missed: cards(&self.get_raw("/landing/block/editorial/compilation/foreign").unwrap_or_default()),
-            new_playlists: cards(&self.get_raw("/landing-blocks/new-playlists").unwrap_or_default()),
+            mixes: cards(&mixes?),
+            missed: cards(&missed?),
+            new_playlists: cards(&new_playlists?),
             chart: chart
                 .pointer("/chart/tracks")
                 .and_then(|t| t.as_array())
@@ -101,7 +111,7 @@ impl Api {
                         .collect()
                 })
                 .unwrap_or_default(),
-            history: search_history(&self.get_raw("/landing-blocks/history").unwrap_or_default()),
+            history: search_history(&history?),
         })
     }
 
@@ -117,17 +127,18 @@ impl Api {
 
     pub fn artist_full(&self, id: &str) -> Res<ArtistFull> {
         let part = |path: &str| self.get_raw(&format!("/artists/{id}/{path}"));
-        let block = |name: &str| cards(&part(&format!("blocks/{name}")).unwrap_or_default());
+        let block = |name: &str| optional(part(&format!("blocks/{name}"))).map(|v| cards(&v));
         // Блоки друг от друга не зависят: страница ждёт самый долгий из них, а не все по очереди.
         let (info, tracks, fam, [studio, albums, playlists, compilations, similar], release) = std::thread::scope(|sc| {
-            let tracks = sc.spawn(|| part("tracks").unwrap_or_default());
-            let fam = sc.spawn(|| part("familiar-you/info?withWaveInfo=true&withCollectionInfo=true").unwrap_or_default());
+            let tracks = sc.spawn(|| optional(part("tracks")));
+            let fam = sc.spawn(|| optional(part("familiar-you/info?withWaveInfo=true&withCollectionInfo=true")));
             let blocks = ["artist-studio-albums", "artist-albums", "artist-playlists", "artist-compilations", "similar-artists"]
                 .map(|name| sc.spawn(move || block(name)));
-            let release = sc.spawn(|| part("blocks/artist-release").ok().and_then(|v| release_card(&v)));
+            let release = sc.spawn(|| optional(part("blocks/artist-release")).map(|v| release_card(&v)));
             (part("info"), joined(tracks), joined(fam), blocks.map(joined), joined(release))
         });
-        let info = info?;
+        let (info, tracks, fam, release) = (info?, tracks?, fam?, release?);
+        let (studio, albums, playlists, compilations, similar) = (studio?, albums?, playlists?, compilations?, similar?);
         let a = info.get("artist").and_then(parse_artist).ok_or("нет данных об исполнителе")?;
         // Сервер отдаёт альбомы вперемешку, у оригинала новые идут первыми (#52).
         let by_year = |mut v: Vec<Card>| {
@@ -390,7 +401,7 @@ impl Api {
             let v = match self.get(&format!("/tracks/{track_id}/lyrics"), &[("format", format), ("timeStamp", &ts), ("sign", &sg)]) {
                 Ok(v) => v,
                 // Синхронного текста нет у многих треков — тогда берётся обычный.
-                Err(_) if format == "LRC" => continue,
+                Err(e) if format == "LRC" && !is_network_error(&e) && !is_auth_error(&e) => continue,
                 // 404 — у трека нет текста вообще: это не ошибка, показываем пустой.
                 Err(e) if e.starts_with("HTTP 404") => return Ok(out),
                 Err(e) => return Err(e),

@@ -32,9 +32,19 @@ pub enum Ask {
 type Queue = Arc<(Mutex<Vec<(String, u32, Ask)>>, Condvar)>;
 type OnDone = Arc<dyn Fn(String, Option<RgbaImage>) + Send + Sync>;
 
+/// Картинки крупнее не разбираем: четыре потока вместе заняли бы сотни мегабайт.
+const MAX_SIDE: u32 = 4096;
+/// Обложка столько не весит.
+const MAX_BYTES: u64 = 16 << 20;
+
 /// Декодировать картинку и уменьшить так, чтобы большая сторона не превышала `px`.
 pub fn decode(bytes: &[u8], px: u32) -> Option<RgbaImage> {
-    let mut img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
+    reader.limits(limits);
+    let mut img = reader.decode().ok()?.into_rgba8();
     if img.width() > px || img.height() > px {
         let (w, h) = if img.width() >= img.height() {
             (px, (px as u64 * img.height() as u64 / img.width() as u64).max(1) as u32)
@@ -72,8 +82,12 @@ pub fn load(http: &Client, url: &str) -> Result<Vec<u8>, String> {
     }
     let name = file_name(&[url.as_bytes()]);
     let epoch = disk().epoch();
-    let resp = http.get(url).send().and_then(|r| r.error_for_status()).and_then(|r| r.bytes());
-    let bytes = resp.map_err(|e| crate::config::chain(&e))?.to_vec();
+    let resp = http.get(url).send().and_then(|r| r.error_for_status()).map_err(|e| crate::config::chain(&e))?;
+    let mut bytes = Vec::with_capacity(resp.content_length().unwrap_or(0).min(MAX_BYTES) as usize);
+    std::io::Read::read_to_end(&mut std::io::Read::take(resp, MAX_BYTES + 1), &mut bytes).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("слишком большая картинка".into());
+    }
     // Аватар по тому же адресу меняется, обложка нет.
     if !url.contains("/get-yapic/") {
         disk().write(&name, &bytes, epoch);

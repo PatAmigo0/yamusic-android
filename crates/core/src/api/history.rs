@@ -42,7 +42,7 @@ const MAX_TRACKS: usize = 1000;
 pub fn load(api: &Api) -> Res<Vec<Day>> {
     let mut v = api.get_raw("/music-history?fullModelsCount=50")?;
     trim(&mut v);
-    fill(api, &mut v);
+    fill(api, &mut v)?;
     Ok(parse(&v))
 }
 
@@ -85,7 +85,7 @@ fn key(it: &Value) -> String {
 }
 
 /// Полные данные сервер присылает только для первых треков, остальное — запросом items.
-fn fill(api: &Api, v: &mut Value) {
+fn fill(api: &Api, v: &mut Value) -> Res<()> {
     let mut seen = HashSet::new();
     let mut want = Vec::new();
     each(v, &mut |it| {
@@ -103,6 +103,8 @@ fn fill(api: &Api, v: &mut Value) {
                     }
                 }
             }
+            // Без сети день остался бы без части треков, и это сошло бы за всю историю.
+            Err(e) if super::client::is_network_error(&e) => return Err(e),
             Err(e) => {
                 crate::config::log(format!("история: {e}"));
                 break;
@@ -116,6 +118,7 @@ fn fill(api: &Api, v: &mut Value) {
             }
         }
     });
+    Ok(())
 }
 
 fn parse(v: &Value) -> Vec<Day> {

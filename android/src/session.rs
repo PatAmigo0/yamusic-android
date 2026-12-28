@@ -33,19 +33,19 @@ pub(super) fn logged_in(ui: &App, token: &str, player: &Player) {
 pub(super) fn logout(ui: &App, player: &Player) {
     PLUS_WARNED.store(false, Ordering::Relaxed);
     player.send(Cmd::Logout);
-    let mut c = Config::load();
-    if let Some(token) = c.token.clone() {
-        std::thread::spawn(move || {
-            if let Err(e) = auth::revoke(&token) {
-                log(format!("выход: токен не отозван: {e}"));
-            }
-        });
-    }
-    c.forget_token();
-    c.forget_refresh();
-    c.token_expires = None;
-    c.uid.clear();
-    c.save();
+    Config::update(|c| {
+        if let Some(token) = c.token.clone() {
+            std::thread::spawn(move || {
+                if let Err(e) = auth::revoke(&token) {
+                    log(format!("выход: токен не отозван: {e}"));
+                }
+            });
+        }
+        c.forget_token();
+        c.forget_refresh();
+        c.token_expires = None;
+        c.uid.clear();
+    });
     yamusic_core::data::replies::clear();
     yamusic_core::data::images::clear_disk();
     pages::clear();
@@ -76,19 +76,21 @@ pub(super) fn start_login(ui: &App, player: Player) {
             Err(e) => return set(String::new(), format!("Не удалось получить код: {e}")),
         };
         set(code.user_code.clone(), "Откройте ya.ru/device и введите этот код. Можно на этом же телефоне.".into());
+        let mut interval = code.interval;
         let deadline = std::time::Instant::now() + Duration::from_secs(code.expires_in);
         while std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_secs(code.interval));
+            std::thread::sleep(Duration::from_secs(interval));
             match auth::poll(&code.device_code) {
-                auth::Poll::Pending => continue,
+                auth::Poll::Pending => {}
+                auth::Poll::SlowDown => interval += auth::SLOWER,
                 auth::Poll::Failed(e) => return set(String::new(), e),
                 auth::Poll::Done(token) => {
-                    let mut c = Config::load();
-                    c.token = Some(token.access.clone());
-                    c.refresh_token = token.refresh;
-                    c.token_expires = token.expires_in.map(|s| config::now_secs() + s);
-                    c.uid.clear();
-                    c.save();
+                    Config::update(|c| {
+                        c.token = Some(token.access.clone());
+                        c.refresh_token = token.refresh;
+                        c.token_expires = token.expires_in.map(|s| config::now_secs() + s);
+                        c.uid.clear();
+                    });
                     player.send(Cmd::Login(token.access.clone()));
                     let weak = weak.clone();
                     let player = player.clone();

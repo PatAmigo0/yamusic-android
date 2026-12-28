@@ -1,9 +1,13 @@
 //! Сохранение трека в файл с тегами: общее для десктопа и Android.
 
+use crate::api::client::Partial;
 use crate::api::{Api, Track, STOPPED};
 use crate::config::log;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+/// Файловая система берёт имена до 255 байт; запас на самое длинное окончание, `.tagged.part`.
+const MAX_NAME_BYTES: usize = 240;
 
 /// Имя файла или папки, которое Windows точно примет: без запрещённых и управляющих
 /// символов, без точки и пробела в конце, не зарезервированное (CON, NUL, COM1…), не длиннее `max`.
@@ -15,6 +19,7 @@ pub fn file_name_max(s: &str, max: usize) -> String {
     if out.chars().count() > max {
         out = out.chars().take(max).collect();
     }
+    out.truncate(out.floor_char_boundary(MAX_NAME_BYTES));
     let out = out.trim_end_matches(['.', ' ']).trim_start().to_string();
     if out.is_empty() {
         return "_".into();
@@ -49,8 +54,13 @@ pub enum Naming {
     Numbered,
 }
 
+/// «Название (Remix)»: без версии разные записи одного трека получили бы одно имя.
+fn full_title(t: &Track) -> String {
+    if t.version.is_empty() { t.title.clone() } else { format!("{} ({})", t.title, t.version) }
+}
+
 pub fn track_file_stem(t: &Track, naming: Naming) -> String {
-    let name = format!("{} - {}", t.artists, t.title);
+    let name = format!("{} - {}", t.artists, full_title(t));
     match (naming, t.position) {
         (Naming::Numbered, Some(n)) => file_name_max(&format!("{n:02} - {name}"), 120),
         _ => file_name_max(&name, 120),
@@ -65,14 +75,15 @@ pub fn list_dir(album_artist: Option<&str>, title: &str) -> (std::path::PathBuf,
     }
 }
 
-/// Трек уже скачан: готовый файл (не `.part`) с ненулевым размером.
-pub fn saved_already(dir: &std::path::Path, t: &Track, naming: Naming) -> bool {
+/// Уже скачанный трек: готовый файл (не `.part`) с ненулевым размером.
+pub fn saved_file(dir: &std::path::Path, t: &Track, naming: Naming) -> Option<std::path::PathBuf> {
     // Загрузки со старым именем через длинное тире второй раз не качаем.
     let old = file_name_max(&format!("{} — {}", t.artists, t.title), 120);
-    [track_file_stem(t, naming), old].iter().any(|stem| {
+    [track_file_stem(t, naming), old].iter().find_map(|stem| {
         ["mp3", "m4a", "aac", "flac"]
             .iter()
-            .any(|e| std::fs::metadata(dir.join(format!("{stem}.{e}"))).is_ok_and(|m| m.len() > 0))
+            .map(|e| dir.join(format!("{stem}.{e}")))
+            .find(|path| std::fs::metadata(path).is_ok_and(|m| m.len() > 0))
     })
 }
 
@@ -103,6 +114,15 @@ pub fn is_saved_in(stems: &std::collections::HashSet<String>, t: &Track, naming:
         || stems.contains(&file_name_max(&format!("{} — {}", t.artists, t.title), 120).to_lowercase())
 }
 
+/// Файл, который ещё не готов: не дошёл до своего имени, значит, удаляется.
+struct Draft(std::path::PathBuf);
+
+impl Drop for Draft {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// Скачать трек: сначала в `.part`, теги — в mp3 и FLAC, и только после этого переименовать в
 /// готовое имя. Обрыв оставит лишь `.part`, который следующая попытка перезапишет.
 /// Скачать трек в `dir`. Поднятый `stop` прерывает загрузку, недокачанный файл удаляется.
@@ -110,6 +130,8 @@ pub fn save_track(api: &Api, dir: &std::path::Path, t: &Track, naming: Naming, f
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let stem = track_file_stem(t, naming);
     let part = dir.join(format!("{stem}.part"));
+    let _draft = Draft(part.clone());
+    let mut partial = Partial::default();
     let mut last = String::new();
     for attempt in 0..3 {
         if attempt > 0 {
@@ -126,7 +148,7 @@ pub fn save_track(api: &Api, dir: &std::path::Path, t: &Track, naming: Naming, f
             // Без «Скачивать в FLAC» файл — mp3, даже если плеер играет lossless.
             api.mp3_url(&t.id, crate::api::QUALITY.load(std::sync::atomic::Ordering::Relaxed)).map(|link| link.url)
         };
-        match url().and_then(|u| api.download_to(&u, &part, stop)) {
+        match url().and_then(|u| api.download_to(&u, &part, &mut partial, stop)) {
             Ok(n) if n > 0 => {
                 last.clear();
                 break;
@@ -140,7 +162,6 @@ pub fn save_track(api: &Api, dir: &std::path::Path, t: &Track, naming: Naming, f
         }
     }
     if !last.is_empty() {
-        let _ = std::fs::remove_file(&part);
         return Err(last);
     }
     let finish = || -> Result<std::path::PathBuf, String> {
@@ -156,50 +177,48 @@ pub fn save_track(api: &Api, dir: &std::path::Path, t: &Track, naming: Naming, f
         let ext = audio_ext(&head);
         let path = dir.join(format!("{stem}.{ext}"));
         let remux = flac && ext == "m4a";
-        let title = if t.version.is_empty() { t.title.clone() } else { format!("{} ({})", t.title, t.version) };
+        let title = full_title(t);
         let cover = if ext == "mp3" || remux { t.cover_url(400).and_then(|u| api.fetch_bytes(&u).ok()) } else { None };
         let tags = super::tags::Tags { title: &title, artist: &t.artists, album: &t.album_title, year: t.year, track: t.position, cover: cover.as_deref() };
         if remux {
             let path = dir.join(format!("{stem}.flac"));
             let tmp = dir.join(format!("{stem}.flac.part"));
+            let _draft = Draft(tmp.clone());
             match crate::audio::flac::from_mp4(&part, &tmp, super::tags::flac_blocks(&tags, vendor)) {
                 Ok(()) => {
-                    let _ = std::fs::remove_file(&part);
                     std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
                     return Ok(path);
                 }
                 // Не разобрали MP4 — сохраним как .m4a, FLAC в нём тоже играется.
-                Err(e) => {
-                    let _ = std::fs::remove_file(&tmp);
-                    log(format!("flac {}: {e}", t.id));
-                }
+                Err(e) => log(format!("flac {}: {e}", t.id)),
             }
         }
         if ext == "mp3" {
             let tag = super::tags::id3(&tags);
             let tagged = dir.join(format!("{stem}.tagged.part"));
+            let _draft = Draft(tagged.clone());
             {
                 use std::io::{Read as _, Seek as _, Write as _};
                 let mut src = std::fs::File::open(&part).map_err(|e| e.to_string())?;
                 let mut probe = vec![0u8; 10];
                 let _ = src.read(&mut probe);
                 let skip = super::tags::existing_id3_len(&probe) as u64;
+                if skip >= src.metadata().map_err(|e| e.to_string())?.len() {
+                    return Err("в файле нет звука".into());
+                }
                 src.seek(std::io::SeekFrom::Start(skip)).map_err(|e| e.to_string())?;
                 let mut out = std::fs::File::create(&tagged).map_err(|e| e.to_string())?;
                 out.write_all(&tag).map_err(|e| e.to_string())?;
                 std::io::copy(&mut src, &mut out).map_err(|e| e.to_string())?;
                 out.sync_all().map_err(|e| e.to_string())?;
             }
-            let _ = std::fs::remove_file(&part);
             std::fs::rename(&tagged, &path).map_err(|e| e.to_string())?;
         } else {
             std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
         }
         Ok(path)
     };
-    finish().inspect_err(|_| {
-        let _ = std::fs::remove_file(&part);
-    })
+    finish()
 }
 
 #[cfg(test)]
@@ -231,4 +250,16 @@ fn saved_stems_matches_plain_and_legacy_dash() {
     assert!(!is_saved_in(&stems, &mk("Empty", "Song"), Naming::Plain));
     assert!(!is_saved_in(&stems, &mk("Pending", "Song"), Naming::Plain));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(test)]
+#[test]
+fn long_names_fit_the_file_system_and_versions_differ() {
+    let mk = |title: &str, version: &str| {
+        let t = serde_json::json!({"id": "1", "title": title, "version": version, "artists": [{"name": "Кино"}]});
+        crate::api::parse_track(&t).unwrap()
+    };
+    let stem = track_file_stem(&mk(&"夜".repeat(300), ""), Naming::Plain);
+    assert!(stem.len() <= 255 - ".tagged.part".len() && stem.ends_with('夜'), "{}", stem.len());
+    assert_ne!(track_file_stem(&mk("Группа крови", ""), Naming::Plain), track_file_stem(&mk("Группа крови", "Remix"), Naming::Plain));
 }

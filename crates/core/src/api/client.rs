@@ -259,6 +259,32 @@ pub fn is_auth_error(err: &str) -> bool {
         || err.contains("Яндекс не узнал токен")
 }
 
+/// Ошибка соединения, а не ответ сервера.
+pub fn is_network_error(err: &str) -> bool {
+    err.starts_with("сеть")
+}
+
+/// Необязательная часть страницы: отказ сервера оставляет её пустой, а обрыв сети нет.
+/// Иначе страница без половины блоков сошла бы за настоящую.
+pub(super) fn optional(reply: Res<Value>) -> Res<Value> {
+    match reply {
+        Err(e) if is_network_error(&e) => Err(e),
+        reply => Ok(reply.unwrap_or_default()),
+    }
+}
+
+/// Сколько файла уже на диске после оборвавшейся загрузки.
+#[derive(Default)]
+pub struct Partial {
+    have: u64,
+    total: Option<u64>,
+}
+
+/// Длина всего файла из `Content-Range`.
+fn whole_length(resp: &reqwest::blocking::Response) -> Option<u64> {
+    resp.headers().get(reqwest::header::CONTENT_RANGE)?.to_str().ok()?.rsplit_once('/')?.1.trim().parse().ok()
+}
+
 /// Откуда берутся ответы.
 #[derive(Clone)]
 enum Replies {
@@ -612,33 +638,47 @@ impl Api {
         Ok((str_of(di, "codec"), url.to_string()))
     }
 
-    /// Скачать файл потоком на диск; поднятый `stop` прерывает загрузку на следующем куске.
-    pub fn download_to(&self, url: &str, path: &std::path::Path, stop: &std::sync::atomic::AtomicBool) -> Res<u64> {
+    /// Скачать файл потоком на диск, продолжая с места прошлой попытки; поднятый `stop` прерывает
+    /// загрузку на следующем куске.
+    pub fn download_to(&self, url: &str, path: &std::path::Path, part: &mut Partial, stop: &std::sync::atomic::AtomicBool) -> Res<u64> {
         use std::io::{Read as _, Write as _};
-        let mut resp = self.http.get(url).send().map_err(|e| format!("сеть: {}", crate::config::chain(&e)))?;
-        if !resp.status().is_success() {
-            return Err(format!("HTTP {}", resp.status()));
+        let mut resp = match self.open_from(url, part.have) {
+            // Середину не отдали: начинаем сначала.
+            Err(e) if part.have > 0 && !is_network_error(&e) => {
+                *part = Partial::default();
+                self.open_from(url, 0)?
+            }
+            resp => resp?,
+        };
+        if part.have > 0 && whole_length(&resp) != part.total {
+            // По новой ссылке лежит другой файл: склеивать их нельзя.
+            *part = Partial::default();
+            resp = self.open_from(url, 0)?;
         }
-        let expected = resp.content_length();
-        let mut f = std::fs::File::create(path).map_err(|e| format!("файл: {e}"))?;
+        let mut file = if part.have > 0 {
+            std::fs::File::options().append(true).open(path)
+        } else {
+            part.total = resp.content_length();
+            std::fs::File::create(path)
+        }
+        .map_err(|e| format!("файл: {e}"))?;
         let mut buf = vec![0u8; 64 * 1024];
-        let mut n = 0u64;
         loop {
             if stop.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err(STOPPED.into());
             }
-            let k = resp.read(&mut buf).map_err(|e| format!("загрузка прервалась: {e}"))?;
-            if k == 0 {
+            let n = resp.read(&mut buf).map_err(|e| format!("загрузка прервалась: {e}"))?;
+            if n == 0 {
                 break;
             }
-            f.write_all(&buf[..k]).map_err(|e| format!("файл: {e}"))?;
-            n += k as u64;
+            file.write_all(&buf[..n]).map_err(|e| format!("файл: {e}"))?;
+            part.have += n as u64;
         }
-        f.sync_all().map_err(|e| format!("файл: {e}"))?;
-        if expected.is_some_and(|e| e != n) {
-            return Err(format!("загрузка оборвалась: {n} из {} байт", expected.unwrap_or(0)));
+        file.sync_all().map_err(|e| format!("файл: {e}"))?;
+        match part.total {
+            Some(total) if total != part.have => Err(format!("загрузка оборвалась: {} из {total} байт", part.have)),
+            _ => Ok(part.have),
         }
-        Ok(n)
     }
 
     /// Открыть аудио с байта `from` с таймаутом простоя чтения `STREAM_TIMEOUT`.
@@ -818,5 +858,50 @@ mod tests {
         assert!(resp.read(&mut rest).is_err());
         assert!(started.elapsed() < Duration::from_millis(450));
         h.join().unwrap();
+    }
+
+    /// Сервер, который отвечает заготовленными ответами и записывает заголовок Range.
+    fn serve(replies: Vec<String>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{BufRead, BufReader, Write};
+        let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        let asked = std::thread::spawn(move || {
+            replies.into_iter().map(|reply| {
+                let (mut client, _) = server.accept().unwrap();
+                let lines = BufReader::new(&client).lines().map(Result::unwrap).take_while(|l| !l.is_empty());
+                let range = lines.filter_map(|l| Some(l.to_lowercase().strip_prefix("range: ")?.to_string())).last().unwrap_or_default();
+                client.write_all(reply.as_bytes()).unwrap();
+                range
+            }).collect()
+        });
+        (base, asked)
+    }
+
+    #[test]
+    fn interrupted_download_continues_unless_the_file_changed() {
+        let full = |body: &str, len: usize| format!("HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}");
+        let rest = |body: &str, total: usize| {
+            format!("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 3-5/{total}\r\nContent-Length: 3\r\nConnection: close\r\n\r\n{body}")
+        };
+        let path = std::env::temp_dir().join(format!("yamusic-partial-{}", std::process::id()));
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        for (second, third, expected) in [(rest("def", 6), None, "abcdef"), (rest("xyz", 9), Some(full("other!", 6)), "other!")] {
+            let replies: Vec<_> = [full("abc", 6), second].into_iter().chain(third).collect();
+            let count = replies.len();
+            let (base, asked) = serve(replies);
+            let api = Api::local_server(base.clone());
+            let mut part = Partial::default();
+            assert!(api.download_to(&base, &path, &mut part, &stop).is_err());
+            assert_eq!(api.download_to(&base, &path, &mut part, &stop).unwrap(), 6);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+            assert_eq!(asked.join().unwrap(), ["", "bytes=3-", ""][..count]);
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn lost_network_is_not_an_empty_page() {
+        assert!(optional(Err("сеть: обрыв".into())).is_err());
+        assert_eq!(optional(Err("HTTP 404 Not Found: ".into())), Ok(Value::Null));
     }
 }

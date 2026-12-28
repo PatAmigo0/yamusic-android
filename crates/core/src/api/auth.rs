@@ -21,20 +21,29 @@ pub struct Token {
     pub expires_in: Option<u64>,
 }
 
+/// На столько секунд RFC 8628 велит увеличить паузу после `slow_down`.
+pub const SLOWER: u64 = 5;
+
 pub enum Poll {
     /// Пользователь ещё не ввёл код.
     Pending,
+    /// То же, но спрашивать надо реже: на [`SLOWER`] секунд.
+    SlowDown,
     Done(Token),
     /// Код истёк или вход отклонён — нужен новый код.
     Failed(String),
 }
 
-fn client() -> reqwest::blocking::Client {
-    reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(20))
-        .connect_timeout(Duration::from_secs(10))
-        .build()
-        .expect("http client")
+/// Один на все запросы: пока ждём код, соединение остаётся открытым.
+fn client() -> &'static reqwest::blocking::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::blocking::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .connect_timeout(Duration::from_secs(10))
+            .build()
+            .expect("http client")
+    })
 }
 
 fn post(form: &[(&str, &str)], path: &str) -> Result<Value, String> {
@@ -48,7 +57,8 @@ pub fn device_id() -> String {
     let path = crate::config::dir().join("device");
     if let Ok(id) = std::fs::read_to_string(&path) {
         let id = id.trim().to_string();
-        if id.len() == 32 {
+        // Заголовок режет id по байтам, поэтому испорченный файл не годится.
+        if id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return id;
         }
     }
@@ -58,7 +68,7 @@ pub fn device_id() -> String {
         Md5::digest(seed.as_bytes()).iter().map(|x| format!("{x:02x}")).collect()
     };
     let _ = std::fs::create_dir_all(crate::config::dir());
-    let _ = std::fs::write(&path, &id);
+    let _ = crate::config::replace_file(&path, id.as_bytes());
     id
 }
 
@@ -110,7 +120,8 @@ pub fn poll(device_code: &str) -> Poll {
         return Poll::Done(t);
     }
     match v.get("error").and_then(|e| e.as_str()) {
-        Some("authorization_pending") | Some("slow_down") => Poll::Pending,
+        Some("authorization_pending") => Poll::Pending,
+        Some("slow_down") => Poll::SlowDown,
         _ => Poll::Failed(
             v.get("error_description").and_then(|e| e.as_str()).unwrap_or("вход не удался").to_string(),
         ),

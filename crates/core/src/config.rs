@@ -247,10 +247,21 @@ impl Config {
             if c.token.is_none() {
                 c.token = Some(plain.trim().to_string());
             }
-            // Открытый токен с диска убираем сразу.
-            c.save();
+            // Открытый токен с диска убираем сразу, если его есть куда спрятать.
+            if (sec.seal)("token", plain.trim()).is_some() {
+                c.save();
+            }
         }
         c
+    }
+
+    /// Изменить настройки на диске. Два потока не затрут правки друг друга.
+    pub fn update(edit: impl FnOnce(&mut Self)) {
+        static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+        let mut c = Self::load();
+        edit(&mut c);
+        c.save();
     }
 
     fn parse(s: &str) -> Option<Self> {

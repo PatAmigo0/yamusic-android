@@ -9,6 +9,8 @@ pub(super) fn set_icons(ui: &App, icons: Icons) {
 
 /// После какой неудачной попытки показать те шрифты и иконки, что есть.
 pub(super) const ASSET_SHOW_AFTER: u64 = 3;
+/// Около десяти минут; дальше попробует следующий запуск.
+pub(super) const ASSET_TRIES: u64 = 30;
 /// Дольше этого между попытками не ждём.
 pub(super) const ASSET_PAUSE: u64 = 30;
 
@@ -19,7 +21,7 @@ pub(super) fn load_web_assets(ui: &App) {
     }
     let weak = ui.as_weak();
     std::thread::spawn(move || {
-        for attempt in 1.. {
+        for attempt in 1..=ASSET_TRIES {
             let ready = assets::download_web();
             if ready || attempt == ASSET_SHOW_AFTER {
                 let weak = weak.clone();

@@ -154,10 +154,7 @@ pub fn bind(ui: &App, player: &Player) {
         pl.eq.set(p.get_eq_on(), preamp, &gains);
         // Ползунок шлёт десятки значений в секунду, а на диск нужно последнее.
         saving.start(slint::TimerMode::SingleShot, EQ_SAVE_DELAY, move || {
-            let mut c = Config::load();
-            c.eq_preset = 0;
-            c.eq_gains = gains;
-            c.save();
+            Config::update(|c| (c.eq_preset, c.eq_gains) = (0, gains));
         });
     });
 

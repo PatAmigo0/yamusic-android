@@ -11,9 +11,7 @@ pub fn set_uid(uid: &str) {
         s.uid = uid.to_string();
         if s.last_uid != uid {
             s.last_uid = uid.to_string();
-            let mut c = Config::load();
-            c.uid = uid.to_string();
-            c.save();
+            Config::update(|c| c.uid = uid.to_string());
         }
         load_playlists(s);
         let (api, uid) = (s.api.clone(), uid.to_string());
