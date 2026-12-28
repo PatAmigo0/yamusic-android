@@ -13,9 +13,10 @@ pub fn load_devices() {
             now.set_devices_hint("".into());
         }
         let token = s.api.token().to_string();
+        let session = Session::now();
         std::thread::spawn(move || {
             let res = api::ynison::devices(&token, &api::ynison::device_id());
-            let _ = slint::invoke_from_event_loop(move || {
+            session.post(move || {
                 with(|s| {
                     if s.devices_seq != seq {
                         return;

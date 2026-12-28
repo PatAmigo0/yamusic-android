@@ -33,6 +33,13 @@ impl Cache {
         self.0.push(Kept { key, data, at: Instant::now() });
     }
 
+    /// Слушатель что-то выбрал на странице: содержимое то же, свежее оно не стало.
+    pub(super) fn update(&mut self, key: &Key, data: Rc<PageData>) {
+        if let Some(kept) = self.0.iter_mut().find(|k| k.key == *key) {
+            kept.data = data;
+        }
+    }
+
     pub(super) fn contains(&self, key: &Key) -> bool {
         self.0.iter().any(|k| k.key == *key)
     }

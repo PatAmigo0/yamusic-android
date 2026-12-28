@@ -198,6 +198,10 @@ pub(crate) fn track_link(t: &Track) -> String {
 /// Возвращает, идёт ли таймер сна.
 pub(super) fn tick_sleep(ui: &App, player: &Player, s: &Shared, sleep: &RefCell<SleepTimer>) -> bool {
     let now = ui.global::<Now>();
+    // Таймер принадлежит тому, кто его поставил: после выхода из аккаунта он не нужен.
+    if !ui.get_logged_in() {
+        sleep.take();
+    }
     let at = *sleep.borrow();
     let left = match at {
         Some(at) => at.saturating_duration_since(Instant::now()).as_secs_f32(),

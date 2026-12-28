@@ -172,10 +172,12 @@ pub(super) fn chip(b: usize, i: usize) {
             // Вкладки всей страницы: блоки ниже полосы меняются целиком.
             block.chip = i;
             d.tab = i;
+            s.remember_top();
             s.show();
             return;
         }
         block.chip = i;
+        s.remember_top();
         s.rebuild_block(b);
     });
 }
@@ -201,9 +203,9 @@ pub(super) fn action(b: usize, n: i32) {
                 pages.set_viewer_bg(color(block.bg, Color::from_rgb_u8(0x55, 0x55, 0x55)));
                 pages.set_viewer(Image::default());
                 pages.set_viewer_open(true);
+                VIEWED.with(|v| v.replace(block.image.clone().unwrap_or_default()));
                 if let Some(uri) = &block.image {
                     let (weak, uri) = (s.ui.clone(), uri.clone());
-                    VIEWED.with(|v| v.replace(uri.clone()));
                     IMAGES.with(|images| {
                         images.get(&api::pic(&uri, 1000), 1000, move |img| {
                             if let Some(ui) = weak.upgrade().filter(|_| VIEWED.with(|v| *v.borrow() == uri)) {

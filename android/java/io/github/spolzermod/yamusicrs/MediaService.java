@@ -86,6 +86,9 @@ public class MediaService extends Service {
                 if (running != null) running.dismiss();
                 Shade.clear(app);
                 setPlaying(false);
+                // Музыка могла стоять на паузе из-за звонка: тогда фокус ещё наш.
+                AudioFocus.give(app);
+                AudioFocus.forgetUnplugging(app);
             }
         });
     }

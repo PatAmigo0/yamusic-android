@@ -267,7 +267,7 @@ impl St {
     /// На открытой странице что-то поменяли: при возврате она должна быть такой же.
     pub(super) fn remember_top(&mut self) {
         if let Some((key, data)) = self.stack.last().and_then(|e| Some((e.key.clone(), e.data.clone()?))) {
-            self.cache.insert(key, data);
+            self.cache.update(&key, data);
         }
     }
 

@@ -9,15 +9,32 @@ pub(super) fn set_icons(ui: &App, icons: Icons) {
 
 /// После какой неудачной попытки показать те шрифты и иконки, что есть.
 pub(super) const ASSET_SHOW_AFTER: u64 = 3;
-/// Около десяти минут; дальше попробует следующий запуск.
+/// Около десяти минут.
 pub(super) const ASSET_TRIES: u64 = 30;
 /// Дольше этого между попытками не ждём.
 pub(super) const ASSET_PAUSE: u64 = 30;
+
+/// Шрифты и иконки сейчас качаются.
+static LOADING: AtomicBool = AtomicBool::new(false);
+/// Попытки кончились, а файлов всё нет: пробуем снова, когда появится сеть.
+static MISSING: AtomicBool = AtomicBool::new(false);
+
+/// Появилась сеть.
+pub(super) fn online() {
+    if MISSING.swap(false, Ordering::Relaxed) {
+        if let Some(ui) = UI.get().and_then(|w| w.upgrade()) {
+            load_web_assets(&ui);
+        }
+    }
+}
 
 /// При первом запуске шрифты и иконки едут в фоне, дальше лежат на диске.
 pub(super) fn load_web_assets(ui: &App) {
     if assets::web_ready() {
         return show_web_assets(ui);
+    }
+    if LOADING.swap(true, Ordering::Relaxed) {
+        return;
     }
     let weak = ui.as_weak();
     std::thread::spawn(move || {
@@ -33,10 +50,12 @@ pub(super) fn load_web_assets(ui: &App) {
                 });
             }
             if ready {
-                return;
+                return LOADING.store(false, Ordering::Relaxed);
             }
             std::thread::sleep(Duration::from_secs((2 * attempt).min(ASSET_PAUSE)));
         }
+        LOADING.store(false, Ordering::Relaxed);
+        MISSING.store(true, Ordering::Relaxed);
     });
 }
 
