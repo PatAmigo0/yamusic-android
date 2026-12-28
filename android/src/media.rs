@@ -8,8 +8,9 @@ use jni::objects::{GlobalRef, JClass, JObject, JValue};
 use jni::sys::{jint, jlong};
 use jni::{JNIEnv, NativeMethod};
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Sender};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 const CLASS_NAME: &str = "io.github.spolzermod.yamusicrs.MediaService";
@@ -60,13 +61,17 @@ pub fn start(player: Player) {
         // У какого трека обложка уже дошла до Java.
         let mut cover_of: Option<String> = None;
         let mut last: Option<Track> = None;
-        // Для какого трека обложку уже запросили: после неудачи не долбим сеть.
-        let mut asked_for = String::new();
+        let mut covers = Covers::default();
+        let mut downloading = false;
         while rx.recv().is_ok() {
             // Плеер зовёт пачками, хватит одного обновления на пачку.
             std::thread::sleep(Duration::from_millis(150));
             while rx.try_recv().is_ok() {}
             let s = player.state();
+            if s.downloading != downloading {
+                downloading = s.downloading;
+                set_loading(downloading);
+            }
             // Следующий трек ещё качается: для шторки и блокировки сна это та же музыка, а не пауза.
             let buffering = s.loading && !s.paused && !s.playing;
             let playing = s.playing || buffering;
@@ -98,16 +103,16 @@ pub fn start(player: Player) {
             let url = t.cover_url(400).filter(|_| !same_cover);
             let cover = url.as_deref().and_then(images::saved);
             // Состояние не ждёт картинку: она придёт отдельным обновлением.
-            if let Some(url) = url.filter(|_| cover.is_none() && asked_for != t.id) {
-                asked_for = t.id.clone();
-                fetch_cover(url);
+            if let Some(url) = url.filter(|_| cover.is_none()) {
+                covers.fetch(url);
             }
             if same && cover.is_none() {
                 continue;
             }
             let state = PlayerState { duration: s.duration, position: s.position, playing, buffering, liked };
-            if update(&t.title, &t.artists, cover.as_deref(), same_cover, state) && cover.is_some() {
-                cover_of = Some(t.id.clone());
+            if update(&t.title, &t.artists, cover.as_deref(), same_cover, state) && !same_cover {
+                // Без картинки Java стирает и прошлую: помнить её больше нельзя.
+                cover_of = cover.is_some().then(|| t.id.clone());
             }
             shown = Some(Shown {
                 id: t.id,
@@ -122,19 +127,51 @@ pub fn start(player: Player) {
     });
 }
 
-/// Положить обложку на диск и разбудить шторку.
-fn fetch_cover(url: String) {
+/// Обложки, которых ещё нет на диске: одна загрузка за раз, у каждой картинки несколько попыток.
+#[derive(Default)]
+struct Covers {
+    url: String,
+    tries: u32,
+    busy: Arc<AtomicBool>,
+}
+
+impl Covers {
+    const TRIES: u32 = 3;
+    const PAUSE: Duration = Duration::from_secs(5);
+
+    /// Положить обложку на диск и разбудить шторку.
+    fn fetch(&mut self, url: String) {
+        if self.busy.load(Ordering::Acquire) {
+            return;
+        }
+        if self.url != url {
+            (self.url, self.tries) = (url, 0);
+        }
+        if self.tries >= Self::TRIES {
+            return;
+        }
+        self.tries += 1;
+        self.busy.store(true, Ordering::Release);
+        let (url, busy) = (self.url.clone(), self.busy.clone());
+        std::thread::spawn(move || {
+            if let Err(e) = images::load(http(), &url) {
+                log(format!("обложка шторки: {e}"));
+                std::thread::sleep(Self::PAUSE);
+            }
+            busy.store(false, Ordering::Release);
+            changed();
+        });
+    }
+}
+
+fn http() -> &'static reqwest::blocking::Client {
     static HTTP: OnceLock<reqwest::blocking::Client> = OnceLock::new();
-    let client = HTTP.get_or_init(|| {
+    HTTP.get_or_init(|| {
         reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(15))
             .build()
             .unwrap_or_else(|_| reqwest::blocking::Client::new())
-    });
-    std::thread::spawn(move || match images::load(client, &url) {
-        Ok(_) => changed(),
-        Err(e) => log(format!("обложка шторки: {e}")),
-    });
+    })
 }
 
 fn register() -> bool {
@@ -153,7 +190,7 @@ fn register() -> bool {
                 NativeMethod { name: "volume".into(), sig: "(II)V".into(), fn_ptr: on_volume as *mut c_void },
             ],
         )?;
-        env.call_static_method(&class, "readVolume", "(Landroid/content/Context;)V", &[JValue::Object(activity)])?;
+        env.call_static_method(&class, "start", "(Landroid/content/Context;)V", &[JValue::Object(activity)])?;
         let global = env.new_global_ref(&class)?;
         let _ = CLASS.set(global);
         Ok(())
@@ -173,7 +210,7 @@ struct PlayerState {
 /// Возвращает, дошло ли до Java. `same_cover`: оставить ту обложку, что там уже есть.
 fn update(title: &str, artists: &str, cover: Option<&[u8]>, same_cover: bool, state: PlayerState) -> bool {
     let Some(class) = CLASS.get() else { return false };
-    let ok = crate::sys::with_env(|env, activity| {
+    let ok = crate::sys::with_env(|env, _| {
         let title = env.new_string(title)?;
         let artists = env.new_string(artists)?;
         let cover = match cover {
@@ -184,9 +221,8 @@ fn update(title: &str, artists: &str, cover: Option<&[u8]>, same_cover: bool, st
         env.call_static_method(
             class,
             "update",
-            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;[BZJJZZZ)V",
+            "(Ljava/lang/String;Ljava/lang/String;[BZJJZZZ)V",
             &[
-                JValue::Object(activity),
                 JValue::Object(&title),
                 JValue::Object(&artists),
                 JValue::Object(&cover),
@@ -204,6 +240,16 @@ fn update(title: &str, artists: &str, cover: Option<&[u8]>, same_cover: bool, st
         log("шторка: update не прошёл");
     }
     ok.is_some()
+}
+
+/// Качается ли что-нибудь: от этого зависит, на полной ли скорости держать Wi-Fi.
+fn set_loading(on: bool) {
+    let Some(class) = CLASS.get() else { return };
+    crate::sys::with_env(|env, _| {
+        let class: &JClass = class.as_obj().into();
+        env.call_static_method(class, "setLoading", "(Z)V", &[JValue::Bool(on.into())])?;
+        Ok(())
+    });
 }
 
 fn hide() {
@@ -229,6 +275,8 @@ extern "system" fn on_action(_env: JNIEnv, _class: JClass, code: jint) {
             }
         }
         5 => p.send(Cmd::Dislike(None)),
+        // Приложение смахнули: после этого вызова процесса не станет.
+        6 => p.leave(),
         _ => {}
     }
 }

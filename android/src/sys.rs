@@ -238,6 +238,9 @@ fn java_string(env: &mut JNIEnv, obj: JObject) -> jni::errors::Result<String> {
     Ok(env.get_string(&JString::from(obj))?.into())
 }
 
+/// Сколько ссылок на объекты Java хватает одному вызову; кадр при нужде растёт сам.
+const FRAME: i32 = 16;
+
 /// Вызов Java из любого потока. Исключение Java гасится и превращается в None.
 pub(crate) fn with_env<T>(f: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<T>) -> Option<T> {
     let app = APP.get()?;
@@ -245,9 +248,11 @@ pub(crate) fn with_env<T>(f: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::
     let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }.ok()?;
     let mut env = vm.attach_current_thread_permanently().ok()?;
     let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
-    let res = f(&mut env, &activity);
+    // Потоки Rust в Java не возвращаются: без своего кадра ссылки копились бы до конца процесса.
+    let res = env.with_local_frame(FRAME, |env| f(env, &activity));
     if env.exception_check().unwrap_or(false) {
         let _ = env.exception_clear();
+        return None;
     }
     res.ok()
 }

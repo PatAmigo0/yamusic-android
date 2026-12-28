@@ -168,6 +168,14 @@ impl Engine {
         });
     }
 
+    pub(super) fn is_downloading(&self) -> bool {
+        let busy = |buf: &Buf| !buf.done() && !buf.is_held();
+        self.prefetching.is_some()
+            || self.q.current.is_some() && !self.loaded && self.load_retry.due().is_none()
+            || self.current_buf.as_ref().is_some_and(|buf| busy(buf))
+            || self.prefetch.as_ref().is_some_and(|(_, (buf, ..))| busy(buf))
+    }
+
     /// Скоро понадобится следующий трек целиком.
     fn near_end(&self) -> bool {
         let s = self.sh();

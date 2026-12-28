@@ -88,6 +88,8 @@ pub struct Shared {
     /// Текущий трек в «Не нравится».
     pub disliked: bool,
     pub loading: bool,
+    /// Что-то качается: этот трек или следующий.
+    pub downloading: bool,
     pub position: f32,
     pub(super) track_generation: u64,
     pub(super) seek_request: u64,
@@ -256,11 +258,11 @@ impl Player {
         let _ = self.tx.send(Msg::Cmd(c));
     }
 
-    /// Перед выходом: дождаться, пока Ynison запишет, где остановились, но не дольше 3 секунд.
+    /// Перед выходом: дождаться, пока Ynison запишет, где остановились, но не дольше секунды: дольше Android ждать не станет.
     pub fn leave(&self) {
         let (done, wait) = mpsc::channel();
         self.send(Cmd::Leave(done));
-        let _ = wait.recv_timeout(Duration::from_secs(3));
+        let _ = wait.recv_timeout(Duration::from_secs(1));
     }
 
     /// Сразу запоминаем выбранное время, иначе бегунок на миг вернётся к старой позиции.

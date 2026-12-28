@@ -116,7 +116,8 @@ pub(super) struct Engine {
     load_retry: Retry,
     started_at: Option<Instant>,
     metered_check: Instant,
-    was_playing: bool,
+    /// Что видела оболочка: играет ли музыка и качается ли что-нибудь.
+    was_seen: (bool, bool),
     handled_seek: u64,
 }
 
@@ -176,7 +177,7 @@ impl Engine {
             load_retry: Retry::default(),
             started_at: None,
             metered_check: Instant::now(),
-            was_playing: false,
+            was_seen: (false, false),
             handled_seek: 0,
             fade_out: Arc::default(),
             gap: Arc::default(),
@@ -322,9 +323,11 @@ impl Engine {
     pub(super) fn sync(&mut self) {
         let playing = self.loaded && !self.paused && self.sink().map(|s| !s.is_paused()).unwrap_or(false);
         let pos = if self.loaded { self.pos() } else { 0.0 };
+        let downloading = self.is_downloading();
         let mut s = self.shared.lock().unwrap();
         s.playing = playing;
         s.paused = self.paused;
+        s.downloading = downloading;
         if s.seek_request == self.handled_seek || s.track.is_none() {
             s.position = pos;
         }
@@ -379,9 +382,12 @@ impl Engine {
         if self.loaded {
             self.prefetch_next();
         }
-        let playing = self.sh().playing;
-        if playing != self.was_playing {
-            self.was_playing = playing;
+        let seen = {
+            let s = self.sh();
+            (s.playing, s.downloading)
+        };
+        if seen != self.was_seen {
+            self.was_seen = seen;
             (self.notify)();
         }
     }
