@@ -493,7 +493,12 @@ impl Engine {
                     Ok(b) => self.on_batch(b, replace),
                     Err(e) if crate::api::is_auth_error(&e) => self.fail_auth(e),
                     Err(e) => {
-                        self.error(format!("Не удалось получить треки волны: {e}"));
+                        if e.contains(loading::NETWORK) {
+                            log(format!("волна ждёт сеть: {e}"));
+                            self.error("Нет сети. Волна продолжится, когда она появится");
+                        } else {
+                            self.error(format!("Не удалось получить треки волны: {e}"));
+                        }
                         self.wave.retry_at = Some(Instant::now() + Duration::from_secs(5));
                     }
                 }

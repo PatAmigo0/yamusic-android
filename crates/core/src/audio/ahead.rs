@@ -7,10 +7,11 @@ use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::Resampler as _;
 use rubato::{Async, FixedAsync, Indexing, SincInterpolationParameters, WindowFunction};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
+
+use super::ring::{ring, Consumer, Producer};
 
 /// Сэмплов в одной порции.
 const CHUNK: usize = 1024;
@@ -18,15 +19,46 @@ const CHUNK: usize = 1024;
 const AHEAD: Duration = Duration::from_secs(2);
 /// Сколько звуковой поток ждёт опоздавшую порцию, прежде чем уйти в тишину и копить запас.
 const GRACE: Duration = Duration::from_millis(50);
+/// Как часто он в это время проверяет буфер.
+const POLL: Duration = Duration::from_millis(1);
+/// Дольше этого декодер не спит, даже если его забыли разбудить: запаса хватает с избытком.
+const NAP: Duration = Duration::from_millis(500);
 
+#[derive(Default)]
 struct Shared {
-    /// Растёт при каждой перемотке: порции со старым номером выбрасываются.
+    /// Растёт при каждой перемотке: записанное до неё выбрасывается.
     gen: AtomicU64,
     closed: AtomicBool,
-    /// Порций в очереди, вместе с той, что ждёт места.
-    queued: AtomicUsize,
+    /// Последняя перемотка, которую декодер заметил, и место, с которого пошёл звук после неё.
+    started: AtomicU64,
+    started_at: AtomicUsize,
     /// Номер перемотки, после которой источник дочитан до конца, плюс один.
     drained: AtomicU64,
+    /// Декодер спит: буфер полон. Будят его, когда освободится половина, а не на каждую порцию.
+    napping: AtomicBool,
+}
+
+impl Shared {
+    fn gen(&self) -> u64 {
+        self.gen.load(Ordering::SeqCst)
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+
+    fn is_drained(&self, gen: u64) -> bool {
+        self.drained.load(Ordering::SeqCst) == gen + 1
+    }
+
+    fn nap(&self, ring: &Producer, gen: u64) {
+        self.napping.store(true, Ordering::SeqCst);
+        // Место могло освободиться до того, как читатель увидел флаг.
+        if ring.free() < ring.capacity() / 2 && self.gen() == gen && !self.is_closed() {
+            thread::park_timeout(NAP);
+        }
+        self.napping.store(false, Ordering::SeqCst);
+    }
 }
 
 /// Сколько тишины вставлено вместо опоздавшего звука. Для rodio это такие же сэмплы, и без
@@ -42,9 +74,10 @@ impl Gap {
     }
 }
 
-/// Что нашлось в очереди.
+/// Что нашлось в буфере.
 enum Next {
-    Chunk(Vec<f32>),
+    /// Порция лежит в `chunk`.
+    Ready,
     Late,
     End,
 }
@@ -52,14 +85,18 @@ enum Next {
 pub struct Ahead<S> {
     resampler: Arc<Mutex<Resampler<S>>>,
     shared: Arc<Shared>,
-    rx: Receiver<(u64, Vec<f32>)>,
+    ring: Consumer,
     worker: Thread,
+    /// Перемотка, звук после которой сейчас читается.
+    gen: u64,
     chunk: Vec<f32>,
     at: usize,
+    /// Размер порции: целое число кадров.
+    portion: usize,
     ended: bool,
-    /// Запас кончился: играет тишина, пока очередь не наполнится целиком.
+    /// Запас кончился: играет тишина, пока он не наберётся целиком.
     refilling: bool,
-    /// Сколько порций составляют полный запас.
+    /// Сколько сэмплов составляют полный запас.
     full: usize,
     /// Сколько сэмплов тишины осталось до конца кадра: каналы не должны поменяться местами.
     silence: u16,
@@ -71,6 +108,36 @@ pub struct Ahead<S> {
     total: Option<Duration>,
 }
 
+/// Поток декодера: держит буфер полным, пока источник не закроют.
+fn decode<S: Source<Item = f32>>(resampler: &Mutex<Resampler<S>>, shared: &Shared, mut ring: Producer, portion: usize) {
+    let mut samples = Vec::with_capacity(portion);
+    let mut started = 0;
+    while !shared.is_closed() {
+        let gen = {
+            let mut resampler = resampler.lock().unwrap();
+            samples.clear();
+            samples.extend(resampler.by_ref().take(portion));
+            shared.gen()
+        };
+        if gen != started {
+            shared.started_at.store(ring.position(), Ordering::SeqCst);
+            shared.started.store(gen, Ordering::SeqCst);
+            started = gen;
+        }
+        if samples.is_empty() {
+            shared.drained.store(gen + 1, Ordering::SeqCst);
+            // Конец трека: ждём перемотку назад или закрытия.
+            while shared.gen() == gen && !shared.is_closed() {
+                thread::park_timeout(NAP);
+            }
+            continue;
+        }
+        while !ring.push(&samples) && shared.gen() == gen && !shared.is_closed() {
+            shared.nap(&ring, gen);
+        }
+    }
+}
+
 impl<S: Source<Item = f32> + Send + 'static> Ahead<S> {
     pub fn new(inner: S, output_rate: u32, gap: Arc<Gap>) -> Self {
         Self::with_grace(inner, output_rate, gap, GRACE)
@@ -78,53 +145,30 @@ impl<S: Source<Item = f32> + Send + 'static> Ahead<S> {
 
     fn with_grace(inner: S, output_rate: u32, gap: Arc<Gap>, grace: Duration) -> Self {
         let (channels, total) = (inner.channels(), inner.total_duration());
-        let per_sec = output_rate as usize * channels.max(1) as usize;
-        let full = (per_sec * AHEAD.as_millis() as usize / 1000 / CHUNK).max(2);
-        let (tx, rx) = sync_channel(full);
+        let frame = usize::from(channels.max(1));
+        let portion = (CHUNK / frame).max(1) * frame;
+        let full = (output_rate as usize * frame * AHEAD.as_millis() as usize / 1000).max(2 * portion);
+        let (producer, consumer) = ring(full + portion);
         // Очередь rodio делит бесконечный источник на короткие кадры. Пересчитываем
         // частоту до очереди, чтобы микшер не сбрасывал фазу на каждой границе.
         let resampler = Arc::new(Mutex::new(Resampler::new(inner, output_rate)));
-        let shared = Arc::new(Shared {
-            gen: AtomicU64::new(0),
-            closed: AtomicBool::new(false),
-            queued: AtomicUsize::new(0),
-            drained: AtomicU64::new(0),
-        });
+        let shared = Arc::new(Shared::default());
         let (src, sh) = (resampler.clone(), shared.clone());
         let worker = thread::Builder::new()
             .name("decode".into())
-            .spawn(move || loop {
-                let (gen, chunk) = {
-                    let mut resampler = src.lock().unwrap();
-                    let samples = resampler.by_ref().take(CHUNK).collect::<Vec<f32>>();
-                    (sh.gen.load(Ordering::SeqCst), samples)
-                };
-                let end = chunk.is_empty();
-                if end {
-                    sh.drained.store(gen + 1, Ordering::SeqCst);
-                }
-                sh.queued.fetch_add(1, Ordering::SeqCst);
-                if tx.send((gen, chunk)).is_err() {
-                    return;
-                }
-                // Конец трека: ждём перемотку назад или закрытия.
-                while end && sh.gen.load(Ordering::SeqCst) == gen {
-                    if sh.closed.load(Ordering::SeqCst) {
-                        return;
-                    }
-                    thread::park_timeout(Duration::from_millis(200));
-                }
-            })
+            .spawn(move || decode(&src, &sh, producer, portion))
             .expect("decode thread")
             .thread()
             .clone();
         Ahead {
             resampler,
             shared,
-            rx,
+            ring: consumer,
             worker,
-            chunk: Vec::new(),
+            gen: 0,
+            chunk: Vec::with_capacity(portion),
             at: 0,
+            portion,
             ended: false,
             refilling: false,
             full,
@@ -142,8 +186,33 @@ impl<S: Source<Item = f32> + Send + 'static> Ahead<S> {
 impl<S> Ahead<S> {
     /// Набран ли запас. Дочитанному треку больше ждать нечего.
     fn refilled(&self) -> bool {
-        self.shared.queued.load(Ordering::SeqCst) >= self.full
-            || self.shared.drained.load(Ordering::SeqCst) == self.shared.gen.load(Ordering::SeqCst) + 1
+        self.ring.len() >= self.full || self.shared.is_drained(self.shared.gen())
+    }
+
+    /// Порция, если она уже есть. После перемотки сначала дожидается, пока декодер её заметит.
+    fn take_portion(&mut self) -> Next {
+        let gen = self.shared.gen();
+        if self.gen != gen {
+            if self.shared.started.load(Ordering::SeqCst) != gen {
+                return Next::Late;
+            }
+            self.ring.skip_to(self.shared.started_at.load(Ordering::SeqCst));
+            self.gen = gen;
+        }
+        // До чтения: иначе последняя порция могла бы прийти между чтением и проверкой.
+        let drained = self.shared.is_drained(gen);
+        self.chunk.resize(self.portion, 0.0);
+        let count = self.ring.pop(&mut self.chunk);
+        self.chunk.truncate(count);
+        self.at = 0;
+        if self.shared.napping.load(Ordering::SeqCst) && self.ring.free() >= self.full / 2 {
+            self.worker.unpark();
+        }
+        match (count, drained) {
+            (0, true) => Next::End,
+            (0, false) => Next::Late,
+            _ => Next::Ready,
+        }
     }
 
     /// Следующая порция. Звуковой поток нельзя держать дольше `grace`: пока он стоит,
@@ -153,21 +222,18 @@ impl<S> Ahead<S> {
             return Next::Late;
         }
         self.refilling = false;
-        let deadline = Instant::now() + self.grace;
+        let mut deadline = None;
         loop {
-            let (gen, chunk) = match self.rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(portion) => portion,
-                Err(RecvTimeoutError::Timeout) => {
-                    self.refilling = true;
-                    return Next::Late;
-                }
-                Err(RecvTimeoutError::Disconnected) => return Next::End,
-            };
-            self.shared.queued.fetch_sub(1, Ordering::SeqCst);
-            if gen != self.shared.gen.load(Ordering::SeqCst) {
-                continue;
+            let next = self.take_portion();
+            if !matches!(next, Next::Late) {
+                return next;
             }
-            return if chunk.is_empty() { Next::End } else { Next::Chunk(chunk) };
+            let now = Instant::now();
+            if now >= *deadline.get_or_insert(now + self.grace) {
+                self.refilling = true;
+                return Next::Late;
+            }
+            thread::sleep(POLL);
         }
     }
 
@@ -202,10 +268,7 @@ impl<S> Iterator for Ahead<S> {
                 return Some(x);
             }
             match self.next_chunk() {
-                Next::Chunk(chunk) => {
-                    self.chunk = chunk;
-                    self.at = 0;
-                }
+                Next::Ready => {}
                 Next::Late => self.start_silent_frame(),
                 Next::End => {
                     self.ended = true;
@@ -689,7 +752,7 @@ mod tests {
         assert!(source.by_ref().take(480).all(|x| x == 0.0));
 
         // Запас набран: музыка идёт дальше с того же сэмпла.
-        allow.send(CHUNK * source.full).unwrap();
+        allow.send(source.full + CHUNK).unwrap();
         while !source.refilled() {
             thread::sleep(Duration::from_millis(1));
         }

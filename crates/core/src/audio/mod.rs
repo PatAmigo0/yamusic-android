@@ -6,4 +6,5 @@ pub mod eq;
 pub mod fade;
 pub mod flac;
 pub mod output;
+mod ring;
 pub mod stream;

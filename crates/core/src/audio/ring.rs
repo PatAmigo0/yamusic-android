@@ -1,0 +1,148 @@
+//! Кольцевой буфер сэмплов без блокировок: один поток пишет, другой читает. Устройство взято из
+//! PatAmigo0/yamusic-rs. Сэмплы лежат в атомиках: порядок им задают `head` и `tail`, поэтому
+//! обычные чтения и записи обходятся без `unsafe`.
+
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::Arc;
+
+/// Индексы разных потоков в разных строках кэша, иначе ядра отнимали бы их друг у друга.
+#[repr(align(64))]
+#[derive(Default)]
+struct Padded(AtomicUsize);
+
+/// Индексы только растут, место в буфере даёт маска.
+struct Shared {
+    cells: Box<[AtomicU32]>,
+    /// Сколько прочитано. Пишет только читатель.
+    head: Padded,
+    /// Сколько записано. Пишет только писатель.
+    tail: Padded,
+}
+
+impl Shared {
+    fn len(&self) -> usize {
+        // Сначала `head`: он не обгоняет `tail`, прочитанный позже.
+        let head = self.head.0.load(Ordering::SeqCst);
+        self.tail.0.load(Ordering::SeqCst).wrapping_sub(head)
+    }
+
+    /// Ячейки подряд от `from`; у края буфера их две группы.
+    fn cells(&self, from: usize, count: usize) -> impl Iterator<Item = &AtomicU32> {
+        let start = from & (self.cells.len() - 1);
+        let first = count.min(self.cells.len() - start);
+        self.cells[start..start + first].iter().chain(&self.cells[..count - first])
+    }
+}
+
+pub(super) struct Producer(Arc<Shared>);
+pub(super) struct Consumer(Arc<Shared>);
+
+/// Буфер не меньше чем на `samples` сэмплов.
+pub(super) fn ring(samples: usize) -> (Producer, Consumer) {
+    let cells = (0..samples.next_power_of_two()).map(|_| AtomicU32::new(0)).collect();
+    let shared = Arc::new(Shared { cells, head: Padded::default(), tail: Padded::default() });
+    (Producer(shared.clone()), Consumer(shared))
+}
+
+impl Producer {
+    pub fn capacity(&self) -> usize {
+        self.0.cells.len()
+    }
+
+    pub fn free(&self) -> usize {
+        self.capacity() - self.0.len()
+    }
+
+    /// Место, куда ляжет следующий сэмпл.
+    pub fn position(&self) -> usize {
+        self.0.tail.0.load(Ordering::Relaxed)
+    }
+
+    /// Записать порцию целиком; `false`: места пока нет. Половина порции могла бы оборвать кадр.
+    pub fn push(&mut self, samples: &[f32]) -> bool {
+        if self.free() < samples.len() {
+            return false;
+        }
+        let tail = self.position();
+        for (cell, sample) in self.0.cells(tail, samples.len()).zip(samples) {
+            cell.store(sample.to_bits(), Ordering::Relaxed);
+        }
+        self.0.tail.0.store(tail.wrapping_add(samples.len()), Ordering::SeqCst);
+        true
+    }
+}
+
+impl Consumer {
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn free(&self) -> usize {
+        self.0.cells.len() - self.len()
+    }
+
+    /// Прочитать, сколько есть, но не больше `out`. Возвращает число сэмплов.
+    pub fn pop(&mut self, out: &mut [f32]) -> usize {
+        let count = self.len().min(out.len());
+        let head = self.0.head.0.load(Ordering::Relaxed);
+        for (sample, cell) in out.iter_mut().zip(self.0.cells(head, count)) {
+            *sample = f32::from_bits(cell.load(Ordering::Relaxed));
+        }
+        self.0.head.0.store(head.wrapping_add(count), Ordering::SeqCst);
+        count
+    }
+
+    /// Выбросить всё, что записано до `position`. Её даёт [`Producer::position`].
+    pub fn skip_to(&mut self, position: usize) {
+        self.0.head.0.store(position, Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn samples_keep_their_order_across_the_edge_and_skip_drops_the_old_ones() {
+        let (mut tx, mut rx) = ring(8);
+        let mut out = [0.0; 8];
+        assert!(tx.push(&[0.0; 6]));
+        assert!(!tx.push(&[1.0; 3]), "порция не делится");
+        assert_eq!(rx.pop(&mut out[..6]), 6);
+        assert!(tx.push(&[1.0, 2.0, 3.0, 4.0, 5.0]));
+        assert_eq!(rx.pop(&mut out), 5);
+        assert_eq!(out[..5], [1.0, 2.0, 3.0, 4.0, 5.0]);
+
+        assert!(tx.push(&[9.0; 4]));
+        let fresh = tx.position();
+        assert!(tx.push(&[7.0; 2]));
+        rx.skip_to(fresh);
+        assert_eq!((rx.pop(&mut out), out[0], tx.free()), (2, 7.0, 8));
+    }
+
+    #[test]
+    fn two_threads_pass_every_sample_once() {
+        const TOTAL: usize = 200_000;
+        let (mut tx, mut rx) = ring(1024);
+        let writer = std::thread::spawn(move || {
+            let samples: Vec<f32> = (0..TOTAL).map(|n| n as f32).collect();
+            for portion in samples.chunks(257) {
+                while !tx.push(portion) {
+                    std::thread::yield_now();
+                }
+            }
+        });
+        let (mut next, mut out) = (0, [0.0; 313]);
+        while next < TOTAL {
+            let count = rx.pop(&mut out);
+            for sample in &out[..count] {
+                assert_eq!(*sample, next as f32);
+                next += 1;
+            }
+            if count == 0 {
+                std::thread::yield_now();
+            }
+        }
+        writer.join().unwrap();
+    }
+}
