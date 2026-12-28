@@ -672,9 +672,14 @@ impl Engine {
                 Err(e) => log(format!("перемотка на {sec:.1} с: {e:?}")),
             }
             // Битрейт гуляет, и места в файле ещё нет. Скачан весь файл, значит, его нет совсем.
-            match self.current_buf.as_ref().filter(|buf| !buf.done()) {
-                Some(buf) => enough = buf.have() + SEEK_MARGIN,
-                None => return self.undo_seek(from),
+            match &self.current_buf {
+                // Загрузка сорвалась: трек дождётся сети и продолжится уже оттуда.
+                Some(buf) if buf.error().is_some() => {
+                    self.seek_wait = Some(SeekWait { sec, from, enough });
+                    return self.finish_track();
+                }
+                Some(buf) if !buf.done() => enough = buf.have() + SEEK_MARGIN,
+                _ => return self.undo_seek(from),
             }
         }
         if let Some(sink) = self.sink() {

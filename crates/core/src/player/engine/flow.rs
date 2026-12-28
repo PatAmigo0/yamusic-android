@@ -142,6 +142,8 @@ impl Engine {
             self.wave.session.clear();
             self.wave.fetching = false;
             self.wave.batch_gen += 1;
+            let sent = self.wave.in_flight.take();
+            self.wave.take_back(sent);
         }
         if skip_current {
             self.play_from_queue();

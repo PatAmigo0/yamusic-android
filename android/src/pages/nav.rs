@@ -170,6 +170,10 @@ pub(super) fn retry() {
         let failed = s.top().filter(|e| !e.error.is_empty() && e.key != Key::Search).map(|e| e.key.clone());
         if let Some(key) = failed {
             s.stack.pop();
+            // `open` запомнит место на странице под этой, а на экране сейчас место этой.
+            if let Some((ui, under)) = s.ui.upgrade().zip(s.stack.last()) {
+                ui.global::<Pages>().set_scroll(under.scroll);
+            }
             s.open(key);
         }
     });

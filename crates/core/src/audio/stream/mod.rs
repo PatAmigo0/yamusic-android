@@ -308,7 +308,6 @@ impl Buf {
     fn nap(self: &Arc<Self>, pause: Duration) {
         let until = Instant::now() + pause;
         let mut st = self.state.lock().unwrap();
-        st.hurry = false;
         while Arc::strong_count(self) > 1 && !st.hurry {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -332,6 +331,8 @@ where
         if Arc::strong_count(buf) == 1 {
             return Err(());
         }
+        // Сеть может вернуться и во время самой попытки: тогда следующая пойдёт без паузы.
+        buf.state.lock().unwrap().hurry = false;
         match reopen(from) {
             Ok(resp) => return Ok(resp),
             // Токен сменили: с прежним ждать нечего, плеер откроет трек с новым.
