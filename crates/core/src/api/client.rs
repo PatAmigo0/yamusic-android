@@ -11,6 +11,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::types::{s, str_of, Account, Res};
+use crate::data::replies::{ReplyKey, ReplyStore};
 
 /// Адрес API Музыки.
 pub const API_BASE: &str = "https://api.music.yandex.net";
@@ -137,6 +138,19 @@ pub(super) fn sign(msg: &str) -> Res<String> {
     Ok(base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes()))
 }
 
+/// Итог потока из `thread::scope`. Паника в нём остаётся паникой.
+pub(super) fn joined<T>(thread: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+/// Поле `result` без копии: страница коллекции — это мегабайты дерева. Нет поля — ответ целиком.
+fn take_result(mut v: Value) -> Result<Value, Value> {
+    match v.get_mut("result") {
+        Some(result) => Ok(result.take()),
+        None => Err(v),
+    }
+}
+
 pub(super) fn short(s: &str) -> String {
     s.chars().take(200).collect()
 }
@@ -239,6 +253,16 @@ pub fn is_auth_error(err: &str) -> bool {
         || err.contains("Яндекс не узнал токен")
 }
 
+/// Откуда берутся ответы.
+#[derive(Clone)]
+enum Replies {
+    Network,
+    /// Из сети, а удачные ложатся на диск.
+    Record(ReplyStore),
+    /// Только с диска, без сети.
+    Replay(ReplyStore),
+}
+
 #[derive(Clone)]
 pub struct Api {
     #[cfg(test)]
@@ -246,6 +270,7 @@ pub struct Api {
     pub(super) http: Client,
     stream_http: Client,
     token: String,
+    replies: Replies,
 }
 
 impl Api {
@@ -267,9 +292,28 @@ impl Api {
             http,
             stream_http,
             token: token.trim().to_string(),
+            replies: Replies::Network,
             #[cfg(test)]
             test_base: None,
         }
+    }
+
+    /// Тот же клиент, который запоминает удачные ответы. Только для запросов на чтение.
+    pub fn recording(&self) -> Self {
+        self.recording_to(ReplyStore::open())
+    }
+
+    /// Тот же клиент без сети: отвечает тем, что запомнил [`Api::recording`].
+    pub fn replaying(&self) -> Self {
+        self.replaying_from(ReplyStore::open())
+    }
+
+    pub(super) fn recording_to(&self, store: ReplyStore) -> Self {
+        Self { replies: Replies::Record(store), ..self.clone() }
+    }
+
+    pub(super) fn replaying_from(&self, store: ReplyStore) -> Self {
+        Self { replies: Replies::Replay(store), ..self.clone() }
     }
 
     #[cfg(test)]
@@ -284,6 +328,7 @@ impl Api {
             http: Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap(),
             stream_http: Client::builder().no_proxy().timeout(timeout).build().unwrap(),
             token: String::new(),
+            replies: Replies::Network,
         }
     }
 
@@ -325,9 +370,22 @@ impl Api {
     }
 
     pub(super) fn send_text(&self, rb: RequestBuilder) -> Res<(reqwest::StatusCode, String)> {
-        let resp = rb.send().map_err(|e| format!("сеть: {}", crate::config::chain(&e)))?;
+        let network = |e: reqwest::Error| format!("сеть: {}", crate::config::chain(&e));
+        let request = rb.build().map_err(network)?;
+        let record = match &self.replies {
+            Replies::Network => None,
+            Replies::Record(store) => Some((store, ReplyKey::new(&self.token, &request))),
+            Replies::Replay(store) => {
+                let text = store.read(&ReplyKey::new(&self.token, &request)).ok_or("ответа нет на диске")?;
+                return Ok((reqwest::StatusCode::OK, text));
+            }
+        };
+        let resp = self.http.execute(request).map_err(network)?;
         let status = resp.status();
-        let text = resp.text().map_err(|e| format!("сеть: {}", crate::config::chain(&e)))?;
+        let text = resp.text().map_err(network)?;
+        if let Some((store, key)) = record.filter(|_| status.is_success()) {
+            store.write(&key, &text);
+        }
         Ok((status, text))
     }
 
@@ -349,7 +407,7 @@ impl Api {
             }
             return Err(format!("HTTP {status}: {msg}"));
         }
-        Ok(v.get("result").cloned().unwrap_or(Value::Null))
+        Ok(take_result(v).unwrap_or_default())
     }
 
     pub(super) fn get(&self, path: &str, query: &[(&str, &str)]) -> Res<Value> {
@@ -384,7 +442,7 @@ impl Api {
             return Err(format!("HTTP {status}: {}", short(&text)));
         }
         let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-        Ok(v.get("result").cloned().unwrap_or(v))
+        Ok(take_result(v).unwrap_or_else(|whole| whole))
     }
 
     /// Настройки аккаунта: `aiContentReductionEnabled` и прочее.

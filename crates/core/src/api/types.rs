@@ -243,6 +243,16 @@ pub struct TopArtist {
     pub progress: String,
 }
 
+/// Часть «Коллекции», которую показывает телефон.
+#[derive(Clone, Debug, Default)]
+pub struct CollectionOverview {
+    pub likes_count: u64,
+    pub likes_preview: Vec<Track>,
+    pub top_artists: Vec<TopArtist>,
+    pub playlist_tabs: Vec<(String, Vec<Playlist>)>,
+    pub album_tabs: Vec<(String, Vec<Album>)>,
+}
+
 /// Блоки страницы «Коллекция» — те же источники, что у официального приложения.
 #[derive(Clone, Debug, Default)]
 pub struct Collection {

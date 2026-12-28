@@ -6,12 +6,17 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::OnceLock;
 
-use super::client::{now, sign, Api, CLASSIC};
+use super::client::{joined, now, sign, Api, CLASSIC};
 use super::types::{
     album_card, album_tracks, artist_card, cards, parse_album, parse_artist, parse_credits, parse_lrc, parse_playlist, parse_track,
     plain_text, playlist_card, release_card, results, s, search_history, str_of, Album, Artist, ArtistFull, Card, ChartTrack, Lyrics, Res,
     Search, SearchLanding, Track, TrackInfo,
 };
+
+/// Сколько треков сервер отдаёт за запрос.
+const TRACKS_IN_BATCH: usize = 250;
+/// Сколько таких запросов идёт сразу. Больше не нужно: дальше упираемся в канал.
+const BATCHES_AT_ONCE: usize = 4;
 
 /// Названия жанров по id, для классического интерфейса.
 static GENRES: OnceLock<HashMap<String, String>> = OnceLock::new();
@@ -272,14 +277,24 @@ impl Api {
     }
 
     pub fn tracks(&self, ids: &[String]) -> Res<Vec<Track>> {
+        let batches: Vec<&[String]> = ids.chunks(TRACKS_IN_BATCH).collect();
         let mut out = Vec::with_capacity(ids.len());
-        for chunk in ids.chunks(250) {
-            let v = self.send(self.req(Method::POST, "/tracks").form(&[("track-ids", chunk.join(","))]))?;
-            if let Some(a) = v.as_array() {
-                out.extend(a.iter().filter_map(parse_track));
+        for together in batches.chunks(BATCHES_AT_ONCE) {
+            let [first, rest @ ..] = together else { break };
+            let loaded: Vec<Res<Vec<Track>>> = std::thread::scope(|sc| {
+                let rest: Vec<_> = rest.iter().map(|ids| sc.spawn(|| self.track_batch(ids))).collect();
+                std::iter::once(self.track_batch(first)).chain(rest.into_iter().map(joined)).collect()
+            });
+            for batch in loaded {
+                out.extend(batch?);
             }
         }
         Ok(out)
+    }
+
+    fn track_batch(&self, ids: &[String]) -> Res<Vec<Track>> {
+        let v = self.send(self.req(Method::POST, "/tracks").form(&[("track-ids", ids.join(","))]))?;
+        Ok(v.as_array().into_iter().flatten().filter_map(parse_track).collect())
     }
 
     pub fn search(&self, text: &str, kind: &str) -> Res<Search> {

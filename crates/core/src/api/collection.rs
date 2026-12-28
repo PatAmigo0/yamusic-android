@@ -5,10 +5,10 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 use super::target;
-use super::client::{now, short, Api};
+use super::client::{joined, now, short, Api};
 use super::types::{
     album_card, parse_album, parse_artist, parse_pin, parse_playlist, parse_top_artist, parse_track, playlist_card, playlist_entry_track,
-    playlist_remove_index, parse_vibe_room, s, str_of, tabs, Artist, Card, Collection, Pin, Playlist, Res, Track, VibeRoom,
+    playlist_remove_index, parse_vibe_room, s, str_of, tabs, Artist, Card, Collection, CollectionOverview, Pin, Playlist, Res, Track, VibeRoom,
 };
 
 /// Предел оригинала на размер своего трека: 400 МБ.
@@ -39,29 +39,54 @@ impl Api {
         Ok((count, tracks))
     }
 
-    /// `count` — сколько плейлистов и альбомов на вкладке.
+    /// Вся «Коллекция». `count` — сколько плейлистов и альбомов на вкладке.
     pub fn collection(&self, uid: &str, count: u32) -> Res<Collection> {
-        let (likes_count, likes_preview) = self.collection_likes()?;
-        let top = self.get_raw("/personal/top/artists/month?count=5").unwrap_or_default();
-        let pls = self.get_raw(&format!("/landing-blocks/collection/playlists-liked-and-playlists-created?count={count}")).unwrap_or_default();
-        let albums = self.get_raw(&format!("/landing-blocks/collection/albums-liked-and-albums-presaved?count={count}")).unwrap_or_default();
-        let likes_cover = self.likes_cover(uid);
-        let stash = self
-            .get_raw("/landing/block/STASH/smart-open-playlist/MISSED_LIKES")
-            .ok()
-            .map(|v| super::landing::parse_block("SMART_OPEN_PLAYLIST", &v))
-            .filter(|b| !b.tracks.is_empty())
-            .map(Arc::new);
-        Ok(Collection {
-            likes_count,
-            likes_cover,
-            likes_preview,
-            top_artists: top.get("artists").and_then(|a| a.as_array()).map(|a| a.iter().filter_map(parse_top_artist).collect()).unwrap_or_default(),
-            playlist_tabs: tabs(&pls, "playlist", parse_playlist).into(),
-            album_tabs: tabs(&albums, "album", parse_album).into(),
-            stash,
-            vibe_rooms: self.vibe_rooms().unwrap_or_default().into(),
+        std::thread::scope(|sc| {
+            let overview = sc.spawn(|| self.collection_overview(count));
+            let likes_cover = sc.spawn(|| self.likes_cover(uid));
+            let stash = sc.spawn(|| self.stash());
+            let vibe_rooms = self.vibe_rooms().unwrap_or_default().into();
+            let overview = joined(overview)?;
+            Ok(Collection {
+                likes_count: overview.likes_count,
+                likes_cover: joined(likes_cover),
+                likes_preview: overview.likes_preview,
+                top_artists: overview.top_artists.into(),
+                playlist_tabs: overview.playlist_tabs.into(),
+                album_tabs: overview.album_tabs.into(),
+                stash: joined(stash),
+                vibe_rooms,
+            })
         })
+    }
+
+    /// Блоки, из которых состоит экран телефона. Друг от друга они не зависят и едут вместе.
+    pub fn collection_overview(&self, count: u32) -> Res<CollectionOverview> {
+        std::thread::scope(|sc| {
+            let top = sc.spawn(|| self.get_raw("/personal/top/artists/month?count=5").unwrap_or_default());
+            let playlists = sc.spawn(|| self.collection_block("playlists-liked-and-playlists-created", count).unwrap_or_default());
+            let albums = sc.spawn(|| self.collection_block("albums-liked-and-albums-presaved", count).unwrap_or_default());
+            let (likes_count, likes_preview) = self.collection_likes()?;
+            let top_artists = joined(top).get("artists").and_then(Value::as_array).into_iter().flatten().filter_map(parse_top_artist).collect();
+            Ok(CollectionOverview {
+                likes_count,
+                likes_preview,
+                top_artists,
+                playlist_tabs: tabs(&joined(playlists), "playlist", parse_playlist),
+                album_tabs: tabs(&joined(albums), "album", parse_album),
+            })
+        })
+    }
+
+    fn collection_block(&self, block: &str, count: u32) -> Res<Value> {
+        self.get_raw(&format!("/landing-blocks/collection/{block}?count={count}"))
+    }
+
+    /// «Тайник»: забытые лайки.
+    fn stash(&self) -> Option<Arc<super::landing::LBlock>> {
+        let v = self.get_raw("/landing/block/STASH/smart-open-playlist/MISSED_LIKES").ok()?;
+        let block = super::landing::parse_block("SMART_OPEN_PLAYLIST", &v);
+        (!block.tracks.is_empty()).then(|| Arc::new(block))
     }
 
     /// Комнаты «Моей волны на двоих», где приглашение уже приняли.
@@ -88,7 +113,7 @@ impl Api {
 
     /// Вкладки «Смотреть всё» коллекции: playlists-liked-and-playlists-created или albums-liked-and-albums-presaved.
     pub fn collection_tabs(&self, block: &str) -> Res<Vec<(String, Vec<Card>)>> {
-        let v = self.get_raw(&format!("/landing-blocks/collection/{block}?count=500"))?;
+        let v = self.collection_block(block, 500)?;
         Ok(if block.starts_with("albums") {
             tabs(&v, "album", parse_album).into_iter().map(|(t, a)| (t, a.iter().map(album_card).collect())).collect()
         } else {
@@ -99,7 +124,7 @@ impl Api {
     /// Вкладки «Мои плейлисты» самими плейлистами: на телефоне их сортируют по дате и названию.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub fn collection_playlists(&self) -> Res<Vec<(String, Vec<Playlist>)>> {
-        let v = self.get_raw("/landing-blocks/collection/playlists-liked-and-playlists-created?count=500")?;
+        let v = self.collection_block("playlists-liked-and-playlists-created", 500)?;
         Ok(tabs(&v, "playlist", parse_playlist))
     }
 
@@ -492,4 +517,117 @@ fn liked_artists_continues_after_a_duplicate_page() {
 #[test]
 fn liked_artists_stops_on_repeated_page_without_total() {
     check_liked_artist_pages(vec![0..100, 0..100], None, (0..100).collect());
+}
+
+/// Сервер, который отвечает на каждый запрос через `delay` и помнит, сколько их было и сколько шло сразу.
+#[cfg(test)]
+pub(crate) struct SlowServer {
+    pub(crate) api: Api,
+    state: Arc<std::sync::Mutex<SlowState>>,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct SlowState {
+    paths: Vec<String>,
+    active: usize,
+    most_active: usize,
+}
+
+#[cfg(test)]
+impl SlowServer {
+    pub(crate) fn start(delay: std::time::Duration, reply: fn(&str, &str) -> Value) -> Self {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let api = Api::local_server(format!("http://{}", listener.local_addr().unwrap()));
+        let state = Arc::new(std::sync::Mutex::new(SlowState::default()));
+        let shared = state.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let (mut stream, state) = (stream.unwrap(), shared.clone());
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let (mut first, mut line, mut length) = (String::new(), String::new(), 0);
+                    reader.read_line(&mut first).unwrap();
+                    while line != "\r\n" {
+                        line.clear();
+                        reader.read_line(&mut line).unwrap();
+                        if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                            length = n.trim().parse().unwrap();
+                        }
+                    }
+                    let mut body = vec![0; length];
+                    reader.read_exact(&mut body).unwrap();
+                    let path = first.split(' ').nth(1).unwrap().to_string();
+                    {
+                        let mut st = state.lock().unwrap();
+                        st.paths.push(path.clone());
+                        st.active += 1;
+                        st.most_active = st.most_active.max(st.active);
+                    }
+                    std::thread::sleep(delay);
+                    state.lock().unwrap().active -= 1;
+                    let text = reply(&path, &String::from_utf8(body).unwrap()).to_string();
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
+                });
+            }
+        });
+        Self { api, state }
+    }
+
+    pub(crate) fn paths(&self) -> Vec<String> {
+        self.state.lock().unwrap().paths.clone()
+    }
+
+    pub(crate) fn most_active(&self) -> usize {
+        self.state.lock().unwrap().most_active
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn collection_overview_asks_for_its_blocks_together() {
+    let server = SlowServer::start(std::time::Duration::from_millis(200), |path, _| match path {
+        p if p.contains("playlist-with-likes") => json!({"summary": {"count": 5}, "tracks": [{"id": 1, "title": "t"}]}),
+        _ => json!({}),
+    });
+    let overview = server.api.collection_overview(8).unwrap();
+    assert_eq!((overview.likes_count, overview.likes_preview.len()), (5, 1));
+    assert_eq!(server.paths().len(), 4, "{:?}", server.paths());
+    assert_eq!(server.most_active(), 4);
+    // Плейлист «Мне нравится» целиком телефону не нужен: он весит мегабайты.
+    assert!(!server.paths().iter().any(|p| p.contains("/playlists/3")));
+}
+
+#[cfg(test)]
+#[test]
+fn liked_tracks_come_in_parallel_batches_and_keep_their_order() {
+    let server = SlowServer::start(std::time::Duration::from_millis(100), |path, body| {
+        if path.contains("/likes/tracks") {
+            return json!({"result": {"library": {"tracks": (0..1100).map(|id| json!({"id": id.to_string()})).collect::<Vec<_>>()}}});
+        }
+        // Сервер вправе вернуть пачку в любом порядке.
+        let ids: Vec<&str> = body.trim_start_matches("track-ids=").split("%2C").collect();
+        json!({"result": ids.iter().rev().map(|id| json!({"id": id, "title": "t"})).collect::<Vec<_>>()})
+    });
+    let tracks = server.api.liked_tracks("7").unwrap();
+    let ids: Vec<usize> = tracks.iter().map(|t| t.id.parse().unwrap()).collect();
+    assert_eq!(ids, (0..1100).collect::<Vec<_>>());
+    assert_eq!(server.paths().len(), 6);
+    assert_eq!(server.most_active(), 4);
+}
+
+#[cfg(test)]
+#[test]
+fn recorded_page_opens_again_without_the_network() {
+    let dir = std::env::temp_dir().join(format!("yamusic-replay-{}", std::process::id()));
+    let store = crate::data::replies::ReplyStore::at(dir.clone(), 1 << 20);
+    let server = SlowServer::start(std::time::Duration::ZERO, |_, _| json!({"summary": {"count": 5}, "tracks": []}));
+    assert!(server.api.replaying_from(store.clone()).collection_overview(8).is_err());
+    server.api.recording_to(store.clone()).collection_overview(8).unwrap();
+    let asked = server.paths().len();
+    let again = server.api.replaying_from(store).collection_overview(8).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(again.likes_count, 5);
+    assert_eq!(server.paths().len(), asked);
 }
