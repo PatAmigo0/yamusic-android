@@ -31,6 +31,8 @@ const MAX_DECODE_RETRIES: usize = 3;
 struct Input<R> {
     inner: R,
     seekable: Arc<AtomicBool>,
+    /// Файл, из которого читаем: по его длине ищет место FLAC.
+    file: Option<Arc<Buf>>,
 }
 
 impl<R: Read> Read for Input<R> {
@@ -50,8 +52,9 @@ impl<R: Read + Seek + Send + Sync> MediaSource for Input<R> {
         self.seekable.load(Ordering::Relaxed)
     }
 
+    /// Только скачанное: дальше него искать нечего. При открытии длину не говорим, как и про перемотку.
     fn byte_len(&self) -> Option<u64> {
-        None
+        self.file.as_ref().filter(|_| self.is_seekable()).map(|buf| buf.have())
     }
 }
 
@@ -71,7 +74,7 @@ impl Decoded {
     pub(crate) fn of(buf: &Arc<Buf>, expect_flac: bool) -> Result<Decoded, String> {
         let reader = buf.reader();
         let interrupt = Some(reader.interrupt());
-        Ok(Decoded { interrupt, ..Self::open_stream(reader, expect_flac)? })
+        Ok(Decoded { interrupt, ..Self::open_stream(reader, expect_flac, Some(buf.clone()))? })
     }
 
     pub fn interrupt(&self) -> Option<Interrupt> {
@@ -80,12 +83,12 @@ impl Decoded {
 
     /// Формат определяется по первым байтам, как у rodio.
     pub fn open<R: Read + Seek + Send + Sync + 'static>(inner: R) -> Result<Decoded, String> {
-        Self::open_stream(inner, false)
+        Self::open_stream(inner, false, None)
     }
 
-    pub(crate) fn open_stream<R: Read + Seek + Send + Sync + 'static>(inner: R, expect_flac: bool) -> Result<Decoded, String> {
+    fn open_stream<R: Read + Seek + Send + Sync + 'static>(inner: R, expect_flac: bool, file: Option<Arc<Buf>>) -> Result<Decoded, String> {
         let seekable = Arc::new(AtomicBool::new(false));
-        let input = Input { inner, seekable: seekable.clone() };
+        let input = Input { inner, seekable: seekable.clone(), file };
         let mss = MediaSourceStream::new(Box::new(input), Default::default());
         let opts = FormatOptions { enable_gapless: true, ..Default::default() };
         let probed = symphonia::default::get_probe()
@@ -208,8 +211,22 @@ fn declared_flac_requires_a_flac_audio_track() {
     let mp3 = include_bytes!("../../tests/fixtures/silence.mp3");
     let flac = include_bytes!("../../tests/fixtures/native.flac");
     let mp4 = include_bytes!("../../tests/fixtures/flac24.m4a");
-    assert!(Decoded::open_stream(Cursor::new(&mp4[..]), true).is_ok());
-    assert!(Decoded::open_stream(Cursor::new(&mp3[..]), false).is_ok());
-    assert!(Decoded::open_stream(Cursor::new(&flac[..]), true).is_ok());
-    assert!(Decoded::open_stream(Cursor::new(&mp3[..]), true).is_err());
+    assert!(Decoded::open_stream(Cursor::new(&mp4[..]), true, None).is_ok());
+    assert!(Decoded::open_stream(Cursor::new(&mp3[..]), false, None).is_ok());
+    assert!(Decoded::open_stream(Cursor::new(&flac[..]), true, None).is_ok());
+    assert!(Decoded::open_stream(Cursor::new(&mp3[..]), true, None).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn every_format_seeks_both_ways() {
+    let files = [&include_bytes!("../../tests/fixtures/native.flac")[..], include_bytes!("../../tests/fixtures/flac24.m4a"), include_bytes!("../../tests/fixtures/silence.mp3")];
+    for (n, file) in files.into_iter().enumerate() {
+        let mut track = Decoded::of(&Buf::from_bytes(file), false).unwrap();
+        let end = track.total_duration().unwrap();
+        for part in [0.7, 0.2, 0.0] {
+            assert!(track.try_seek(end.mul_f64(part)).is_ok(), "файл {n}, место {part}");
+            assert!(track.next().is_some());
+        }
+    }
 }
