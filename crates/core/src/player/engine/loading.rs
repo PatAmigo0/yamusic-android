@@ -132,6 +132,10 @@ impl Engine {
         if self.paused || self.ynison.remote_pending || self.q.repeat == Repeat::One {
             return;
         }
+        // Текущему треку сети не хватает: следующий отнимал бы её.
+        if self.starving || self.seek_wait.is_some() {
+            return;
+        }
         let near_end = self.near_end();
         // Начало следующего трека едет, как только докачан текущий: у них общий канал.
         if !near_end && !self.current_buf.as_ref().is_some_and(|buf| buf.done()) {
