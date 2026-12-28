@@ -1,9 +1,9 @@
 #!/bin/bash
-# Собирает APK для arm64-v8a без Gradle, как android/build.ps1, но на Linux (для CI).
+# Собирает APK для arm64-v8a без Gradle, на Linux.
 # Нужны ANDROID_HOME (SDK с NDK, build-tools и platforms) и JAVA_HOME.
 # Подпись: ключ из ANDROID_KEYSTORE (base64), ANDROID_KEYSTORE_PASSWORD и ANDROID_KEY_ALIAS.
 # Без них APK подписывается временным отладочным ключом: такой годится только для проверки.
-# Результат: target/apk/yamusic-rs-arm64-v8a.apk.
+# Результат: target/apk/yamusic-android-arm64-v8a.apk.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -20,6 +20,8 @@ BT=$(latest "$ANDROID_HOME/build-tools")
 PLATFORM="$ANDROID_HOME/platforms/android-35"
 [ -d "$PLATFORM" ] || PLATFORM=$(ls -d "$ANDROID_HOME"/platforms/android-*/ | sed 's:/$::' | sort -t- -k2 -n | tail -1)
 
+# Свой id: форк встаёт рядом с Яндекс Музыка RS, а не вместо неё.
+APP_ID=io.github.patamigo0.yamusic
 ABI=arm64-v8a
 TRIPLE=aarch64-linux-android
 API=26
@@ -38,12 +40,12 @@ STAGE="$OUT/stage"
 rm -rf "$OUT"
 mkdir -p "$STAGE/lib/$ABI"
 cp "$TARGET/$TRIPLE/release/libyamusic.so" "$STAGE/lib/$ABI/"
-# oboe собран с c++_shared: библиотеку надо положить рядом.
-cp "$LLVM/sysroot/usr/lib/$TRIPLE/libc++_shared.so" "$STAGE/lib/$ABI/"
+# oboe собран с c++_shared: библиотеку надо положить рядом, без отладочных символов.
+"$LLVM/bin/llvm-strip" --strip-unneeded -o "$STAGE/lib/$ABI/libc++_shared.so" "$LLVM/sysroot/usr/lib/$TRIPLE/libc++_shared.so"
 
 UNSIGNED="$OUT/unsigned.apk"
 "$BT/aapt2" compile --dir android/res -o "$OUT/res.zip"
-"$BT/aapt2" link -o "$UNSIGNED" --manifest android/AndroidManifest.xml -I "$PLATFORM/android.jar" --java "$OUT/gen" "$OUT/res.zip"
+"$BT/aapt2" link -o "$UNSIGNED" --rename-manifest-package "$APP_ID" --manifest android/AndroidManifest.xml -I "$PLATFORM/android.jar" --java "$OUT/gen" "$OUT/res.zip"
 
 # Java нужен только сервису шторки: у NativeActivity своего кода нет.
 find android/java "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
@@ -53,7 +55,8 @@ find android/java "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
 (cd "$STAGE" && zip -q -r ../unsigned.apk .)
 "$BT/zipalign" -p -f 4 "$UNSIGNED" "$OUT/aligned.apk"
 
-APK="$OUT/yamusic-rs-$ABI.apk"
+# Имя файла ищет проверка обновлений: `<имя крейта>-arm64-v8a.apk`.
+APK="$OUT/yamusic-android-$ABI.apk"
 # Подпись v1 apksigner при minSdk 26 пропускает, а установщики некоторых оболочек без неё пишут «нет сертификата».
 SIGN="--v1-signing-enabled true"
 if [ -n "${ANDROID_KEYSTORE:-}" ]; then

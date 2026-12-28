@@ -1,10 +1,10 @@
 [package]
-name = "yamusic-rs-android"
-version = "1.2.2"
+name = "yamusic-android"
+version = "1.3.0"
 edition = "2021"
 rust-version = "1.95"
 license = "GPL-3.0-only"
-repository = "https://github.com/SpolzerMod/yamusic-rs"
+repository = "https://github.com/PatAmigo0/yamusic-android"
 publish = false
 
 # Свои профили сборки и Cargo.lock, отдельно от десктопного workspace.
@@ -37,7 +37,7 @@ i-slint-compiler = { path = "../vendor/i-slint-compiler" }
 i-slint-renderer-skia = { path = "../vendor/i-slint-renderer-skia" }
 
 [profile.release]
-opt-level = "s"
+opt-level = 3
 lto = true
 codegen-units = 1
 strip = true
