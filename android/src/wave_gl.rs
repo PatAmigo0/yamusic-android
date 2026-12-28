@@ -5,7 +5,11 @@
 use yamusic_core::api::Mood;
 use crate::mood::{self, Palette};
 use glow::HasContext;
+use slint::ComponentHandle;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Instant;
+use yamusic_core::config::log;
 
 /// Во сколько раз текстура волны меньше экрана по каждой стороне.
 const DOWNSCALE: i32 = 3;
@@ -476,4 +480,43 @@ unsafe fn make_target(gl: &glow::Context, width: i32, height: i32) -> Result<Tar
         return Err("framebuffer волны не собрался".into());
     }
     Ok(Target { fbo, tex, width, height })
+}
+
+/// Шейдер волны рисуется перед интерфейсом в каждом кадре, пока окно на экране.
+pub fn install_wave(ui: &crate::App, fragment: String, wave: Rc<RefCell<Option<Wave>>>) {
+    let weak = ui.as_weak();
+    let res = ui.window().set_rendering_notifier(move |state, api| match state {
+        slint::RenderingState::RenderingSetup => {
+            let slint::GraphicsAPI::NativeOpenGL { get_proc_address } = api else {
+                log("волна: рендерер не на OpenGL");
+                return;
+            };
+            // SAFETY: Slint вызывает колбэк с текущим контекстом GL своего окна.
+            let gl = unsafe { glow::Context::from_loader_function_cstr(|name| get_proc_address(name)) };
+            match unsafe { Wave::new(gl, &fragment) } {
+                Ok(w) => *wave.borrow_mut() = Some(w),
+                Err(e) => log(format!("волна: {e}")),
+            }
+        }
+        slint::RenderingState::BeforeRendering => {
+            let Some(ui) = weak.upgrade() else { return };
+            if !ui.get_wave_visible() {
+                return;
+            }
+            if let Some(w) = wave.borrow_mut().as_mut() {
+                let size = ui.window().size();
+                let shift = (ui.get_wave_shift() * ui.window().scale_factor()).round() as i32;
+                let motion = if ui.get_wave_moving() { Motion::Moving } else { Motion::Still };
+                unsafe { w.draw(size.width, size.height, shift, motion) };
+                if w.animating() || motion == Motion::Moving {
+                    ui.window().request_redraw();
+                }
+            }
+        }
+        slint::RenderingState::RenderingTeardown => *wave.borrow_mut() = None,
+        _ => {}
+    });
+    if let Err(e) = res {
+        log(format!("волна: {e:?}"));
+    }
 }

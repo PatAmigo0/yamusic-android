@@ -1,0 +1,45 @@
+//! Светлые страницы: стек живёт в UI-потоке, данные качаются в фоне.
+
+mod actions;
+mod fetch;
+mod keys;
+mod model;
+mod nav;
+mod parts;
+mod playlists;
+mod search;
+mod state;
+mod text;
+
+use crate::{now, sys, App, Icons, PBlock, PCard, PPage, PRow, Pages, IMAGES};
+use chrono::{Datelike, NaiveDate};
+use serde_json::Value;
+use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use yamusic_core::api::landing::{self, LBlock, LCard};
+use yamusic_core::api::{self, Api, Track};
+use yamusic_core::config::log;
+use yamusic_core::data::save::{list_dir, Naming};
+use yamusic_core::fmt;
+use yamusic_core::player::{After, Cmd, ListKind, Player, Shared, Source};
+
+use actions::*;
+use fetch::*;
+use keys::*;
+use model::*;
+use nav::*;
+use parts::*;
+use playlists::*;
+use search::*;
+use state::*;
+use text::*;
+
+pub use actions::about;
+pub use nav::{clear, open, open_artists, source_changed, start};
+pub use text::tracks_word;

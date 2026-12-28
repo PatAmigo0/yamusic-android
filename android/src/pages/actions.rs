@@ -1,0 +1,278 @@
+//! Нажатия на странице: карточки, треки, меню, кнопки шапки.
+
+use super::*;
+
+pub(super) fn card(b: usize, i: usize) {
+    let target = with(|s| {
+        let block = s.block(b)?;
+        let c = block.shown_cards().get(i)?;
+        Some((c.target.clone(), c.title.clone()))
+    })
+    .flatten();
+    if let Some((target, title)) = target {
+        open_target(&target, &title);
+    }
+}
+
+pub(super) fn track(b: usize, i: usize) {
+    with(|s| {
+        let Some(block) = s.block(b) else { return };
+        let current = s.player.state().track.map(|t| t.id);
+        if current.is_some() && block.tracks.get(i).map(|t| &t.id) == current.as_ref() {
+            s.player.send(Cmd::PlayPause);
+            return;
+        }
+        let (kind, id, title) = s.list_source();
+        let title = if title.is_empty() { block.title.clone() } else { title };
+        s.play(block.tracks.clone(), i, kind, id, title);
+    });
+}
+
+pub(super) fn menu(b: usize, i: usize) {
+    with(|s| {
+        let Some(t) = s.block(b).and_then(|b| b.tracks.get(i).cloned()) else { return };
+        let Some(ui) = s.ui.upgrade() else { return };
+        let pages = ui.global::<Pages>();
+        let mut row = prow(&t, None, false);
+        pages.set_menu_track(row.clone());
+        pages.set_menu_liked(s.player.is_liked(&t.id));
+        pages.set_menu_disliked(s.player.is_disliked(&t.id));
+        pages.set_menu_open(true);
+        if let Some(uri) = &t.cover {
+            let px = ((80.0 * ui.window().scale_factor()).round() as u32).min(1000);
+            let weak = s.ui.clone();
+            IMAGES.with(|images| {
+                images.get(&api::pic(uri, px), px, move |img| {
+                    if let Some(ui) = weak.upgrade() {
+                        row.cover = img.clone();
+                        ui.global::<Pages>().set_menu_track(row.clone());
+                    }
+                })
+            });
+        }
+        s.menu_track = Some(t);
+    });
+}
+
+pub(super) fn menu_action(n: i32) {
+    let Some((t, player, api)) = with(|s| s.menu_track.clone().map(|t| (t, s.player.clone(), s.api.clone()))).flatten() else { return };
+    match n {
+        0 => {
+            player.send(Cmd::Wave(Source::Seed { station: format!("track:{}", t.id), header: "Моя волна по треку".into(), title: t.title.clone() }));
+            player.send(Cmd::Resume);
+        }
+        1 => {
+            let liked = !player.is_liked(&t.id);
+            player.send(Cmd::LikeTrack(t, None));
+            with(|s| {
+                if let Some(ui) = s.ui.upgrade() {
+                    ui.global::<Pages>().set_menu_liked(liked);
+                }
+            });
+        }
+        2 | 3 => player.send(Cmd::Enqueue { tracks: vec![t], next: n == 2 }),
+        4 => sys::share(&crate::track_link(&t)),
+        6 => {
+            if let Some(a) = &t.album_id {
+                open(&format!("album:{a}"));
+            }
+        }
+        7 => open_artists(&t.artist_list),
+        8 => player.send(Cmd::DislikeTrack(t, None)),
+        9 => {
+            crate::download::start(api, std::path::Path::new(""), Naming::Plain, vec![t]);
+            crate::warn_no_plus(&player.state());
+        }
+        10 => about(&t),
+        _ => {}
+    }
+}
+
+/// Шторка «О треке»: шапка сразу, участники записи — когда придут.
+pub fn about(t: &Track) {
+    let Some((Some(ui), api)) = with(|s| (s.ui.upgrade(), s.api.clone())) else { return };
+    let pages = ui.global::<Pages>();
+    let title = if t.version.is_empty() { t.title.clone() } else { format!("{} ({})", t.title, t.version) };
+    pages.set_about_title(title.into());
+    pages.set_about_artists(t.artists.clone().into());
+    pages.set_about_roles(ModelRc::default());
+    pages.set_about_names(ModelRc::default());
+    pages.set_about_status("Загрузка…".into());
+    pages.set_about_open(true);
+    let id = t.id.clone();
+    std::thread::spawn(move || {
+        let res = api.track_credits(&id);
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = crate::UI.get().and_then(|w| w.upgrade()) else { return };
+            let pages = ui.global::<Pages>();
+            match res {
+                Ok(credits) if credits.is_empty() => pages.set_about_status("Нет данных об участниках записи".into()),
+                Ok(credits) => {
+                    let (roles, names): (Vec<SharedString>, Vec<SharedString>) = credits.into_iter().map(|(r, n)| (r.into(), n.into())).unzip();
+                    pages.set_about_roles(ModelRc::new(VecModel::from(roles)));
+                    pages.set_about_names(ModelRc::new(VecModel::from(names)));
+                }
+                Err(e) => pages.set_about_status(format!("Не удалось загрузить: {e}").into()),
+            }
+        });
+    });
+}
+
+pub(super) fn pick(i: usize) {
+    let Some((t, api)) = with(|s| s.menu_track.clone().map(|t| (t, s.api.clone()))).flatten() else { return };
+    let Some((uid, list)) = now::playlist(i) else { return };
+    std::thread::spawn(move || match api.add_to_playlist(&uid, &list.kind, &[t]) {
+        Ok(()) => {
+            crate::toast(format!("Добавлено в «{}»", list.title));
+            let _ = slint::invoke_from_event_loop(now::reload_playlists);
+        }
+        Err(e) => log(format!("добавить в плейлист: {e}")),
+    });
+}
+
+pub(super) fn more(b: usize) {
+    if let Some(key) = with(|s| s.block(b).and_then(|b| b.more.clone())).flatten() {
+        push(key);
+    }
+}
+
+pub(super) fn sort_picked(sort: i32) {
+    PLAYLIST_SORT.store(sort, Ordering::Relaxed);
+    with(|s| {
+        let Some(d) = s.stack.last_mut().and_then(|e| e.data.as_mut()) else { return };
+        if d.playlists.is_empty() {
+            return;
+        }
+        d.tabs = sorted_playlists(&d.playlists, sort);
+        let sorted = d.clone();
+        s.cache.insert(Key::Playlists, sorted);
+        s.show();
+    });
+}
+
+pub(super) fn chip(b: usize, i: usize) {
+    with(|s| {
+        let Some(e) = s.stack.last_mut() else { return };
+        let Some(d) = e.data.as_mut() else { return };
+        let Some(block) = d.visible_mut(b) else { return };
+        if block.kind == CHIPS {
+            // Вкладки всей страницы: блоки ниже полосы меняются целиком.
+            block.chip = i;
+            d.tab = i;
+            s.show();
+            return;
+        }
+        block.chip = i;
+        s.rebuild_block(b);
+    });
+}
+
+pub(super) fn action(b: usize, n: i32) {
+    with(|s| {
+        let Some(e) = s.top() else { return };
+        let Some(d) = e.data.clone() else { return };
+        let Some(block) = d.visible().get(b).map(|b| (*b).clone()) else { return };
+        match (n, &d.entity) {
+            // «Моя волна по исполнителю» и «Слушать» у исполнителя.
+            (_, Entity::Album(id)) if block.kind == WAVE => {
+                s.player.send(Cmd::Wave(Source::Seed { station: format!("album:{id}"), header: "Моя волна по альбому".into(), title: d.title.clone() }));
+                s.player.send(Cmd::Resume);
+            }
+            (4, _) => {
+                let Some(ui) = s.ui.upgrade() else { return };
+                let pages = ui.global::<Pages>();
+                let info = block.cards.first().cloned().unwrap_or_default();
+                pages.set_viewer_title(block.title.clone().into());
+                pages.set_viewer_artist(info.title.into());
+                pages.set_viewer_year(info.subtitle.into());
+                pages.set_viewer_bg(color(block.bg, Color::from_rgb_u8(0x55, 0x55, 0x55)));
+                pages.set_viewer(Image::default());
+                pages.set_viewer_open(true);
+                if let Some(uri) = &block.image {
+                    let weak = s.ui.clone();
+                    IMAGES.with(|images| {
+                        images.get(&api::pic(uri, 1000), 1000, move |img| {
+                            if let Some(ui) = weak.upgrade() {
+                                ui.global::<Pages>().set_viewer(img.clone());
+                            }
+                        })
+                    });
+                }
+            }
+            (5, Entity::Album(_)) if block.artists.iter().filter(|a| !a.id.is_empty()).count() > 1 => open_artists(&block.artists),
+            (5, _) => {
+                if let Some(key) = block.more.clone() {
+                    s.open(key);
+                }
+            }
+            (2, _) if d.is_playing(&s.player.state()) => s.player.send(Cmd::PlayPause),
+            (_, Entity::Artist(id)) if block.kind == WAVE || n == 2 => {
+                let name = d.title.clone();
+                s.player.send(Cmd::Wave(Source::Seed { station: format!("artist:{id}"), header: "Моя волна по исполнителю".into(), title: name }));
+                s.player.send(Cmd::Resume);
+            }
+            (0 | 3, Entity::Artist(id)) => {
+                if n == 0 {
+                    now::toggle_artist(id);
+                } else {
+                    now::toggle_artist_dislike(id);
+                }
+                let (liked, disliked) = (now::artist_liked(id), now::artist_disliked(id));
+                if let Some(e) = s.stack.last_mut() {
+                    if let Some(bl) = e.data.as_mut().and_then(|d| d.visible_mut(b)) {
+                        bl.liked = liked;
+                        bl.disliked = disliked;
+                    }
+                }
+                s.rebuild_block(b);
+            }
+            (1, Entity::Artist(id)) => {
+                let (api, p) = (s.api.clone(), s.player.clone());
+                let id = id.clone();
+                std::thread::spawn(move || match api.trailer(&format!("artists/{id}")) {
+                    Ok((title, tracks)) => {
+                        p.send(Cmd::PlayList { source: Source::List { kind: ListKind::Artist, id, title }, tracks, start: 0, after: After::Wave(Source::Wave) });
+                        p.send(Cmd::Resume);
+                    }
+                    Err(e) => log(format!("трейлер: {e}")),
+                });
+            }
+            (2, _) => {
+                let tracks: Vec<Track> = d.tracks().to_vec();
+                let (kind, id, title) = s.list_source();
+                s.play(tracks, 0, kind, id, title);
+            }
+            (0, Entity::Album(id)) | (0, Entity::Playlist(_, id)) => {
+                let what = if matches!(d.entity, Entity::Album(_)) { "albums" } else { "playlists" };
+                let key = match &d.entity {
+                    Entity::Playlist(u, k) => format!("{u}:{k}"),
+                    _ => id.clone(),
+                };
+                let remove = block.liked;
+                let (api, uid) = (s.api.clone(), now::uid());
+                std::thread::spawn(move || {
+                    if let Err(e) = api.like_entity(&uid, what, &key, remove) {
+                        log(format!("лайк: {e}"));
+                    }
+                });
+                if let Some(e) = s.stack.last_mut() {
+                    e.liked = Some(!remove);
+                    if let Some(bl) = e.data.as_mut().and_then(|d| d.visible_mut(b)) {
+                        bl.liked = !remove;
+                    }
+                }
+                s.rebuild_block(b);
+            }
+            (6, _) => {
+                let tracks: Vec<Track> = d.tracks().to_vec();
+                let artist = matches!(d.entity, Entity::Album(_)).then(|| d.head.first().map(|h| h.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default());
+                let (folder, naming) = list_dir(artist.as_deref(), &d.title);
+                crate::download::start(s.api.clone(), &folder, naming, tracks);
+                crate::warn_no_plus(&s.player.state());
+            }
+            (3, Entity::Album(id)) => sys::share(&format!("https://music.yandex.ru/album/{id}")),
+            (3, Entity::Playlist(u, k)) => sys::share(&format!("https://music.yandex.ru/users/{u}/playlists/{k}")),
+            _ => {}
+        }
+    });
+}

@@ -1,0 +1,317 @@
+//! Плеер и экран: кнопки, таймер сна, очередь и состояние, которое опрашивается по таймеру.
+
+use super::*;
+
+/// Таймер сна: пауза в назначенное время или когда доиграет трек `after_track`.
+#[derive(Default)]
+pub(super) struct SleepTimer {
+    pub(super) at: Option<Instant>,
+    pub(super) after_track: Option<String>,
+}
+
+/// Кнопки плеера, шторок и плашки волны.
+pub(super) fn bind_player(ui: &App, player: &Player, sleep: &Rc<RefCell<SleepTimer>>) {
+    let now = ui.global::<Now>();
+    let p = player.clone();
+    now.on_play_pause(move || p.send(Cmd::PlayPause));
+    let p = player.clone();
+    now.on_next(move || p.send(Cmd::Next));
+    let p = player.clone();
+    now.on_prev(move || p.send(Cmd::Prev));
+    let p = player.clone();
+    now.on_like(move || {
+        if let Some(t) = p.state().track {
+            p.send(Cmd::LikeTrack(t, None));
+        }
+    });
+    let p = player.clone();
+    now.on_dislike(move || p.send(Cmd::Dislike(None)));
+    let p = player.clone();
+    now.on_seek(move |f| {
+        let s = p.state();
+        if s.duration > 0.0 {
+            p.send(Cmd::Seek(f * s.duration));
+        }
+    });
+    let p = player.clone();
+    now.on_toggle_repeat(move || {
+        let next = match p.state().repeat {
+            Repeat::Off => Repeat::All,
+            Repeat::All => Repeat::One,
+            Repeat::One => Repeat::Off,
+        };
+        p.send(Cmd::Repeat(next));
+    });
+    let p = player.clone();
+    now.on_toggle_shuffle(move || p.send(Cmd::Shuffle(!p.state().shuffle)));
+    let p = player.clone();
+    now.on_track_wave(move || {
+        let Some(t) = p.state().track else { return };
+        p.send(Cmd::Wave(Source::Seed { station: format!("track:{}", t.id), header: "Моя волна по треку".into(), title: t.title }));
+        p.send(Cmd::Resume);
+    });
+    let p = player.clone();
+    now.on_share(move || {
+        if let Some(t) = p.state().track {
+            sys::share(&track_link(&t));
+        }
+    });
+    let p = player.clone();
+    now.on_trailer(move || {
+        let (Some(t), Some(api)) = (p.state().track, now::api()) else { return };
+        let Some(album) = t.album_id else { return };
+        let p = p.clone();
+        std::thread::spawn(move || match api.trailer(&format!("albums/{album}")) {
+            Ok((title, tracks)) => {
+                p.send(Cmd::PlayList { source: Source::List { kind: ListKind::Album, id: album, title }, tracks, start: 0, after: After::Wave(Source::Wave) });
+                p.send(Cmd::Resume);
+            }
+            Err(e) => log(format!("трейлер: {e}")),
+        });
+    });
+    let p = player.clone();
+    now.on_play_similar(move |i| {
+        let tracks = now::similar();
+        if (i as usize) < tracks.len() {
+            p.send(Cmd::PlayList {
+                source: Source::List { kind: ListKind::Tracks, id: String::new(), title: "Похожие треки".into() },
+                tracks,
+                start: i as usize,
+                after: After::Wave(Source::Wave),
+            });
+            p.send(Cmd::Resume);
+        }
+    });
+    let p = player.clone();
+    now.on_add_to_playlist(move |i| {
+        let (Some(t), Some((uid, list)), Some(api)) = (p.state().track, now::playlist(i as usize), now::api()) else { return };
+        std::thread::spawn(move || match api.add_to_playlist(&uid, &list.kind, &[t]) {
+            Ok(()) => {
+                toast(format!("Добавлено в «{}»", list.title));
+                let _ = slint::invoke_from_event_loop(now::reload_playlists);
+            }
+            Err(e) => log(format!("добавить в плейлист: {e}")),
+        });
+    });
+    now.on_like_artist(|i| now::toggle_artist_like(i as usize));
+    let p = player.clone();
+    now.on_open_artist(move |i| {
+        if i < 0 {
+            pages::open_artists(&p.state().track.map(|t| t.artist_list).unwrap_or_default());
+        } else if let Some(id) = now::artist_id(i) {
+            pages::open(&format!("artist:{id}"));
+        }
+    });
+    let p = player.clone();
+    now.on_open_album(move || {
+        if let Some(a) = p.state().track.and_then(|t| t.album_id) {
+            pages::open(&format!("album:{a}"));
+        }
+    });
+    let p = player.clone();
+    now.on_open_source(move || {
+        let Source::List { kind, id, .. } = p.state().source else { return };
+        match kind {
+            ListKind::Album => pages::open(&format!("album:{id}")),
+            ListKind::Playlist => pages::open(&format!("playlist:{id}")),
+            ListKind::Artist => pages::open(&format!("artist:{id}")),
+            ListKind::Likes => pages::open("likes:"),
+            ListKind::Tracks => {}
+        }
+    });
+    let p = player.clone();
+    now.on_back_to_wave(move || {
+        p.send(Cmd::Wave(Source::Wave));
+        p.send(Cmd::Resume);
+    });
+    let (weak, p) = (ui.as_weak(), player.clone());
+    now.on_queue_toggled(move |open| {
+        QUEUE_OPEN.set(open);
+        if let Some(ui) = weak.upgrade().filter(|_| open) {
+            set_queue(&ui, &p.state().upcoming);
+        }
+    });
+    let p = player.clone();
+    now.on_jump(move |i| p.send(Cmd::Jump(i as usize)));
+    let weak = ui.as_weak();
+    now.on_set_quality(move |i| {
+        let q = [3, 0, 1, 2][i.clamp(0, 3) as usize];
+        api::QUALITY.store(q, std::sync::atomic::Ordering::Relaxed);
+        let mut c = Config::load();
+        c.quality = q;
+        c.save();
+        if let Some(ui) = weak.upgrade() {
+            ui.global::<Now>().set_quality(i);
+        }
+    });
+    let (s, p) = (sleep.clone(), player.clone());
+    now.on_start_timer(move |minutes, end_of_track| {
+        *s.borrow_mut() = if end_of_track {
+            SleepTimer { at: None, after_track: p.state().track.map(|t| t.id) }
+        } else {
+            SleepTimer { at: Some(Instant::now() + Duration::from_secs(minutes.max(1) as u64 * 60)), after_track: None }
+        };
+    });
+    let s = sleep.clone();
+    now.on_stop_timer(move || *s.borrow_mut() = SleepTimer::default());
+    now.on_load_devices(now::load_devices);
+    let p = player.clone();
+    now.on_select_device(move |i| {
+        if i < 0 {
+            p.send(Cmd::TransferDevice(
+                None,
+                Box::new(|res| match res {
+                    Ok(()) => {
+                        let _ = slint::invoke_from_event_loop(|| now::mark_active_device(None));
+                    }
+                    Err(e) => toast(format!("Не удалось переключить: {e}")),
+                }),
+            ));
+            return;
+        }
+        let Some(dev) = now::device(i as usize) else { return };
+        let (id, title) = (dev.id, dev.title);
+        p.send(Cmd::TransferDevice(
+            Some(id.clone()),
+            Box::new(move |res| match res {
+                Ok(()) => {
+                    toast(format!("Воспроизведение переведено на «{title}»"));
+                    let _ = slint::invoke_from_event_loop(move || now::mark_active_device(Some(&id)));
+                }
+                Err(e) => toast(format!("Не удалось переключить: {e}")),
+            }),
+        ));
+    });
+}
+
+/// Качество из настроек → пункт шторки. «Автоматическое» хранится как 3, на десктопе его нет.
+pub(super) fn quality_index(q: u8) -> i32 {
+    match q {
+        3 => 0,
+        0 => 1,
+        1 => 2,
+        _ => 3,
+    }
+}
+
+pub(crate) fn track_link(t: &Track) -> String {
+    match &t.album_id {
+        Some(a) => format!("https://music.yandex.ru/album/{a}/track/{}", t.id),
+        None => format!("https://music.yandex.ru/track/{}", t.id),
+    }
+}
+
+pub(super) fn tick_sleep(ui: &App, player: &Player, sleep: &Rc<RefCell<SleepTimer>>) {
+    let mut t = sleep.borrow_mut();
+    let s = player.state();
+    let now = ui.global::<Now>();
+    let left = match (&t.at, &t.after_track) {
+        (Some(at), _) => at.saturating_duration_since(Instant::now()).as_secs_f32(),
+        (None, Some(id)) if s.track.as_ref().is_some_and(|t| &t.id == id) => (s.duration - s.position).max(0.1),
+        // Заиграл следующий трек: тот, на котором ставили таймер, доиграл.
+        (None, Some(_)) => 0.0,
+        (None, None) => {
+            now.set_timer_on(false);
+            return;
+        }
+    };
+    if left <= 0.0 {
+        // Следующий трек мог ещё не загрузиться: остановить нужно и его.
+        if !s.paused {
+            player.send(Cmd::PlayPause);
+        }
+        *t = SleepTimer::default();
+    }
+    now.set_timer_on(left > 0.0);
+    now.set_timer_left(timer_text(left.ceil()).into());
+}
+
+pub(super) fn timer_text(sec: f32) -> String {
+    let s = sec.max(0.0) as u64;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, (s % 3600) / 60, s % 60)
+    } else {
+        format!("{:02}:{:02}", s / 60, s % 60)
+    }
+}
+
+/// Состояние плеера → свойства окна и сцена волны.
+pub(super) fn sync(ui: &App, player: &Player, wave: &Rc<RefCell<Option<wave_gl::Wave>>>, queue: &Rc<RefCell<Arc<[Track]>>>) {
+    let s = player.state();
+    now::set_uid(&s.uid);
+    now::track_changed(s.track.as_ref());
+    pages::source_changed(&s);
+    let now = ui.global::<Now>();
+    now.set_track_id(s.track.as_ref().map(|t| t.id.as_str()).unwrap_or("").into());
+    now.set_playing(s.playing);
+    now.set_loading(s.loading);
+    if s.playing {
+        ui.set_started(true);
+        warn_no_plus(&s);
+    }
+    now.set_liked(s.track.as_ref().is_some_and(|t| player.is_liked(&t.id)));
+    now.set_progress(if s.duration > 0.0 { s.position / s.duration } else { 0.0 });
+    now.set_position_text(now::time(s.position).into());
+    if s.duration > 0.0 {
+        now.set_duration_text(now::time(s.duration).into());
+    }
+    now.set_lyric(now::lyric_at(s.position));
+    now.set_shuffle(s.shuffle);
+    now.set_repeat(match s.repeat {
+        Repeat::Off => 0,
+        Repeat::All => 1,
+        Repeat::One => 2,
+    });
+    let source = match &s.source {
+        Source::Wave => "Моя волна",
+        Source::Seed { header, .. } => header.as_str(),
+        Source::List { title, .. } => title.as_str(),
+    };
+    now.set_source(source.into());
+    let pill = match &s.source {
+        Source::Wave => "",
+        Source::Seed { title, .. } if !title.is_empty() => title.as_str(),
+        Source::Seed { header, .. } => header.as_str(),
+        Source::List { title, .. } => title.as_str(),
+    };
+    now.set_pill(pill.into());
+    let status = match &s.status {
+        Status::LoggedOut => "",
+        Status::Connecting => "Подключаемся…",
+        Status::Ready if s.track.is_none() => "Загружаем волну…",
+        Status::Ready => "",
+        Status::Failed(e) => e.as_str(),
+    };
+    let status = s.error.as_ref().map(|(e, _)| e.as_str()).unwrap_or(status);
+    now.set_status(status.into());
+
+    // Плеер меняет список целиком, только когда очередь стала другой.
+    if !Arc::ptr_eq(&queue.borrow(), &s.upcoming) {
+        set_queue(ui, &s.upcoming);
+        *queue.borrow_mut() = s.upcoming.clone();
+    }
+    if wave.borrow_mut().as_mut().is_some_and(|w| w.set_mood(s.track.as_ref().and_then(|t| t.mood))) {
+        ui.window().request_redraw();
+    }
+}
+
+pub(super) fn set_queue(ui: &App, tracks: &[Track]) {
+    let model = Rc::new(VecModel::from(tracks.iter().map(now::track_row).collect::<Vec<_>>()));
+    ui.global::<Now>().set_queue(ModelRc::from(model.clone()));
+    if !QUEUE_OPEN.get() {
+        return;
+    }
+    let px = (52.0 * ui.window().scale_factor()).round() as u32;
+    IMAGES.with(|images| {
+        for (i, t) in tracks.iter().enumerate() {
+            let Some(uri) = &t.cover else { continue };
+            let m = model.clone();
+            images.get(&api::pic(uri, px), px, move |img| {
+                if let Some(mut row) = m.row_data(i) {
+                    row.cover = img.clone();
+                    m.set_row_data(i, row);
+                }
+            });
+        }
+    });
+}

@@ -1,0 +1,296 @@
+//! Стек открытых страниц: показать сохранённое, дождаться свежего, вернуться назад.
+
+use super::*;
+
+pub(super) struct Entry {
+    pub(super) id: u64,
+    pub(super) key: Key,
+    pub(super) data: Option<PageData>,
+    pub(super) error: String,
+    pub(super) scroll: f32,
+    /// Лайк, поставленный на этой странице: ответ, запрошенный до него, его не отменяет.
+    pub(super) liked: Option<bool>,
+    pub(super) blocks: Rc<VecModel<PBlock>>,
+    pub(super) parts: Vec<Part>,
+}
+
+pub(super) struct St {
+    pub(super) ui: slint::Weak<App>,
+    pub(super) api: Arc<Api>,
+    pub(super) player: Player,
+    pub(super) stack: Vec<Entry>,
+    pub(super) tab: i32,
+    pub(super) serial: u64,
+    /// Номер входа в аккаунт: ответы для прежнего аккаунта отбрасываются.
+    pub(super) session: u64,
+    pub(super) cache: HashMap<Key, PageData>,
+    /// Страницы с прошлого раза, прочитанные с диска заранее.
+    pub(super) saved: HashMap<Key, PageData>,
+    pub(super) search_timer: slint::Timer,
+    /// Номер запроса поиска: устаревшие ответы не показываются.
+    pub(super) search_seq: u64,
+    pub(super) menu_track: Option<Track>,
+}
+
+thread_local! {
+    pub(super) static ST: RefCell<Option<St>> = const { RefCell::new(None) };
+}
+
+pub(super) fn with<R>(f: impl FnOnce(&mut St) -> R) -> Option<R> {
+    ST.with(|s| s.borrow_mut().as_mut().map(f))
+}
+
+/// То же, если с тех пор не вошли в другой аккаунт. Для ответов из фоновых потоков.
+pub(super) fn with_session(session: u64, f: impl FnOnce(&mut St)) {
+    with(|s| {
+        if s.session == session {
+            f(s);
+        }
+    });
+}
+
+/// Прочитать с диска вкладки, которые откроют первыми.
+pub(super) fn preload(api: &Api, session: u64) {
+    let api = api.replaying();
+    std::thread::spawn(move || {
+        for key in [Key::Collection, Key::Home] {
+            let Ok(saved) = fetch(&api, "", &key) else { continue };
+            let _ = slint::invoke_from_event_loop(move || {
+                with_session(session, |s| {
+                    if !s.cache.contains_key(&key) {
+                        s.saved.insert(key, saved);
+                    }
+                });
+            });
+        }
+    });
+}
+
+/// Id аккаунта при первом входе приходит чуть позже окна.
+pub(super) fn wait_uid(player: &Player) -> String {
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let uid = player.uid();
+        if !uid.is_empty() || std::time::Instant::now() >= deadline {
+            return uid;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+impl St {
+    pub(super) fn open(&mut self, key: Key) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if let Some(top) = self.stack.last_mut() {
+            top.scroll = ui.global::<Pages>().get_scroll();
+            // Модели и картинки закрытой страницы соберутся заново при возврате.
+            top.blocks = Rc::new(VecModel::default());
+            top.parts.clear();
+        }
+        IMAGES.with(|images| images.cancel_pending());
+        if key == Key::Search {
+            ui.global::<Pages>().set_query("".into());
+        }
+        self.serial += 1;
+        let id = self.serial;
+        let cached = self.cache.get(&key).cloned();
+        let is_cached = cached.is_some();
+        let shown = cached.or_else(|| self.saved.remove(&key));
+        let is_shown = shown.is_some();
+        self.stack.push(Entry { id, key: key.clone(), data: shown, error: String::new(), scroll: 0.0, liked: None, blocks: Rc::new(VecModel::default()), parts: Vec::new() });
+        self.show();
+        if is_cached
+            && !matches!(key, Key::Collection | Key::Likes | Key::LikedArtists | Key::Dislikes | Key::Playlists | Key::Albums | Key::Shelf | Key::NewEpisodes | Key::History)
+        {
+            return;
+        }
+        let (api, player, mut uid, session) = (self.api.clone(), self.player.clone(), now::uid(), self.session);
+        // До потока: ответ на запрос, отправленный до выхода из аккаунта, на диск не попадёт.
+        let network = if key.is_kept() { api.recording() } else { Api::clone(&api) };
+        std::thread::spawn(move || {
+            if uid.is_empty() && key.needs_uid() {
+                uid = wait_uid(&player);
+            }
+            if !is_shown && key.is_kept() {
+                if let Ok(saved) = fetch(&api.replaying(), &uid, &key) {
+                    let _ = slint::invoke_from_event_loop(move || with_session(session, |s| s.show_saved(id, saved)));
+                }
+            }
+            let res = fetch(&network, &uid, &key);
+            let _ = slint::invoke_from_event_loop(move || with_session(session, |s| s.loaded(id, key, res)));
+        });
+    }
+
+    /// Страница с прошлого раза, пока свежая ещё едет. В `cache` не кладётся: она не свежая.
+    pub(super) fn show_saved(&mut self, id: u64, saved: PageData) {
+        let Some(e) = self.stack.iter_mut().find(|e| e.id == id && e.data.is_none()) else { return };
+        e.data = Some(saved);
+        if self.stack.last().is_some_and(|e| e.id == id) {
+            self.show();
+        }
+    }
+
+    pub(super) fn loaded(&mut self, id: u64, key: Key, res: Result<PageData, String>) {
+        // Обновление не должно сбивать место и вкладку на странице, которую уже читают.
+        let scroll = self.ui.upgrade().map(|ui| ui.global::<Pages>().get_scroll());
+        let is_top = self.stack.last().is_some_and(|e| e.id == id);
+        let Some(e) = self.stack.iter_mut().find(|e| e.id == id) else {
+            if let Ok(d) = res {
+                self.cache.insert(key, d);
+            }
+            return;
+        };
+        match res {
+            Ok(mut d) => {
+                if let Some(old) = &e.data {
+                    d.keep_choices(old, e.liked);
+                    if let Some(scroll) = scroll.filter(|_| is_top) {
+                        e.scroll = scroll;
+                    }
+                }
+                d.mark_artist();
+                self.cache.insert(key, d.clone());
+                e.error.clear();
+                if e.data.as_ref() == Some(&d) {
+                    if is_top {
+                        self.reload_images();
+                    }
+                    return;
+                }
+                e.data = Some(d);
+            }
+            Err(err) => {
+                log(format!("страница {key:?}: {err}"));
+                if e.data.is_some() {
+                    return;
+                }
+                e.error = format!("Не удалось загрузить: {err}");
+            }
+        }
+        if is_top {
+            self.show();
+        }
+    }
+
+    /// Показать верх стека: собрать модели и докачать картинки.
+    pub(super) fn show(&mut self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let pages = ui.global::<Pages>();
+        let is_root = self.stack.len() == 1 && self.tab != 0;
+        let Some(e) = self.stack.last_mut() else {
+            pages.set_shown(false);
+            return;
+        };
+        if let Some(d) = e.data.as_mut() {
+            d.mark_artist();
+        }
+        let icons = ui.get_icons();
+        let visible = e.data.as_ref().map(|d| d.visible()).unwrap_or_default();
+        e.parts = visible.iter().enumerate().flat_map(|(i, b)| parts_of(i, b)).collect();
+        let blocks: Vec<PBlock> = e.parts.iter().map(|p| pblock(visible[p.block], p.rows.clone(), &icons)).collect();
+        e.blocks = Rc::new(VecModel::from(blocks));
+        let d = e.data.as_ref();
+        pages.set_page(PPage {
+            title: d.map(|d| d.title.clone()).unwrap_or_else(|| title_of(&e.key)).into(),
+            overlay: d.is_some_and(|d| d.overlay),
+            search: matches!(e.key, Key::Search),
+            has_search: d.is_some_and(|d| d.has_search),
+            has_sort: d.is_some_and(|d| !d.playlists.is_empty()),
+            root: is_root,
+            loading: e.data.is_none() && e.error.is_empty(),
+            error: e.error.clone().into(),
+            blocks: ModelRc::from(e.blocks.clone()),
+        });
+        pages.set_scroll(e.scroll);
+        pages.set_shown(true);
+        self.sync_here(&self.player.state());
+    }
+
+    /// Страница та же, но обложки могли не прийти, пока не было сети.
+    pub(super) fn reload_images(&self) {
+        let Some((ui, e)) = self.ui.upgrade().zip(self.stack.last()) else { return };
+        let visible = e.data.as_ref().map(|d| d.visible()).unwrap_or_default();
+        for (shown, p) in e.parts.iter().enumerate().filter(|(_, p)| p.loaded) {
+            if let Some(block) = visible.get(p.block) {
+                load_block_images(&e.blocks, shown, block, p.rows.clone(), ui.window().scale_factor());
+            }
+        }
+    }
+
+    /// Играет ли открытая страница: на кнопке «Слушать» тогда пауза.
+    pub(super) fn sync_here(&self, now: &Shared) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let here = self.top().and_then(|e| e.data.as_ref()).is_some_and(|d| d.is_playing(now));
+        ui.global::<Pages>().set_here(here);
+    }
+
+    pub(super) fn top(&self) -> Option<&Entry> {
+        self.stack.last()
+    }
+
+    /// Блок страницы и сдвиг его треков для блока на экране.
+    pub(super) fn part(&self, shown: usize) -> (usize, usize) {
+        self.top().and_then(|e| e.parts.get(shown)).map_or((shown, 0), |p| (p.block, p.rows.start))
+    }
+
+    /// Картинки части грузятся, когда она впервые попала на экран.
+    pub(super) fn load_part(&mut self, shown: usize) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let scale = ui.window().scale_factor();
+        let icons = ui.get_icons();
+        let Some(e) = self.stack.last_mut() else { return };
+        let Some(visible) = e.data.as_ref().map(|d| d.visible()) else { return };
+        let Some(kind) = e.parts.get(shown).and_then(|p| visible.get(p.block)).map(|b| b.kind) else { return };
+        // Дальние части отдают картинки и загрузят их снова, когда вернутся на экран.
+        for (i, p) in e.parts.iter_mut().enumerate().filter(|(i, p)| p.loaded && i.abs_diff(shown) > keep_parts(kind)) {
+            p.loaded = false;
+            if let Some(block) = visible.get(p.block) {
+                e.blocks.set_row_data(i, pblock(block, p.rows.clone(), &icons));
+            }
+        }
+        let Some(p) = e.parts.get_mut(shown).filter(|p| !p.loaded) else { return };
+        let Some(block) = visible.get(p.block) else { return };
+        p.loaded = true;
+        load_block_images(&e.blocks, shown, block, p.rows.clone(), scale);
+    }
+
+    pub(super) fn block(&self, b: usize) -> Option<&Block> {
+        self.top()?.data.as_ref()?.visible().get(b).copied()
+    }
+
+    pub(super) fn play(&self, tracks: Vec<Track>, start: usize, kind: ListKind, id: String, title: String) {
+        if tracks.is_empty() {
+            return;
+        }
+        self.player.send(Cmd::PlayList { source: Source::List { kind, id, title }, tracks, start, after: After::Wave(Source::Wave) });
+        // На паузе трек иначе только встаёт текущим и ждёт второго нажатия (#124).
+        self.player.send(Cmd::Resume);
+    }
+
+    /// Источник для плеера по открытой странице.
+    pub(super) fn list_source(&self) -> (ListKind, String, String) {
+        let Some(e) = self.top() else { return (ListKind::Tracks, String::new(), String::new()) };
+        let title = e.data.as_ref().map(|d| d.title.clone()).unwrap_or_default();
+        match &e.key {
+            Key::Album(id) => (ListKind::Album, id.clone(), title),
+            Key::Playlist(u, k) => (ListKind::Playlist, format!("{u}:{k}"), title),
+            Key::Artist(id) | Key::ArtistTracks(id) => (ListKind::Artist, id.clone(), title),
+            Key::Likes => (ListKind::Likes, "likes".into(), "Мне нравится".into()),
+            _ => (ListKind::Tracks, String::new(), title),
+        }
+    }
+
+    pub(super) fn rebuild_block(&mut self, b: usize) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let icons = ui.get_icons();
+        let scale = ui.window().scale_factor();
+        let Some(e) = self.stack.last() else { return };
+        let Some(block) = e.data.as_ref().and_then(|d| d.visible().get(b).copied()) else { return };
+        for (shown, p) in e.parts.iter().enumerate().filter(|(_, p)| p.block == b) {
+            e.blocks.set_row_data(shown, pblock(block, p.rows.clone(), &icons));
+            if p.loaded {
+                load_block_images(&e.blocks, shown, block, p.rows.clone(), scale);
+            }
+        }
+    }
+}

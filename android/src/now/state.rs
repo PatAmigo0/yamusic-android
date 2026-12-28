@@ -1,0 +1,102 @@
+//! Что известно об играющем треке. Живёт в UI-потоке.
+
+use super::*;
+
+/// Сколько плейлистов показывает сам плеер.
+pub(super) const PLAYER_PLAYLISTS: usize = 3;
+
+pub(super) struct State {
+    pub(super) ui: slint::Weak<App>,
+    pub(super) api: Arc<Api>,
+    pub(super) images: Images,
+    pub(super) uid: String,
+    pub(super) last_uid: String,
+    /// Сколько первых плейлистов уже с обложками.
+    pub(super) covers_for: usize,
+    /// Шторку со всеми плейлистами уже открывали.
+    pub(super) all_covers: bool,
+    pub(super) track: Option<Track>,
+    pub(super) synced: Vec<SyncLine>,
+    pub(super) artists: Vec<String>,
+    pub(super) liked_artists: HashSet<String>,
+    pub(super) disliked_artists: HashSet<String>,
+    pub(super) similar: Vec<Track>,
+    pub(super) playlists: Vec<Playlist>,
+    pub(super) playlist_rows: Rc<VecModel<Row>>,
+    pub(super) devices: Vec<api::ynison::Device>,
+    pub(super) devices_seq: u64,
+}
+
+thread_local! {
+    pub(super) static NOW: RefCell<Option<State>> = const { RefCell::new(None) };
+    // id трека отдельно от NOW: картинка из кэша приходит прямо внутри with().
+    pub(super) static PLAYING: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Pic {
+    Cover,
+    CoverBig,
+    Avatar,
+    Cutout,
+}
+
+pub(super) fn set_pic(now: &Now, pic: Pic, img: Image) {
+    match pic {
+        Pic::Cover => now.set_cover(img),
+        Pic::CoverBig => now.set_cover_big(img),
+        Pic::Avatar => now.set_avatar(img),
+        Pic::Cutout => now.set_cutout(fade_bottom(&img)),
+    }
+}
+
+pub(super) fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
+    NOW.with(|n| n.borrow_mut().as_mut().map(f))
+}
+
+/// Ответ из фонового потока: применить, только если трек всё ещё тот же.
+pub(super) fn deliver<T: Send + 'static>(id: String, res: api::Res<T>, what: &'static str, f: impl FnOnce(&mut State, &App, T) + Send + 'static) {
+    let _ = slint::invoke_from_event_loop(move || {
+        with(|s| match res {
+            Ok(v) if s.track.as_ref().is_some_and(|t| t.id == id) => {
+                if let Some(ui) = s.ui.upgrade() {
+                    f(s, &ui, v);
+                }
+            }
+            Ok(_) => {}
+            Err(e) => log(format!("{what}: {e}")),
+        });
+    });
+}
+
+pub fn start(ui: &App, api: Arc<Api>, images: Images) {
+    ui.global::<Now>().on_playlists_shown(|| {
+        with(|s| {
+            s.all_covers = true;
+            if let Some(ui) = s.ui.upgrade() {
+                s.load_playlist_covers(&ui, usize::MAX);
+            }
+        });
+    });
+    NOW.with(|n| {
+        *n.borrow_mut() = Some(State {
+            ui: ui.as_weak(),
+            api,
+            images,
+            uid: String::new(),
+            last_uid: Config::load().uid,
+            covers_for: 0,
+            all_covers: false,
+            track: None,
+            synced: Vec::new(),
+            artists: Vec::new(),
+            liked_artists: HashSet::new(),
+            disliked_artists: HashSet::new(),
+            similar: Vec::new(),
+            playlists: Vec::new(),
+            playlist_rows: Rc::default(),
+            devices: Vec::new(),
+            devices_seq: 0,
+        })
+    });
+}

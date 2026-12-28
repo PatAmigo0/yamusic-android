@@ -1,0 +1,214 @@
+//! Переходы: вкладки, назад, открыть по ссылке, привязка к интерфейсу.
+
+use super::*;
+
+/// Выход из аккаунта: ответы, которые ещё едут, показывать больше некому.
+pub fn clear() {
+    ST.with(|s| *s.borrow_mut() = None);
+}
+
+pub fn start(ui: &App, api: Arc<Api>, player: Player) {
+    pub(super) static SESSION: AtomicU64 = AtomicU64::new(0);
+    let session = SESSION.fetch_add(1, Ordering::Relaxed) + 1;
+    preload(&api, session);
+    ST.with(|s| {
+        *s.borrow_mut() = Some(St {
+            ui: ui.as_weak(),
+            api,
+            player,
+            stack: Vec::new(),
+            tab: 0,
+            serial: 0,
+            session,
+            cache: HashMap::new(),
+            saved: HashMap::new(),
+            search_timer: slint::Timer::default(),
+            search_seq: 0,
+            menu_track: None,
+        })
+    });
+    ui.on_tab_clicked(tab);
+    let p = ui.global::<Pages>();
+    p.on_back(back);
+    p.on_open_search(|| push(Key::Search));
+    p.on_card(|b, i| {
+        let (b, first) = part(b);
+        card(b, first + i as usize);
+    });
+    p.on_track(|b, i| {
+        let (b, first) = part(b);
+        track(b, first + i as usize)
+    });
+    p.on_appeared(|b| {
+        with(|s| s.load_part(b as usize));
+    });
+    p.on_more(|b| more(part(b).0));
+    p.on_chip(|b, i| chip(part(b).0, i as usize));
+    p.on_sort_picked(sort_picked);
+    p.on_action(|b, n| action(part(b).0, n));
+    p.on_search_edited(|t| search_edited(t.to_string(), Duration::from_millis(450)));
+    p.on_search_submit(|t| search_edited(t.to_string(), Duration::ZERO));
+    p.on_menu(|b, i| {
+        let (b, first) = part(b);
+        menu(b, first + i as usize)
+    });
+    p.on_menu_action(menu_action);
+    p.on_about_current(|| {
+        if let Some(t) = with(|s| s.player.state().track).flatten() {
+            about(&t);
+        }
+    });
+    p.on_pick(|i| pick(i as usize));
+    p.on_pick_current(|| {
+        with(|s| {
+            let Some(t) = s.player.state().track else { return };
+            s.menu_track = Some(t);
+            if now::playlist(0).is_none() {
+                now::reload_playlists();
+            }
+            if let Some(ui) = s.ui.upgrade() {
+                ui.global::<Pages>().set_pick_open(true);
+            }
+        });
+    });
+    p.on_pick_artist(|i| {
+        if let Some(id) = ARTIST_IDS.with(|ids| ids.borrow().get(i as usize).cloned()) {
+            open(&format!("artist:{id}"));
+        }
+    });
+}
+
+thread_local! {
+    pub(super) static ARTIST_IDS: RefCell<Vec<String>> = RefCell::default();
+}
+
+/// Одного исполнителя открывает сразу, из нескольких даёт выбрать в шторке.
+pub fn open_artists(artists: &[api::Named]) {
+    let artists: Vec<&api::Named> = artists.iter().filter(|a| !a.id.is_empty()).collect();
+    match artists.as_slice() {
+        [] => {}
+        [one] => open(&format!("artist:{}", one.id)),
+        many => {
+            let Some(ui) = crate::UI.get().and_then(|w| w.upgrade()) else { return };
+            ARTIST_IDS.with(|ids| *ids.borrow_mut() = many.iter().map(|a| a.id.clone()).collect());
+            let names: Vec<SharedString> = many.iter().map(|a| a.name.as_str().into()).collect();
+            let pages = ui.global::<Pages>();
+            pages.set_artist_names(ModelRc::new(VecModel::from(names)));
+            pages.set_artists_open(true);
+        }
+    }
+}
+
+pub(super) fn tab(t: i32) {
+    with(|s| {
+        let Some(ui) = s.ui.upgrade() else { return };
+        if t == 0 {
+            s.stack.clear();
+            s.tab = 0;
+            ui.set_tab(0);
+            ui.global::<Pages>().set_shown(false);
+            return;
+        }
+        if s.tab == t && s.stack.len() > 1 {
+            s.stack.truncate(1);
+            s.show();
+            return;
+        }
+        s.tab = t;
+        ui.set_tab(t);
+        s.stack.clear();
+        let key = match t {
+            1 => Key::Home,
+            2 => Key::Concerts,
+            _ => Key::Collection,
+        };
+        s.open(key);
+    });
+}
+
+pub(super) fn push(key: Key) {
+    with(|s| s.open(key));
+}
+
+pub(super) fn back() {
+    with(|s| {
+        if let Some(ui) = s.ui.upgrade() {
+            ui.invoke_refocus();
+        }
+        IMAGES.with(|images| images.cancel_pending());
+        if s.stack.len() > 1 {
+            s.stack.pop();
+            s.show();
+        } else {
+            s.stack.clear();
+            s.tab = 0;
+            if let Some(ui) = s.ui.upgrade() {
+                ui.set_tab(0);
+                ui.global::<Pages>().set_shown(false);
+            }
+        }
+    });
+}
+
+/// Блок страницы и сдвиг треков для номера блока на экране.
+pub(super) fn part(shown: i32) -> (usize, usize) {
+    let shown = shown as usize;
+    with(|s| s.part(shown)).unwrap_or((shown, 0))
+}
+
+/// Сменился трек или источник.
+pub fn source_changed(now: &Shared) {
+    with(|s| s.sync_here(now));
+}
+
+/// Открыть страницу поверх волны или плеера: album:ID, artist:ID, playlists.
+pub fn open(target: &str) {
+    open_target(target, "");
+}
+
+pub(super) fn open_target(target: &str, title: &str) {
+    let (kind, arg) = target.split_once(':').unwrap_or((target, ""));
+    let key = match kind {
+        "album" => Key::Album(arg.into()),
+        "playlist" => match arg.split_once(':') {
+            Some((u, k)) => Key::Playlist(u.into(), k.into()),
+            None => return,
+        },
+        "artist" if !arg.is_empty() => Key::Artist(arg.into()),
+        "likes" => Key::Likes,
+        "history" => Key::History,
+        "playlists" => Key::Playlists,
+        "albums" => Key::Albums,
+        "shelf" => Key::Shelf,
+        "new-episodes" => Key::NewEpisodes,
+        "landing" => {
+            let mut p = arg.splitn(2, ':');
+            let skel = p.next().unwrap_or("main").to_string();
+            let tab = p.next().and_then(|t| t.parse().ok()).unwrap_or(0);
+            Key::Landing(skel, tab, title.into())
+        }
+        "tag" => Key::Tag(arg.into()),
+        "query" => {
+            let q = arg;
+            with(|s| {
+                s.open(Key::Search);
+                if let Some(ui) = s.ui.upgrade() {
+                    ui.global::<Pages>().set_query(q.into());
+                }
+            });
+            search_edited(q.to_string(), Duration::ZERO);
+            return;
+        }
+        "station" => {
+            with(|s| {
+                s.player.send(Cmd::Wave(Source::Seed { station: arg.into(), header: "Моя волна".into(), title: title.into() }));
+                s.player.send(Cmd::Resume);
+            });
+            return;
+        }
+        "url" => return sys::open_url(arg),
+        "concert" => return sys::open_url(&format!("https://music.yandex.ru/concert/{arg}")),
+        _ => return,
+    };
+    push(key);
+}
