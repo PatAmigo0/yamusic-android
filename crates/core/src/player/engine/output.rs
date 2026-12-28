@@ -143,6 +143,8 @@ impl Engine {
                 Ok(out) => {
                     let sink = out.sink();
                     self.audio = Some((out, sink));
+                    // Позиция могла не меняться всю паузу: отсчёт зависания начинаем с этого выхода.
+                    self.stall = (0.0, Instant::now());
                     #[cfg(windows)]
                     {
                         self.out_name = default_output_name();
