@@ -277,6 +277,10 @@ extern "system" fn on_action(_env: JNIEnv, _class: JClass, code: jint) {
         5 => p.send(Cmd::Dislike(None)),
         // Приложение смахнули: после этого вызова процесса не станет.
         6 => p.leave(),
+        7 => {
+            p.send(Cmd::Online);
+            let _ = slint::invoke_from_event_loop(crate::pages::online);
+        }
         _ => {}
     }
 }

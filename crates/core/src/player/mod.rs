@@ -126,6 +126,8 @@ pub enum Cmd {
     Resume,
     /// Остановиться, когда доиграет текущий трек.
     StopAfterTrack(bool),
+    /// Появилась сеть: повторить сразу всё, что её ждало.
+    Online,
     Next,
     Prev,
     Seek(f32),

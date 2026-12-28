@@ -25,6 +25,13 @@ impl Retry {
         self.due.take_if(|at| *at <= Instant::now()).is_some()
     }
 
+    /// Причина неудачи прошла: назначенную попытку делаем сейчас.
+    pub fn hurry(&mut self) {
+        if let Some(at) = &mut self.due {
+            *at = Instant::now();
+        }
+    }
+
     /// Снять назначенную попытку, счёт неудач остаётся.
     pub fn cancel(&mut self) {
         self.due = None;

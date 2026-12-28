@@ -749,6 +749,14 @@ impl Engine {
                 s.has_plus = false;
             }
             Cmd::Resume => self.resume(),
+            Cmd::Online => {
+                self.load_retry.hurry();
+                self.wave.retry.hurry();
+                self.account_retry.hurry();
+                if let Some(buf) = &self.current_buf {
+                    buf.hurry();
+                }
+            }
             Cmd::StopAfterTrack(on) => self.sh().stop_after_track = on,
             Cmd::Leave(done) => self.leave(done),
             Cmd::TransferDevice(target, done) => self.transfer_device(target, done),

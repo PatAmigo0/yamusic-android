@@ -16,7 +16,7 @@ import android.os.Looper;
 
 /** Пока играет музыка, держит процесс на переднем плане и передаёт плееру команды системы. */
 public class MediaService extends Service {
-    static final int PLAY = 0, PAUSE = 1, NEXT = 2, PREV = 3, LIKE = 4, DISLIKE = 5, LEAVE = 6;
+    static final int PLAY = 0, PAUSE = 1, NEXT = 2, PREV = 3, LIKE = 4, DISLIKE = 5, LEAVE = 6, ONLINE = 7;
     /** Сколько ждать плеер после «Слушать», прежде чем отпустить передний план. */
     private static final int PLAY_WAIT_MS = 2000;
 
@@ -47,6 +47,7 @@ public class MediaService extends Service {
                 app = ctx.getApplicationContext();
                 ready = true;
                 Volume.watch(app);
+                Online.watch(app);
             }
         });
     }

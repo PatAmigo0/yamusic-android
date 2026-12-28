@@ -762,3 +762,17 @@ fn repeated_shuffled_list_is_shuffled_again() {
     again.sort_by_key(|id| id.parse::<u32>().unwrap());
     assert_eq!(again, ordered);
 }
+
+#[test]
+fn network_that_came_back_cuts_the_waiting_short() {
+    let mut e = engine_with(&[1]);
+    e.api = Some(Api::local_server("http://127.0.0.1:1".into()));
+    for _ in 0..4 {
+        e.on_load_error("сеть: нет маршрута".into());
+    }
+    e.retry_load();
+    assert!(e.load_retry.due().is_some(), "срок ещё не настал");
+    e.cmd(Cmd::Online);
+    e.retry_load();
+    assert!(e.load_retry.due().is_none(), "попытка сделана");
+}

@@ -43,5 +43,5 @@ use state::*;
 use text::*;
 
 pub use actions::about;
-pub use nav::{clear, open, open_artists, source_changed, start};
+pub use nav::{clear, online, open, open_artists, source_changed, start};
 pub use text::tracks_word;

@@ -41,6 +41,8 @@ struct State {
     err: Option<String>,
     /// После [`HEAD`] байтов загрузка ждёт, пока трек включат.
     held: bool,
+    /// Сеть вернулась: паузу перед новой попыткой досиживать незачем.
+    hurry: bool,
 }
 
 /// Рубильник чтения. Декодер, который ждёт сеть, держит источник: пока он стоит, трек нельзя ни
@@ -256,6 +258,12 @@ impl Buf {
         self.cv.notify_all();
     }
 
+    /// Переподключиться сейчас, не дожидаясь конца паузы.
+    pub(crate) fn hurry(&self) {
+        self.state.lock().unwrap().hurry = true;
+        self.cv.notify_all();
+    }
+
     /// Возвращает, сколько пришлось ждать.
     fn wait_while_held(self: &Arc<Self>) -> Duration {
         let mut st = self.state.lock().unwrap();
@@ -295,7 +303,8 @@ impl Buf {
     fn nap(self: &Arc<Self>, pause: Duration) {
         let until = Instant::now() + pause;
         let mut st = self.state.lock().unwrap();
-        while Arc::strong_count(self) > 1 {
+        st.hurry = false;
+        while Arc::strong_count(self) > 1 && !st.hurry {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return;

@@ -157,6 +157,19 @@ pub(super) fn part(shown: i32) -> (usize, usize) {
     with(|s| s.part(shown)).unwrap_or((shown, 0))
 }
 
+/// Появилась сеть: страница с ошибкой загружается заново, остальные добирают обложки.
+pub fn online() {
+    with(|s| match s.stack.last() {
+        Some(e) if !e.error.is_empty() && e.key != Key::Search => {
+            let key = e.key.clone();
+            s.stack.pop();
+            s.open(key);
+        }
+        Some(_) => s.reload_images(),
+        None => {}
+    });
+}
+
 /// Сменился трек или источник.
 pub fn source_changed(now: &Shared) {
     let id = now.track.as_ref().map_or("", |t| t.id.as_str());
