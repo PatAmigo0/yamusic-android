@@ -243,6 +243,11 @@ export component TrackSheet inherits Sheet {
 /// Выбор плейлиста для трека из меню.
 export component PickSheet inherits Sheet {
     open <=> Pages.pick-open;
+    changed open => {
+        if (root.open) {
+            Now.playlists-shown();
+        }
+    }
     panel-height: 100px + max(1, Now.playlists.length) * 72px;
     Text {
         x: 16px;

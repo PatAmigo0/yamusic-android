@@ -9,13 +9,21 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 use yamusic_core::api::{self, Api, Playlist, SyncLine, Track};
-use yamusic_core::config::log;
+use yamusic_core::config::{log, Config};
+
+/// Сколько плейлистов показывает сам плеер.
+const PLAYER_PLAYLISTS: usize = 3;
 
 struct State {
     ui: slint::Weak<App>,
     api: Arc<Api>,
     images: Images,
     uid: String,
+    last_uid: String,
+    /// Сколько первых плейлистов уже с обложками.
+    covers_for: usize,
+    /// Шторку со всеми плейлистами уже открывали.
+    all_covers: bool,
     track: Option<Track>,
     synced: Vec<SyncLine>,
     artists: Vec<String>,
@@ -23,6 +31,7 @@ struct State {
     disliked_artists: HashSet<String>,
     similar: Vec<Track>,
     playlists: Vec<Playlist>,
+    playlist_rows: Rc<VecModel<Row>>,
     devices: Vec<api::ynison::Device>,
     devices_seq: u64,
 }
@@ -70,12 +79,23 @@ fn deliver<T: Send + 'static>(id: String, res: api::Res<T>, what: &'static str, 
 }
 
 pub fn start(ui: &App, api: Arc<Api>, images: Images) {
+    ui.global::<Now>().on_playlists_shown(|| {
+        with(|s| {
+            s.all_covers = true;
+            if let Some(ui) = s.ui.upgrade() {
+                s.load_playlist_covers(&ui, usize::MAX);
+            }
+        });
+    });
     NOW.with(|n| {
         *n.borrow_mut() = Some(State {
             ui: ui.as_weak(),
             api,
             images,
             uid: String::new(),
+            last_uid: Config::load().uid,
+            covers_for: 0,
+            all_covers: false,
             track: None,
             synced: Vec::new(),
             artists: Vec::new(),
@@ -83,6 +103,7 @@ pub fn start(ui: &App, api: Arc<Api>, images: Images) {
             disliked_artists: HashSet::new(),
             similar: Vec::new(),
             playlists: Vec::new(),
+            playlist_rows: Rc::default(),
             devices: Vec::new(),
             devices_seq: 0,
         })
@@ -96,6 +117,12 @@ pub fn set_uid(uid: &str) {
             return;
         }
         s.uid = uid.to_string();
+        if s.last_uid != uid {
+            s.last_uid = uid.to_string();
+            let mut c = Config::load();
+            c.uid = uid.to_string();
+            c.save();
+        }
         load_playlists(s);
         let (api, uid) = (s.api.clone(), uid.to_string());
         std::thread::spawn(move || {
@@ -206,7 +233,11 @@ pub fn track_changed(track: Option<&Track>) {
         if !artists.is_empty() {
             let (api, id) = (s.api.clone(), t.id.clone());
             std::thread::spawn(move || {
-                let res: api::Res<Vec<_>> = Ok(artists.iter().filter_map(|a| api.artist_brief(a).ok()).collect());
+                let found = std::thread::scope(|sc| {
+                    let asked: Vec<_> = artists.iter().map(|a| sc.spawn(|| api.artist_brief(a).ok())).collect();
+                    asked.into_iter().filter_map(|a| a.join().ok().flatten()).collect()
+                });
+                let res: api::Res<Vec<_>> = Ok(found);
                 deliver(id, res, "исполнители трека", |s, ui, list| s.set_artists(ui, list));
             });
         }
@@ -304,8 +335,9 @@ pub fn artist_id(i: i32) -> Option<String> {
     with(|s| s.artists.get(i.max(0) as usize).cloned()).flatten()
 }
 
+/// Id аккаунта, а пока сервер не ответил, тот, что был в прошлый раз.
 pub fn uid() -> String {
-    with(|s| s.uid.clone()).unwrap_or_default()
+    with(|s| if s.uid.is_empty() { s.last_uid.clone() } else { s.uid.clone() }).unwrap_or_default()
 }
 
 pub fn artist_liked(id: &str) -> bool {
@@ -415,12 +447,22 @@ impl State {
             .map(|p| Row { title: p.title.clone().into(), subtitle: tracks_word(p.track_count).into(), cover: Image::default(), explicit: false })
             .collect();
         let model = Rc::new(VecModel::from(rows));
-        let px = (80.0 * ui.window().scale_factor()).round() as u32;
-        for (i, p) in list.iter().enumerate() {
-            self.row_image(&model, i, p.covers.first(), px, |r: &mut Row, img| r.cover = img);
-        }
-        ui.global::<Now>().set_playlists(ModelRc::from(model));
+        ui.global::<Now>().set_playlists(ModelRc::from(model.clone()));
         self.playlists = list;
+        self.playlist_rows = model;
+        // В плеере видны первые три, остальные покажет шторка «Добавить в плейлист».
+        let shown = if self.all_covers { usize::MAX } else { PLAYER_PLAYLISTS };
+        self.covers_for = 0;
+        self.load_playlist_covers(&ui, shown);
+    }
+
+    fn load_playlist_covers(&mut self, ui: &App, count: usize) {
+        let px = (80.0 * ui.window().scale_factor()).round() as u32;
+        let count = count.min(self.playlists.len());
+        for i in self.covers_for..count {
+            self.row_image(&self.playlist_rows, i, self.playlists[i].covers.first(), px, |r: &mut Row, img| r.cover = img);
+        }
+        self.covers_for = self.covers_for.max(count);
     }
 
     fn set_devices(&mut self, ui: &App, list: Vec<api::ynison::Device>) {

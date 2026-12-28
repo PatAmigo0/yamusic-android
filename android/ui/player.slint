@@ -158,6 +158,7 @@ export component Player inherits Rectangle {
     in-out property <bool> open;
     in-out property <bool> lyrics-full;
     in-out property <bool> queue-open;
+    changed queue-open => { Now.queue-toggled(root.queue-open); }
     in property <length> bottom-inset;
     // Насколько плеер утянули вниз и тянут ли сейчас.
     in property <length> drag;

@@ -16,7 +16,7 @@ mod wave_gl;
 
 use covers::Images;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -58,7 +58,15 @@ pub fn toast(text: impl Into<String>) {
 
 thread_local! {
     static IMAGES: Images = Images::new();
+    /// Опрос плеера: позиция трека меняется и без событий.
+    static POLL: slint::Timer = slint::Timer::default();
+    /// Открыта ли очередь: обложки нужны только тогда.
+    static QUEUE_OPEN: Cell<bool> = const { Cell::new(false) };
 }
+
+const POLL_SHOWN: Duration = Duration::from_millis(200);
+/// Окна не видно: от опроса зависит только таймер сна.
+const POLL_HIDDEN: Duration = Duration::from_secs(1);
 
 /// Таймер сна: пауза в назначенное время или когда доиграет трек `after_track`.
 #[derive(Default)]
@@ -100,6 +108,11 @@ fn android_main(app: slint::android::AndroidApp) {
 /// а освобождённое аллокатор сразу отдаёт системе.
 fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
     use slint::android::android_activity::{MainEvent, PollEvent};
+    match event {
+        PollEvent::Main(MainEvent::Start) => POLL.with(|t| t.set_interval(POLL_SHOWN)),
+        PollEvent::Main(MainEvent::Stop) => POLL.with(|t| t.set_interval(POLL_HIDDEN)),
+        _ => {}
+    }
     if let PollEvent::Main(MainEvent::Stop | MainEvent::LowMemory) = event {
         IMAGES.with(|i| i.clear());
         // M_PURGE_ALL у scudo, Android 12+. На старых версиях вызов просто ничего не делает.
@@ -208,7 +221,7 @@ fn run() -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         let player = player.clone();
         let wave = wave.clone();
-        let queue: Rc<RefCell<Vec<String>>> = Default::default();
+        let queue: Rc<RefCell<Arc<[Track]>>> = Default::default();
         move || {
             if let Some(ui) = weak.upgrade() {
                 sync(&ui, &player, &wave, &queue);
@@ -218,8 +231,7 @@ fn run() -> Result<(), slint::PlatformError> {
     };
     ui.on_refresh(refresh.clone());
     ui.on_light_bars_changed(sys::set_light_bars);
-    let timer = slint::Timer::default();
-    timer.start(slint::TimerMode::Repeated, Duration::from_millis(200), refresh);
+    POLL.with(|t| t.start(slint::TimerMode::Repeated, POLL_SHOWN, refresh));
 
     ui.run()
 }
@@ -257,8 +269,11 @@ fn logout(ui: &App, player: &Player) {
     c.forget_token();
     c.forget_refresh();
     c.token_expires = None;
+    c.uid.clear();
     c.save();
     yamusic_core::data::replies::clear();
+    yamusic_core::data::images::clear_disk();
+    pages::clear();
     profile::clear(ui);
     ui.set_tab(0);
     ui.global::<Pages>().set_shown(false);
@@ -380,6 +395,13 @@ fn bind_player(ui: &App, player: &Player, sleep: &Rc<RefCell<SleepTimer>>) {
         p.send(Cmd::Wave(Source::Wave));
         p.send(Cmd::Resume);
     });
+    let (weak, p) = (ui.as_weak(), player.clone());
+    now.on_queue_toggled(move |open| {
+        QUEUE_OPEN.set(open);
+        if let Some(ui) = weak.upgrade().filter(|_| open) {
+            set_queue(&ui, &p.state().upcoming);
+        }
+    });
     let p = player.clone();
     now.on_jump(move |i| p.send(Cmd::Jump(i as usize)));
     let weak = ui.as_weak();
@@ -465,7 +487,8 @@ fn tick_sleep(ui: &App, player: &Player, sleep: &Rc<RefCell<SleepTimer>>) {
         }
     };
     if left <= 0.0 {
-        if s.playing {
+        // Следующий трек мог ещё не загрузиться: остановить нужно и его.
+        if !s.paused {
             player.send(Cmd::PlayPause);
         }
         *t = SleepTimer::default();
@@ -484,7 +507,7 @@ fn timer_text(sec: f32) -> String {
 }
 
 /// Состояние плеера → свойства окна и сцена волны.
-fn sync(ui: &App, player: &Player, wave: &Rc<RefCell<Option<wave_gl::Wave>>>, queue: &Rc<RefCell<Vec<String>>>) {
+fn sync(ui: &App, player: &Player, wave: &Rc<RefCell<Option<wave_gl::Wave>>>, queue: &Rc<RefCell<Arc<[Track]>>>) {
     let s = player.state();
     now::set_uid(&s.uid);
     now::track_changed(s.track.as_ref());
@@ -533,15 +556,10 @@ fn sync(ui: &App, player: &Player, wave: &Rc<RefCell<Option<wave_gl::Wave>>>, qu
     let status = s.error.as_ref().map(|(e, _)| e.as_str()).unwrap_or(status);
     now.set_status(status.into());
 
-    let queue_changed = {
-        let q = queue.borrow();
-        q.len() != s.upcoming.len() || q.iter().zip(&s.upcoming).any(|(a, b)| a != &b.id)
-    };
-    if queue_changed {
+    // Плеер меняет список целиком, только когда очередь стала другой.
+    if !Arc::ptr_eq(&queue.borrow(), &s.upcoming) {
         set_queue(ui, &s.upcoming);
-        let mut q = queue.borrow_mut();
-        q.clear();
-        q.extend(s.upcoming.iter().map(|t| t.id.clone()));
+        *queue.borrow_mut() = s.upcoming.clone();
     }
     if wave.borrow_mut().as_mut().is_some_and(|w| w.set_mood(s.track.as_ref().and_then(|t| t.mood))) {
         ui.window().request_redraw();
@@ -550,6 +568,10 @@ fn sync(ui: &App, player: &Player, wave: &Rc<RefCell<Option<wave_gl::Wave>>>, qu
 
 fn set_queue(ui: &App, tracks: &[Track]) {
     let model = Rc::new(VecModel::from(tracks.iter().map(now::track_row).collect::<Vec<_>>()));
+    ui.global::<Now>().set_queue(ModelRc::from(model.clone()));
+    if !QUEUE_OPEN.get() {
+        return;
+    }
     let px = (52.0 * ui.window().scale_factor()).round() as u32;
     IMAGES.with(|images| {
         for (i, t) in tracks.iter().enumerate() {
@@ -563,7 +585,6 @@ fn set_queue(ui: &App, tracks: &[Track]) {
             });
         }
     });
-    ui.global::<Now>().set_queue(ModelRc::from(model));
 }
 
 /// Вход по коду: показать код, открыть ya.ru/device, ждать подтверждения в фоне.
@@ -598,6 +619,7 @@ fn start_login(ui: &App, player: Player) {
                     c.token = Some(token.access.clone());
                     c.refresh_token = token.refresh;
                     c.token_expires = token.expires_in.map(|s| config::now_secs() + s);
+                    c.uid.clear();
                     c.save();
                     player.send(Cmd::Login(token.access.clone()));
                     let weak = weak.clone();
@@ -620,9 +642,48 @@ fn set_icons(ui: &App, icons: Icons) {
     ui.global::<Now>().set_icons(icons);
 }
 
-/// Те же файлы, что берёт десктоп без оригинала. Шрифта YS Display в веб-версии нет.
+/// После какой неудачной попытки показать те шрифты и иконки, что есть.
+const ASSET_SHOW_AFTER: u64 = 3;
+/// Дольше этого между попытками не ждём.
+const ASSET_PAUSE: u64 = 30;
+
+/// При первом запуске шрифты и иконки едут в фоне, дальше лежат на диске.
 fn load_web_assets(ui: &App) {
-    let mut src = assets::Source::open();
+    if assets::web_ready() {
+        return show_web_assets(ui);
+    }
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        for attempt in 1.. {
+            let ready = assets::download_web();
+            if ready || attempt == ASSET_SHOW_AFTER {
+                let weak = weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak.upgrade() {
+                        show_web_assets(&ui);
+                        lay_out_again(ui.window());
+                    }
+                });
+            }
+            if ready {
+                return;
+            }
+            std::thread::sleep(Duration::from_secs((2 * attempt).min(ASSET_PAUSE)));
+        }
+    });
+}
+
+/// Раскладку текста Slint помнит и новых шрифтов не замечает, пока не сменится масштаб.
+fn lay_out_again(window: &slint::Window) {
+    let scale_factor = window.scale_factor();
+    for scale_factor in [scale_factor * 1.01, scale_factor] {
+        window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor });
+    }
+}
+
+/// Шрифта YS Display в веб-версии нет.
+fn show_web_assets(ui: &App) {
+    let mut src = assets::Source::downloaded();
     register_web_fonts(&mut src);
     ui.global::<T>().set_display_font("YS Text".into());
     let Some(sprite) = assets::Sprite::load(&mut src) else {

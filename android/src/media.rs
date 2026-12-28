@@ -1,6 +1,7 @@
 //! Плеер в шторке уведомлений и на экране блокировки. Саму шторку ведёт MediaService.java.
 
 use yamusic_core::config::log;
+use yamusic_core::data::images;
 use yamusic_core::player::{Cmd, Player};
 use jni::objects::{GlobalRef, JClass, JObject, JValue};
 use jni::sys::{jint, jlong};
@@ -20,6 +21,8 @@ static CLASS: OnceLock<GlobalRef> = OnceLock::new();
 struct Shown {
     id: String,
     playing: bool,
+    /// Трек ещё качается: музыка включена, но время стоит.
+    buffering: bool,
     liked: bool,
     duration: f32,
     position: f32,
@@ -28,7 +31,7 @@ struct Shown {
 
 impl Shown {
     fn position_now(&self) -> f32 {
-        if self.playing {
+        if self.playing && !self.buffering {
             self.position + self.at.elapsed().as_secs_f32()
         } else {
             self.position
@@ -53,40 +56,58 @@ pub fn start(player: Player) {
     let _ = WAKE.set(tx);
     std::thread::spawn(move || {
         let mut shown: Option<Shown> = None;
-        let mut cover: (String, Option<Vec<u8>>) = Default::default();
+        // У какого трека обложка уже дошла до Java.
+        let mut cover_of: Option<String> = None;
+        // Для какого трека обложку уже запросили: после неудачи не долбим сеть.
+        let mut asked_for = String::new();
         while rx.recv().is_ok() {
             // Плеер зовёт пачками, хватит одного обновления на пачку.
             std::thread::sleep(Duration::from_millis(150));
             while rx.try_recv().is_ok() {}
             let s = player.state();
+            // Следующий трек ещё качается: для шторки и блокировки сна это та же музыка, а не пауза.
+            let buffering = s.loading && !s.paused && !s.playing;
+            let playing = s.playing || buffering;
             let Some(t) = s.track else {
                 if shown.take().is_some() {
+                    cover_of = None;
                     hide();
                 }
                 continue;
             };
             // Шторку оригинал показывает, только когда музыку включили.
-            if shown.is_none() && !s.playing {
+            if shown.is_none() && !playing {
                 continue;
             }
             let liked = player.is_liked(&t.id);
             let same = shown.as_ref().is_some_and(|w| {
                 w.id == t.id
-                    && w.playing == s.playing
+                    && w.playing == playing
+                    && w.buffering == buffering
                     && w.liked == liked
                     && w.duration == s.duration
                     && (w.position_now() - s.position).abs() < 2.0
             });
-            if same {
+            // Обложку Java помнит сама: на паузу и лайк картинку заново не передаём.
+            let same_cover = cover_of.as_deref() == Some(t.id.as_str());
+            let url = t.cover_url(400).filter(|_| !same_cover);
+            let cover = url.as_deref().and_then(images::saved);
+            // Состояние не ждёт картинку: она придёт отдельным обновлением.
+            if let Some(url) = url.filter(|_| cover.is_none() && asked_for != t.id) {
+                asked_for = t.id.clone();
+                fetch_cover(url);
+            }
+            if same && cover.is_none() {
                 continue;
             }
-            if cover.0 != t.id {
-                cover = (t.id.clone(), t.cover_url(400).and_then(|u| download(&u)));
+            let state = PlayerState { duration: s.duration, position: s.position, playing, buffering, liked };
+            if update(&t.title, &t.artists, cover.as_deref(), same_cover, state) && cover.is_some() {
+                cover_of = Some(t.id.clone());
             }
-            update(&t.title, &t.artists, cover.1.as_deref(), s.duration, s.position, s.playing, liked);
             shown = Some(Shown {
                 id: t.id,
-                playing: s.playing,
+                playing,
+                buffering,
                 liked,
                 duration: s.duration,
                 position: s.position,
@@ -96,7 +117,8 @@ pub fn start(player: Player) {
     });
 }
 
-fn download(url: &str) -> Option<Vec<u8>> {
+/// Положить обложку на диск и разбудить шторку.
+fn fetch_cover(url: String) {
     static HTTP: OnceLock<reqwest::blocking::Client> = OnceLock::new();
     let client = HTTP.get_or_init(|| {
         reqwest::blocking::Client::builder()
@@ -104,8 +126,10 @@ fn download(url: &str) -> Option<Vec<u8>> {
             .build()
             .unwrap_or_else(|_| reqwest::blocking::Client::new())
     });
-    let resp = client.get(url).send().ok()?.error_for_status().ok()?;
-    resp.bytes().ok().map(|b| b.to_vec())
+    std::thread::spawn(move || match images::load(client, &url) {
+        Ok(_) => changed(),
+        Err(e) => log(format!("обложка шторки: {e}")),
+    });
 }
 
 fn register() -> bool {
@@ -132,8 +156,18 @@ fn register() -> bool {
     .is_some()
 }
 
-fn update(title: &str, artists: &str, cover: Option<&[u8]>, duration: f32, position: f32, playing: bool, liked: bool) {
-    let Some(class) = CLASS.get() else { return };
+/// Что показывает шторка, кроме названия и обложки.
+struct PlayerState {
+    duration: f32,
+    position: f32,
+    playing: bool,
+    buffering: bool,
+    liked: bool,
+}
+
+/// Возвращает, дошло ли до Java. `same_cover`: оставить ту обложку, что там уже есть.
+fn update(title: &str, artists: &str, cover: Option<&[u8]>, same_cover: bool, state: PlayerState) -> bool {
+    let Some(class) = CLASS.get() else { return false };
     let ok = crate::sys::with_env(|env, activity| {
         let title = env.new_string(title)?;
         let artists = env.new_string(artists)?;
@@ -145,16 +179,18 @@ fn update(title: &str, artists: &str, cover: Option<&[u8]>, duration: f32, posit
         env.call_static_method(
             class,
             "update",
-            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;[BJJZZ)V",
+            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;[BZJJZZZ)V",
             &[
                 JValue::Object(activity),
                 JValue::Object(&title),
                 JValue::Object(&artists),
                 JValue::Object(&cover),
-                JValue::Long((duration * 1000.0) as i64),
-                JValue::Long((position * 1000.0) as i64),
-                JValue::Bool(playing.into()),
-                JValue::Bool(liked.into()),
+                JValue::Bool(same_cover.into()),
+                JValue::Long((state.duration * 1000.0) as i64),
+                JValue::Long((state.position * 1000.0) as i64),
+                JValue::Bool(state.playing.into()),
+                JValue::Bool(state.buffering.into()),
+                JValue::Bool(state.liked.into()),
             ],
         )?;
         Ok(())
@@ -162,6 +198,7 @@ fn update(title: &str, artists: &str, cover: Option<&[u8]>, duration: f32, posit
     if ok.is_none() {
         log("шторка: update не прошёл");
     }
+    ok.is_some()
 }
 
 fn hide() {
@@ -178,7 +215,7 @@ extern "system" fn on_action(_env: JNIEnv, _class: JClass, code: jint) {
     let s = p.state();
     match code {
         0 => p.send(Cmd::Resume),
-        1 if s.playing => p.send(Cmd::PlayPause),
+        1 if !s.paused => p.send(Cmd::PlayPause),
         2 => p.send(Cmd::Next),
         3 => p.send(Cmd::Prev),
         4 => {

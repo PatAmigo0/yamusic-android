@@ -55,7 +55,9 @@ public class MediaService extends Service {
     private static final Runnable watchVolume = new Runnable() {
         public void run() {
             readVolume(app);
-            main.postDelayed(this, playing ? 400 : 1500);
+            if (playing) {
+                main.postDelayed(this, 400);
+            }
         }
     };
 
@@ -73,6 +75,8 @@ public class MediaService extends Service {
     private static boolean resumeOnGain;
     private static boolean pendingPlay;
     private static BroadcastReceiver noisy;
+    /** Обложка текущего трека. */
+    private static Bitmap art;
     private static PowerManager.WakeLock cpuLock;
     private static WifiManager.WifiLock wifiLock;
 
@@ -99,10 +103,12 @@ public class MediaService extends Service {
 
     /** Вызывается из Rust с любого потока. */
     public static void update(final Context ctx, final String title, final String artist, final byte[] cover,
-            final long duration, final long position, final boolean isPlaying, final boolean liked) {
+            final boolean sameCover, final long duration, final long position, final boolean isPlaying,
+            final boolean buffering, final boolean liked) {
         main.post(new Runnable() {
             public void run() {
-                show(ctx.getApplicationContext(), title, artist, cover, duration, position, isPlaying, liked);
+                show(ctx.getApplicationContext(), title, artist, cover, sameCover, duration, position, isPlaying,
+                        buffering, liked);
             }
         });
     }
@@ -129,6 +135,7 @@ public class MediaService extends Service {
                     session = null;
                 }
                 notification = null;
+                art = null;
                 playing = false;
                 keepAwake(false);
                 abandonFocus();
@@ -137,12 +144,11 @@ public class MediaService extends Service {
         });
     }
 
-    private static void show(Context ctx, String title, String artist, byte[] cover, long duration, long position,
-            boolean isPlaying, boolean liked) {
+    private static void show(Context ctx, String title, String artist, byte[] cover, boolean sameCover, long duration, long position,
+            boolean isPlaying, boolean buffering, boolean liked) {
         app = ctx;
         if (session == null) {
             session = new MediaSession(ctx, "yamusic-rs");
-            main.post(watchVolume);
             session.setCallback(new MediaSession.Callback() {
                 public void onPlay() {
                     resumeOnGain = false;
@@ -161,7 +167,9 @@ public class MediaService extends Service {
             session.setSessionActivity(PendingIntent.getActivity(ctx, 0, open, PendingIntent.FLAG_IMMUTABLE));
             session.setActive(true);
         }
-        Bitmap art = cover == null ? null : BitmapFactory.decodeByteArray(cover, 0, cover.length);
+        if (!sameCover) {
+            art = cover == null ? null : BitmapFactory.decodeByteArray(cover, 0, cover.length);
+        }
         MediaMetadata.Builder meta = new MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, title)
                 .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
@@ -174,8 +182,9 @@ public class MediaService extends Service {
                 .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE
                         | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS
                         | PlaybackState.ACTION_SEEK_TO | PlaybackState.ACTION_STOP)
-                .setState(isPlaying ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED, position,
-                        isPlaying ? 1f : 0f, SystemClock.elapsedRealtime())
+                .setState(buffering ? PlaybackState.STATE_BUFFERING
+                        : isPlaying ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED, position,
+                        isPlaying && !buffering ? 1f : 0f, SystemClock.elapsedRealtime())
                 .addCustomAction(new PlaybackState.CustomAction.Builder("dislike", "Не нравится",
                         R.drawable.ic_dislike).build())
                 .addCustomAction(new PlaybackState.CustomAction.Builder("like", liked ? "Убрать из «Мне нравится»" : "Нравится",
@@ -279,6 +288,8 @@ public class MediaService extends Service {
         }
         playing = now;
         keepAwake(now);
+        main.removeCallbacks(watchVolume);
+        main.post(watchVolume);
         AudioManager am = app.getSystemService(AudioManager.class);
         if (now) {
             resumeOnGain = false;
@@ -331,8 +342,15 @@ public class MediaService extends Service {
 
     /** Пока играет музыка, погашенный экран не усыпляет декодер и не замедляет Wi-Fi. */
     private static void keepAwake(boolean on) {
+        if (!on) {
+            release(cpuLock);
+            if (wifiLock != null && wifiLock.isHeld()) {
+                wifiLock.release();
+            }
+            return;
+        }
         if (cpuLock == null || wifiLock == null) {
-            if (!on || app == null) {
+            if (app == null) {
                 return;
             }
             PowerManager pm = app.getSystemService(PowerManager.class);
@@ -345,16 +363,13 @@ public class MediaService extends Service {
             wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "yamusic-rs:playback");
             wifiLock.setReferenceCounted(false);
         }
-        if (on) {
-            cpuLock.acquire();
-            wifiLock.acquire();
-            return;
-        }
-        if (cpuLock.isHeld()) {
-            cpuLock.release();
-        }
-        if (wifiLock.isHeld()) {
-            wifiLock.release();
+        cpuLock.acquire();
+        wifiLock.acquire();
+    }
+
+    private static void release(PowerManager.WakeLock lock) {
+        if (lock != null && lock.isHeld()) {
+            lock.release();
         }
     }
 
@@ -463,6 +478,10 @@ public class MediaService extends Service {
     public void onDestroy() {
         running = null;
         inForeground = false;
+        // Следующее update включит блокировки заново.
+        playing = false;
+        main.removeCallbacks(watchVolume);
+        keepAwake(false);
     }
 
     @Override

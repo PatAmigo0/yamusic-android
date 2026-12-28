@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
+use std::time::Duration;
 use yamusic_core::api::{self, Api};
 use yamusic_core::audio::eq;
 use yamusic_core::config::{log, Config};
@@ -17,6 +18,9 @@ const APP: AppInfo<'static> = AppInfo {
     version: env!("CARGO_PKG_VERSION"),
     repository: env!("CARGO_PKG_REPOSITORY"),
 };
+
+const UPDATE_DELAY: Duration = Duration::from_secs(15);
+const EQ_SAVE_DELAY: Duration = Duration::from_millis(300);
 
 const SUPPORT_CHAT: &str =
     "https://yandex.ru/chat?context=%7B%22entrypoint%22%3A%22web_desktop%22%7D#/user/ee219503-b69b-9484-405b-6877a510e13c";
@@ -68,8 +72,15 @@ pub fn bind(ui: &App, player: &Player) {
     player.send(Cmd::AllowExplicit(c.allow_explicit));
     player.send(Cmd::Crossfade(c.crossfade()));
     player.eq.set(c.eq_on, c.eq_preamp, &c.eq_gains);
+    let preamp = c.eq_preamp;
     if c.check_updates {
-        check_updates(ui);
+        // Не раньше, чем загрузится первый экран: спешить с проверкой некуда.
+        let weak = ui.as_weak();
+        slint::Timer::single_shot(UPDATE_DELAY, move || {
+            if let Some(ui) = weak.upgrade() {
+                check_updates(&ui);
+            }
+        });
     }
 
     let weak = ui.as_weak();
@@ -118,31 +129,47 @@ pub fn bind(ui: &App, player: &Player) {
     p.on_eq_changed(move || {
         let Some(ui) = weak.upgrade() else { return };
         let mut c = Config::load();
-        c.eq_on = ui.global::<Prof>().get_eq_on();
+        let p = ui.global::<Prof>();
+        c.eq_on = p.get_eq_on();
+        c.eq_gains = shown_gains(&p);
         pl.eq.set(c.eq_on, c.eq_preamp, &c.eq_gains);
         c.save();
     });
 
     let (weak, pl) = (ui.as_weak(), player.clone());
+    let saving = Rc::new(slint::Timer::default());
+    let picked = saving.clone();
     p.on_eq_band(move |i, v| {
         let Some(ui) = weak.upgrade() else { return };
-        let mut c = Config::load();
-        let Some(g) = c.eq_gains.get_mut(i.max(0) as usize) else { return };
-        *g = (v * 2.0).round() / 2.0;
-        c.eq_preset = 0;
         let p = ui.global::<Prof>();
-        p.get_eq_gains().set_row_data(i as usize, *g);
+        let model = p.get_eq_gains();
+        let i = i.max(0) as usize;
+        let gain = (v * 2.0).round() / 2.0;
+        if model.row_data(i).is_none_or(|old| old == gain) {
+            return;
+        }
+        model.set_row_data(i, gain);
         p.set_eq_preset(0);
-        pl.eq.set(c.eq_on, c.eq_preamp, &c.eq_gains);
-        c.save();
+        let gains = shown_gains(&p);
+        pl.eq.set(p.get_eq_on(), preamp, &gains);
+        // Ползунок шлёт десятки значений в секунду, а на диск нужно последнее.
+        saving.start(slint::TimerMode::SingleShot, EQ_SAVE_DELAY, move || {
+            let mut c = Config::load();
+            c.eq_preset = 0;
+            c.eq_gains = gains;
+            c.save();
+        });
     });
 
     let (weak, pl) = (ui.as_weak(), player.clone());
     p.on_eq_pick(move |i| {
         let Some(ui) = weak.upgrade() else { return };
         let i = (i.max(0) as usize).min(eq::PRESETS.len() - 1);
+        // Отложенная запись ползунка затёрла бы пресет.
+        picked.stop();
         let mut c = Config::load();
         c.eq_preset = i;
+        c.eq_gains = shown_gains(&ui.global::<Prof>());
         // «Своя настройка» оставляет то, что накручено руками.
         if i > 0 {
             c.eq_gains = eq::PRESETS[i].1;
@@ -244,6 +271,12 @@ fn check_updates(ui: &App) {
         Ok(None) => {}
         Err(e) => log(format!("обновления: {e}")),
     });
+}
+
+/// Положение ползунков на экране: на диск оно попадает с задержкой.
+fn shown_gains(p: &Prof) -> [f32; 10] {
+    let model = p.get_eq_gains();
+    std::array::from_fn(|band| model.row_data(band).unwrap_or_default())
 }
 
 fn gains_model(g: &[f32; 10]) -> ModelRc<f32> {

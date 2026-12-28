@@ -28,7 +28,7 @@ pub fn cache_base() -> PathBuf {
     files.parent().map(|p| p.join("cache")).unwrap_or(files)
 }
 
-/// Лимитная ли сеть: мобильная или раздача с телефона.
+/// Лимитная ли сеть: мобильная или раздача с телефона. Не удалось узнать: считаем, что да.
 pub fn is_metered() -> bool {
     with_env(|env, activity| {
         let service = env.new_string("connectivity")?;
@@ -37,7 +37,7 @@ pub fn is_metered() -> bool {
             .l()?;
         env.call_method(&manager, "isActiveNetworkMetered", "()Z", &[])?.z()
     })
-    .unwrap_or(false)
+    .unwrap_or(true)
 }
 
 /// Частота, на которой микширует выход телефона (`PROPERTY_OUTPUT_SAMPLE_RATE`).
