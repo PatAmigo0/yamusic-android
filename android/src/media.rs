@@ -18,6 +18,8 @@ const CLASS_NAME: &str = "io.github.spolzermod.yamusicrs.MediaService";
 static PLAYER: OnceLock<Player> = OnceLock::new();
 static WAKE: OnceLock<Sender<()>> = OnceLock::new();
 static CLASS: OnceLock<GlobalRef> = OnceLock::new();
+/// Появилась сеть: обложку, которая не скачалась, можно просить снова.
+static ONLINE: AtomicBool = AtomicBool::new(false);
 
 /// Что сейчас показано в шторке.
 struct Shown {
@@ -103,6 +105,9 @@ pub fn start(player: Player) {
             let url = t.cover_url(400).filter(|_| !same_cover);
             let cover = url.as_deref().and_then(images::saved);
             // Состояние не ждёт картинку: она придёт отдельным обновлением.
+            if ONLINE.swap(false, Ordering::Relaxed) {
+                covers.tries = 0;
+            }
             if let Some(url) = url.filter(|_| cover.is_none()) {
                 covers.fetch(url);
             }
@@ -289,6 +294,8 @@ extern "system" fn on_action(_env: JNIEnv, _class: JClass, code: jint) {
         6 => p.leave(),
         7 => {
             p.send(Cmd::Online);
+            ONLINE.store(true, Ordering::Relaxed);
+            changed();
             let _ = slint::invoke_from_event_loop(|| {
                 crate::branding::online();
                 crate::pages::online();

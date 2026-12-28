@@ -10,7 +10,8 @@ const FRESH: Duration = Duration::from_secs(5 * 60);
 struct Kept {
     key: Key,
     data: Rc<PageData>,
-    at: Instant,
+    /// Когда пришла из сети; у страницы с диска неизвестно.
+    at: Option<Instant>,
 }
 
 /// Последняя открытая лежит в конце.
@@ -26,18 +27,21 @@ impl Cache {
     }
 
     pub(super) fn insert(&mut self, key: Key, data: Rc<PageData>) {
-        self.0.retain(|k| k.key != key);
+        self.put(Kept { key, data, at: Some(Instant::now()) });
+    }
+
+    fn put(&mut self, page: Kept) {
+        self.0.retain(|k| k.key != page.key);
         if self.0.len() >= PAGES {
             self.0.remove(0);
         }
-        self.0.push(Kept { key, data, at: Instant::now() });
+        self.0.push(page);
     }
 
     /// Слушатель что-то выбрал на странице: содержимое то же, свежее оно не стало.
-    pub(super) fn update(&mut self, key: &Key, data: Rc<PageData>) {
-        if let Some(kept) = self.0.iter_mut().find(|k| k.key == *key) {
-            kept.data = data;
-        }
+    pub(super) fn update(&mut self, key: Key, data: Rc<PageData>) {
+        let at = self.0.iter().find(|k| k.key == key).and_then(|k| k.at);
+        self.put(Kept { key, data, at });
     }
 
     pub(super) fn contains(&self, key: &Key) -> bool {
@@ -45,6 +49,6 @@ impl Cache {
     }
 
     pub(super) fn is_fresh(&self, key: &Key) -> bool {
-        !key.is_edited_here() && self.0.iter().any(|k| k.key == *key && k.at.elapsed() < FRESH)
+        !key.is_edited_here() && self.0.iter().any(|k| k.key == *key && k.at.is_some_and(|at| at.elapsed() < FRESH))
     }
 }
