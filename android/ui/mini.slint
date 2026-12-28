@@ -1,0 +1,102 @@
+// Плашка играющего трека: внизу страниц и под плеером, когда его пролистали.
+
+import { Now, Cover, T, Press, FillButton } from "common.slint";
+
+export component MiniPlayer inherits Rectangle {
+    in property <color> fill: T.c.high;
+    in property <color> ink: T.fg;
+    in property <color> button: T.c.primary;
+    in property <color> button-ink: T.c.on-primary;
+    callback clicked();
+    height: 64px;
+    border-radius: 24px;
+    clip: true;
+    background: root.fill;
+    // Сколько сыграно.
+    Rectangle {
+        x: 0;
+        width: parent.width * clamp(Now.progress, 0, 1);
+        background: root.ink.with-alpha(0.08);
+    }
+    Press {
+        pressed: swipe.pressed;
+        ink: root.ink;
+    }
+    swipe := TouchArea {
+        property <length> shift: self.pressed ? self.mouse-x - self.pressed-x : 0px;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.up && abs(self.mouse-x - self.pressed-x) > abs(self.mouse-y - self.pressed-y) {
+                if self.mouse-x - self.pressed-x < -56px {
+                    Now.next();
+                } else if self.mouse-x - self.pressed-x > 56px {
+                    Now.prev();
+                }
+            }
+        }
+        clicked => {
+            if abs(self.mouse-x - self.pressed-x) <= 56px {
+                root.clicked();
+            }
+        }
+    }
+    Rectangle {
+        x: 0;
+        width: parent.width - 112px;
+        height: parent.height;
+        clip: true;
+        Rectangle {
+            x: swipe.shift;
+            animate x { duration: swipe.pressed ? 0ms : 200ms; }
+            width: parent.width;
+            height: parent.height;
+            Cover {
+                x: 8px;
+                y: 8px;
+                width: 48px;
+                height: 48px;
+                radius: 16px;
+                source: Now.cover;
+            }
+            Text {
+                x: 68px;
+                y: 11px;
+                width: parent.width - 68px;
+                text: Now.title;
+                color: root.ink;
+                font-size: 16px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                x: 68px;
+                y: 33px;
+                width: parent.width - 68px;
+                text: Now.artists;
+                color: root.ink.with-alpha(0.65);
+                font-size: 14px;
+                overflow: elide;
+            }
+        }
+    }
+    FillButton {
+        x: parent.width - 104px;
+        width: 44px;
+        height: 44px;
+        label: Now.liked ? "Убрать из «Мне нравится»" : "Нравится";
+        icon: Now.liked ? Now.icons.liked : Now.icons.like;
+        fill: transparent;
+        ink: Now.liked ? root.button : root.ink;
+        clicked => { Now.like(); }
+    }
+    FillButton {
+        x: parent.width - 54px;
+        width: 44px;
+        height: 44px;
+        label: Now.playing ? "Пауза" : "Слушать";
+        icon: Now.playing ? Now.icons.pause : Now.icons.play;
+        on: Now.playing;
+        fill: root.button;
+        ink: root.button-ink;
+        clicked => { Now.play-pause(); }
+    }
+}

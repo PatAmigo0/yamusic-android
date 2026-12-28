@@ -195,6 +195,28 @@ pub fn storage_permission() -> bool {
     .unwrap_or(false)
 }
 
+/// Тона обоев из темы системы, в порядке [`crate::look::TONES`]. До Android 12 их нет.
+pub fn wallpaper_tones() -> Option<[u32; crate::look::TONES.len()]> {
+    with_env(|env, activity| {
+        let res = env.call_method(activity, "getResources", "()Landroid/content/res/Resources;", &[])?.l()?;
+        let theme = JObject::null();
+        let (kind, package) = (env.new_string("color")?, env.new_string("android")?);
+        let mut tones = [0; crate::look::TONES.len()];
+        for (tone, (row, n)) in tones.iter_mut().zip(crate::look::TONES) {
+            let name = env.new_string(format!("system_{row}_{n}"))?;
+            let id = env
+                .call_method(&res, "getIdentifier", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I", &[(&name).into(), (&kind).into(), (&package).into()])?
+                .i()?;
+            if id == 0 {
+                return Ok(None);
+            }
+            *tone = env.call_method(&res, "getColor", "(ILandroid/content/res/Resources$Theme;)I", &[id.into(), (&theme).into()])?.i()? as u32;
+        }
+        Ok(Some(tones))
+    })
+    .flatten()
+}
+
 /// Включена ли тёмная тема системы.
 pub fn night_mode() -> bool {
     with_env(|env, activity| {
@@ -239,7 +261,7 @@ fn java_string(env: &mut JNIEnv, obj: JObject) -> jni::errors::Result<String> {
 }
 
 /// Сколько ссылок на объекты Java хватает одному вызову; кадр при нужде растёт сам.
-const FRAME: i32 = 16;
+const FRAME: i32 = 32;
 
 /// Вызов Java из любого потока. Исключение Java гасится и превращается в None.
 pub(crate) fn with_env<T>(f: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<T>) -> Option<T> {

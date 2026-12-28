@@ -55,6 +55,7 @@ pub fn bind(ui: &App, player: &Player) {
         "dark" => 2,
         _ => 0,
     });
+    p.set_wallpaper_colors(c.wallpaper_colors);
     apply_theme(ui);
     p.set_kids(!c.allow_explicit);
     p.set_to_end(c.add_to_end);
@@ -100,6 +101,7 @@ pub fn bind(ui: &App, player: &Player) {
         c.allow_explicit = allow;
         c.add_to_end = p.get_to_end();
         c.wave_motion = p.get_wave_motion();
+        c.wallpaper_colors = p.get_wallpaper_colors();
         let crossfade = if p.get_crossfade() { c.crossfade_len() } else { 0 };
         if crossfade != c.crossfade_secs {
             c.crossfade_secs = crossfade;
@@ -257,6 +259,7 @@ pub fn apply_theme(ui: &App) {
         _ => sys::night_mode(),
     };
     ui.global::<T>().set_dark(dark);
+    crate::look::apply(ui, ui.global::<Prof>().get_wallpaper_colors());
 }
 
 fn check_updates(ui: &App) {

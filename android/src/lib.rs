@@ -5,6 +5,7 @@ mod branding;
 mod covers;
 mod download;
 mod home;
+mod look;
 mod media;
 mod mood;
 mod now;
@@ -141,6 +142,7 @@ fn run() -> Result<(), slint::PlatformError> {
     if let Some(top) = sys::status_bar_height() {
         ui.global::<T>().set_top(top);
     }
+    look::draw_wave(&ui);
     let shader = match original::Apk::open_installed() {
         Some(mut apk) => {
             original::register_fonts(&mut apk);

@@ -74,6 +74,8 @@ pub struct Config {
     pub add_to_end: bool,
     /// Пятно «Моей волны» движется. Выключено: анимация всё время тратит процессор.
     pub wave_motion: bool,
+    /// Цвета приложения берутся из обоев телефона.
+    pub wallpaper_colors: bool,
     /// Сколько секунд треки перетекают друг в друга; ноль — без кроссфейда.
     pub crossfade_secs: u32,
     /// Длина кроссфейда с ползунка, запоминается и при выключенном.
@@ -135,6 +137,7 @@ impl Default for Config {
             allow_explicit: true,
             add_to_end: false,
             wave_motion: false,
+            wallpaper_colors: true,
             crossfade_secs: 0,
             crossfade_len: CROSSFADE_SECS,
             window_pos: None,

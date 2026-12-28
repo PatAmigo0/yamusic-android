@@ -41,7 +41,7 @@ component RoundItem inherits Rectangle {
         width: 64px;
         height: 64px;
         border-radius: 32px;
-        background: T.fg.with-alpha(0.06);
+        background: T.c.second;
         Image {
             width: 28px;
             height: 28px;
@@ -983,10 +983,10 @@ export component TimerSheet inherits Sheet {
         width: 253px;
         height: 47px;
         border-radius: 23.5px;
-        background: go.pressed ? #f0d400 : #ffe100;
+        background: T.c.primary;
         Text {
             text: Now.timer-on ? "Остановить" : "Запустить";
-            color: #000;
+            color: T.c.on-primary;
             font-size: 17px;
             font-weight: 500;
         }

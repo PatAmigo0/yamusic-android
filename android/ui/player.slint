@@ -1,31 +1,8 @@
 // Полный плеер, как в мобильном клиенте: обложка или текст, кнопки, исполнитель, похожие
 // треки, плейлисты, таймер и звук. Координаты в dp сняты с оригинала на экране 411 dp.
 
-import { Now, Row, IconButton, SkipIcon, DeviceIcon, CollapseIcon, Cover, TrackRow, T } from "common.slint";
-
-/// Кнопка 72×48 под плеером: повтор, текст, таймер, звук.
-component PillButton inherits Rectangle {
-    in property <image> icon;
-    in property <length> icon-size: 40px;
-    in property <bool> active;
-    in property <bool> dim;
-    callback clicked();
-    width: 72px;
-    height: 48px;
-    border-radius: 24px;
-    background: #ffffff14;
-    border-width: root.active ? 2px : 0;
-    border-color: #ffffffe6;
-    Image {
-        source: root.icon;
-        width: root.icon-size;
-        height: root.icon-size;
-        colorize: root.dim ? #ffffff40 : #ffffffcc;
-    }
-    TouchArea {
-        clicked => { root.clicked(); }
-    }
-}
+import { Now, Row, IconButton, SkipIcon, DeviceIcon, CollapseIcon, Cover, TrackRow, T, FillButton, WaveSeek } from "common.slint";
+import { MiniPlayer } from "mini.slint";
 
 /// Строки текста песни: поющаяся держится на высоте `anchor`, остальные тусклые.
 component LyricsLines inherits Rectangle {
@@ -78,97 +55,22 @@ component LyricsLines inherits Rectangle {
     }
 }
 
-/// Плашка внизу: обложка, название, лайк и пауза, полоса прогресса фоном.
-export component MiniPlayer inherits Rectangle {
-    callback clicked();
-    height: 56px;
-    border-radius: 16px;
-    clip: true;
-    background: #ffffff1f;
-    Rectangle {
-        x: 0;
-        width: parent.width * clamp(Now.progress, 0, 1);
-        background: #ffffff1a;
-    }
-    swipe := TouchArea {
-        property <length> shift: self.pressed ? self.mouse-x - self.pressed-x : 0px;
-        pointer-event(e) => {
-            if e.kind == PointerEventKind.up && abs(self.mouse-x - self.pressed-x) > abs(self.mouse-y - self.pressed-y) {
-                if self.mouse-x - self.pressed-x < -56px {
-                    Now.next();
-                } else if self.mouse-x - self.pressed-x > 56px {
-                    Now.prev();
-                }
-            }
-        }
-        clicked => {
-            if abs(self.mouse-x - self.pressed-x) <= 56px {
-                root.clicked();
-            }
-        }
-    }
-    Rectangle {
-        x: 0;
-        width: parent.width - 96px;
-        height: parent.height;
-        clip: true;
-        Rectangle {
-            x: swipe.shift;
-            animate x { duration: swipe.pressed ? 0ms : 200ms; }
-            width: parent.width;
-            height: parent.height;
-            Cover {
-                x: 8px;
-                y: 8px;
-                width: 40px;
-                height: 40px;
-                source: Now.cover;
-            }
-            Text {
-                x: 56px;
-                y: 8.8px;
-                width: parent.width - 56px;
-                text: Now.title;
-                color: #fff;
-                font-size: 17px;
-                font-weight: 500;
-                overflow: elide;
-            }
-            Text {
-                x: 56px;
-                y: 30.9px;
-                width: parent.width - 56px;
-                text: Now.artists;
-                color: #ffffff80;
-                font-size: 14px;
-                overflow: elide;
-            }
-        }
-    }
-    IconButton {
-        x: parent.width - 90px;
-        y: 4px;
-        width: 44px;
-        label: Now.liked ? "Убрать из «Мне нравится»" : "Нравится";
-        icon: Now.liked ? Now.icons.liked : Now.icons.like;
-        tint: Now.liked ? #ff0 : #fff;
-        clicked => { Now.like(); }
-    }
-    IconButton {
-        x: parent.width - 48px;
-        y: 4px;
-        label: Now.playing ? "Пауза" : "Слушать";
-        icon: Now.playing ? Now.icons.pause : Now.icons.play;
-        icon-size: 28px;
-        clicked => { Now.play-pause(); }
-    }
-}
-
 export component Player inherits Rectangle {
     in-out property <bool> open;
     in-out property <bool> lyrics-full;
     in-out property <bool> queue-open;
     changed queue-open => { Now.queue-toggled(root.queue-open); }
+    // У следующего трека текста может не быть: закрытый им экран не должен всплыть потом.
+    property <bool> has-lyrics: Now.has-lyrics;
+    changed has-lyrics => {
+        if !self.has-lyrics {
+            root.lyrics-full = false;
+        }
+    }
+    // Главная кнопка и включённые кнопки светятся оттенком обложки.
+    property <color> tint: T.tint(Now.bg);
+    property <color> ink: T.ink(Now.bg);
+    property <color> soft: #ffffff24;
     in property <length> bottom-inset;
     // Насколько плеер утянули вниз и тянут ли сейчас.
     in property <length> drag;
@@ -248,14 +150,17 @@ export component Player inherits Rectangle {
                 height: flick.content-height;
 
                 if !Now.lyrics-mode || !Now.has-lyrics: Cover {
-                    x: root.side + flip.shift;
-                    y: root.art-y;
-                    width: root.art-size;
-                    height: root.art-size;
+                    // На паузе обложка чуть меньше.
+                    property <float> rest: Now.playing || Now.loading ? 0 : 0.045;
+                    animate rest { duration: T.smooth; easing: ease-out; }
+                    x: root.side + flip.shift + root.art-size * self.rest;
+                    y: root.art-y + root.art-size * self.rest;
+                    width: root.art-size * (1 - 2 * self.rest);
+                    height: self.width;
                     animate x { duration: flip.swiping ? 0ms : 200ms; }
                     opacity: 1 - min(0.6, abs(flip.shift) / root.art-size);
                     source: Now.cover-big;
-                    radius: 12px;
+                    radius: T.round-sheet;
                     // Быстрый свайп короче задержки EdgeSwipeGuard: TouchArea ловит up сразу после replay.
                     TouchArea {
                         pointer-event(e) => {
@@ -274,7 +179,7 @@ export component Player inherits Rectangle {
                 y: root.art-y;
                 width: root.art-size;
                 height: root.art-size;
-                border-radius: 12px;
+                border-radius: T.round-sheet;
                 background: #ffffff14;
                 clip: true;
                 LyricsLines {
@@ -390,138 +295,145 @@ export component Player inherits Rectangle {
                     clicked => { root.open-menu(); }
                 }
 
-                // Перемотка: тонкая полоса, кружок на позиции, время по краям.
-                seek := TouchArea {
-                    property <float> drag: clamp(self.mouse-x / self.width, 0, 1);
-                    property <float> shown: self.pressed ? self.drag : Now.progress;
+                // Перемотка: сыгранное волной, время по краям.
+                WaveSeek {
                     x: root.side;
-                    y: 88px;
+                    y: 86px;
                     width: controls.width - 2 * root.side;
-                    height: 40px;
-                    Rectangle {
-                        y: 15.4px;
-                        height: 1.6px;
-                        border-radius: 0.8px;
-                        background: #ffffff33;
-                    }
-                    Rectangle {
-                        x: 0;
-                        y: 15.4px;
-                        width: parent.width * seek.shown;
-                        height: 1.6px;
-                        background: #fff;
-                    }
-                    Rectangle {
-                        x: parent.width * seek.shown - self.width / 2;
-                        y: 16.2px - self.height / 2;
-                        width: seek.pressed ? 14px : 10px;
-                        height: self.width;
-                        border-radius: self.width / 2;
-                        background: #fff;
-                    }
-                    pointer-event(e) => {
-                        if e.kind == PointerEventKind.up {
-                            Now.seek(self.drag);
-                        }
-                    }
+                    progress: Now.progress;
+                    moving: Now.playing;
+                    ink: root.tint;
+                    seek(at) => { Now.seek(at); }
                 }
                 Text {
                     x: root.side;
-                    y: 109.9px;
+                    y: 120px;
                     text: Now.position-text;
                     color: #ffffff80;
                     font-size: 14px;
                 }
                 Text {
                     x: controls.width - root.side - self.width;
-                    y: 109.9px;
+                    y: 120px;
                     text: Now.duration-text;
                     color: #ffffff80;
                     font-size: 14px;
                 }
 
-                IconButton {
-                    x: 16.8px;
-                    y: 150.7px;
-                    label: "Не нравится";
-                    icon: Now.icons.dislike;
-                    tint: #ffffffcc;
-                    clicked => { Now.dislike(); }
-                }
-                TouchArea {
-                    x: controls.width / 2 - 83.8px - 12px;
-                    y: 150.7px;
-                    width: 48px;
-                    height: 48px;
-                    SkipIcon {
-                        width: 30px;
-                        height: 30px;
+                // Соседние кнопки уступают место нажатой.
+                buttons := HorizontalLayout {
+                    x: root.side;
+                    y: 146px;
+                    width: controls.width - 2 * root.side;
+                    height: 72px;
+                    spacing: 8px;
+                    property <length> grow: 14px;
+                    property <length> skip: (self.width - 2 * 48px - 4 * self.spacing) * 0.29;
+                    FillButton {
+                        y: 12px;
+                        label: "Не нравится";
+                        icon: Now.icons.dislike;
+                        fill: transparent;
+                        ink: #ffffffcc;
+                        clicked => { Now.dislike(); }
                     }
-                    clicked => { Now.prev(); }
-                }
-                Rectangle {
-                    x: (controls.width - 64px) / 2;
-                    y: 142.3px;
-                    width: 64px;
-                    height: 64px;
-                    border-radius: 32px;
-                    background: play-ta.pressed ? #e6e600 : #ff0;
-                    Image {
-                        source: Now.playing ? Now.icons.pause : Now.icons.play;
-                        width: 32px;
-                        height: 32px;
-                        colorize: #000;
+                    prev := FillButton {
+                        width: buttons.skip + (self.pressed ? buttons.grow : play.pressed ? -buttons.grow / 2 : 0px);
+                        animate width { duration: 200ms; easing: ease-out; }
+                        height: 72px;
+                        label: "Предыдущий трек";
+                        fill: root.soft;
+                        ink: #fff;
+                        round: 24px;
+                        SkipIcon {
+                            width: 28px;
+                            height: 28px;
+                        }
+                        clicked => { Now.prev(); }
                     }
-                    play-ta := TouchArea {
+                    play := FillButton {
+                        horizontal-stretch: 1;
+                        width: buttons.width - 2 * 48px - 4 * buttons.spacing - prev.width - next.width;
+                        height: 72px;
+                        label: Now.playing ? "Пауза" : "Слушать";
+                        icon: Now.playing ? Now.icons.pause : Now.icons.play;
+                        icon-size: 34px;
+                        round: Now.playing ? 24px : 36px;
+                        fill: root.tint;
+                        ink: root.ink;
                         clicked => { Now.play-pause(); }
                     }
-                }
-                TouchArea {
-                    x: controls.width / 2 + 60.2px - 12px;
-                    y: 150.7px;
-                    width: 48px;
-                    height: 48px;
-                    SkipIcon {
-                        width: 30px;
-                        height: 30px;
-                        forward: true;
+                    next := FillButton {
+                        width: buttons.skip + (self.pressed ? buttons.grow : play.pressed ? -buttons.grow / 2 : 0px);
+                        animate width { duration: 200ms; easing: ease-out; }
+                        height: 72px;
+                        label: "Следующий трек";
+                        fill: root.soft;
+                        ink: #fff;
+                        round: 24px;
+                        SkipIcon {
+                            width: 28px;
+                            height: 28px;
+                            forward: true;
+                        }
+                        clicked => { Now.next(); }
                     }
-                    clicked => { Now.next(); }
-                }
-                IconButton {
-                    x: controls.width - 63.6px;
-                    y: 150.7px;
-                    label: Now.liked ? "Убрать из «Мне нравится»" : "Нравится";
-                    icon: Now.liked ? Now.icons.liked : Now.icons.like;
-                    tint: Now.liked ? #ff0 : #ffffffcc;
-                    clicked => { Now.like(); }
+                    FillButton {
+                        y: 12px;
+                        label: Now.liked ? "Убрать из «Мне нравится»" : "Нравится";
+                        icon: Now.liked ? Now.icons.liked : Now.icons.like;
+                        on: Now.liked;
+                        fill: Now.liked ? root.tint : transparent;
+                        ink: Now.liked ? root.ink : #ffffffcc;
+                        clicked => { Now.like(); }
+                    }
                 }
 
-                PillButton {
+                // Повтор, текст и перемешивание стоят одной группой.
+                HorizontalLayout {
                     x: root.side;
-                    y: 246.3px;
-                    icon: Now.repeat == 2 ? Now.icons.repeat-one : Now.icons.repeat;
-                    active: Now.repeat != 0;
-                    clicked => { Now.toggle-repeat(); }
-                }
-                PillButton {
-                    x: (controls.width - 72px) / 2;
-                    y: 246.3px;
-                    icon: Now.icons.lyrics;
-                    dim: !Now.has-lyrics;
-                    active: Now.has-lyrics && Now.lyrics-mode;
-                    clicked => {
-                        if Now.has-lyrics {
-                            Now.lyrics-mode = !Now.lyrics-mode;
+                    y: 242px;
+                    width: controls.width - 2 * root.side;
+                    height: 52px;
+                    spacing: 4px;
+                    FillButton {
+                        width: (parent.width - 8px) / 3;
+                        height: 52px;
+                        label: Now.repeat == 2 ? "Повтор трека" : Now.repeat == 1 ? "Повтор списка" : "Без повтора";
+                        icon: Now.repeat == 2 ? Now.icons.repeat-one : Now.icons.repeat;
+                        icon-size: 38px;
+                        round: Now.repeat != 0 ? 26px : 14px;
+                        fill: Now.repeat != 0 ? root.tint : root.soft;
+                        ink: Now.repeat != 0 ? root.ink : #ffffffcc;
+                        clicked => { Now.toggle-repeat(); }
+                    }
+                    FillButton {
+                        property <bool> shown: Now.has-lyrics && Now.lyrics-mode;
+                        width: (parent.width - 8px) / 3;
+                        height: 52px;
+                        label: "Текст песни";
+                        icon: Now.icons.lyrics;
+                        icon-size: 38px;
+                        round: self.shown ? 26px : 14px;
+                        fill: self.shown ? root.tint : root.soft;
+                        ink: self.shown ? root.ink : Now.has-lyrics ? #ffffffcc : #ffffff40;
+                        clicked => {
+                            if Now.has-lyrics {
+                                Now.lyrics-mode = !Now.lyrics-mode;
+                            }
                         }
                     }
-                }
-                PillButton {
-                    x: controls.width - root.side - 72px;
-                    y: 246.3px;
-                    icon: Now.shuffle ? Now.icons.shuffle-on : Now.icons.shuffle;
-                    active: Now.shuffle;
-                    clicked => { Now.toggle-shuffle(); }
+                    FillButton {
+                        width: (parent.width - 8px) / 3;
+                        height: 52px;
+                        label: "Вперемешку";
+                        icon: Now.shuffle ? Now.icons.shuffle-on : Now.icons.shuffle;
+                        icon-size: 38px;
+                        round: Now.shuffle ? 26px : 14px;
+                        fill: Now.shuffle ? root.tint : root.soft;
+                        ink: Now.shuffle ? root.ink : #ffffffcc;
+                        clicked => { Now.toggle-shuffle(); }
+                    }
                 }
             }
 
@@ -531,7 +443,7 @@ export component Player inherits Rectangle {
                 y: root.base + 326.3px;
                 width: root.w;
                 height: 64.8px;
-                border-radius: 16px;
+                border-radius: T.round-card;
                 clip: true;
                 background: @linear-gradient(170deg, #ffffff40 0%, #ffffff1f 45%, #ffffff47 100%);
                 Rectangle {
@@ -589,7 +501,7 @@ export component Player inherits Rectangle {
                     x: root.side + i * (root.card-w + 8px);
                     width: root.card-w;
                     height: root.card-h;
-                    border-radius: 16px;
+                    border-radius: T.round-sheet;
                     clip: true;
                     background: card.color;
                     Image {
@@ -652,7 +564,7 @@ export component Player inherits Rectangle {
                             width: 24px;
                             height: 24px;
                             source: card.liked ? Now.icons.liked : Now.icons.like;
-                            colorize: card.liked ? #ff0 : #fff;
+                            colorize: card.liked ? root.tint : #fff;
                         }
                         TouchArea {
                             clicked => { Now.like-artist(i); }
@@ -757,19 +669,28 @@ export component Player inherits Rectangle {
                 }
             }
 
-            PillButton {
-                x: body.width / 2 - 107px;
+            FillButton {
+                x: body.width / 2 - 80px;
                 y: root.buttons-y;
+                width: 78px;
+                height: 52px;
+                label: "Таймер сна";
                 icon: Now.icons.timer;
-                icon-size: 24px;
-                active: Now.timer-on;
+                round: Now.timer-on ? 26px : 14px;
+                fill: Now.timer-on ? root.tint : root.soft;
+                ink: Now.timer-on ? root.ink : #ffffffcc;
                 clicked => { root.open-timer(); }
             }
-            PillButton {
-                x: body.width / 2 + 35.4px;
+            FillButton {
+                x: body.width / 2 + 2px;
                 y: root.buttons-y;
+                width: 78px;
+                height: 52px;
+                label: "Качество звука";
                 icon: Now.icons.sound;
-                icon-size: 24px;
+                round: 14px;
+                fill: root.soft;
+                ink: #ffffffcc;
                 clicked => { root.open-quality(); }
             }
         }
@@ -777,6 +698,10 @@ export component Player inherits Rectangle {
     }
 
     if root.mini && !(root.lyrics-full && Now.has-lyrics) && !root.queue-open: MiniPlayer {
+        fill: Now.bg.mix(#ffffff, 82%);
+        ink: #fff;
+        button: root.tint;
+        button-ink: root.ink;
         x: (root.width - self.width) / 2;
         y: root.height - max(104px, 56px + root.bottom-inset + 16px);
         width: min(root.width - 32px, 680px);
@@ -830,6 +755,10 @@ export component Player inherits Rectangle {
             }
         }
         MiniPlayer {
+            fill: Now.bg.mix(#ffffff, 82%);
+            ink: #fff;
+            button: root.tint;
+            button-ink: root.ink;
             x: (root.width - self.width) / 2;
             y: root.height - max(104px, 56px + root.bottom-inset + 16px);
             width: min(root.width - 32px, 680px);
@@ -919,6 +848,14 @@ export component Player inherits Rectangle {
     }
 
     // Шапка остаётся на месте, лента едет под ней.
+    // Под шапкой прокрученное не должно просвечивать.
+    Rectangle {
+        y: 0;
+        height: root.header-y + 64px;
+        background: @linear-gradient(180deg, Now.bg 0%, Now.bg 70%, Now.bg.transparentize(1) 100%);
+        opacity: flick.content-y < -24px && !root.queue-open && !(root.lyrics-full && Now.has-lyrics) ? 1 : 0;
+        animate opacity { duration: T.quick; }
+    }
     IconButton {
         x: 0;
         y: root.header-y;

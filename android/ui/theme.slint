@@ -1,0 +1,57 @@
+// Цвета, скругления и движение: одни на всё приложение. Роли цветов из Material 3.
+
+/// Одна палитра, светлая или тёмная. Собирается в look.rs из обоев или из запасных цветов.
+export struct Palette {
+    primary: color,
+    on-primary: color,
+    // Мягкая заливка того же цвета: крупные кнопки и выбранное.
+    box: color,
+    on-box: color,
+    // Спокойная заливка: вкладки, второстепенные кнопки.
+    second: color,
+    on-second: color,
+    bg: color,
+    sheet: color,
+    card: color,
+    high: color,
+    fg: color,
+    line: color,
+}
+
+export global T {
+    in property <string> display-font: "YS Display";
+    in property <bool> dark;
+    in property <Palette> day;
+    in property <Palette> night;
+    out property <Palette> c: root.dark ? root.night : root.day;
+
+    // Высота статус-бара: окно лежит под ним.
+    in property <length> top: 52px;
+    // Высота системной навигации снизу.
+    in-out property <length> bottom;
+    // Волна для полосы проигрывания: контур шириной wave-width.
+    in property <string> wave;
+    in property <length> wave-width;
+
+    out property <color> bg: root.c.bg;
+    out property <color> fg: root.c.fg;
+    out property <color> card: root.c.card;
+    out property <color> line: root.c.line;
+    out property <color> strong: root.c.primary;
+    out property <color> mini: root.c.high;
+    out property <color> sheet: root.c.sheet;
+
+    // Плеер красится под обложку: светлый оттенок для главной кнопки, тёмный для значка на ней.
+    public pure function tint(cover: color) -> color {
+        return cover.mix(#ffffff, 22%);
+    }
+    public pure function ink(cover: color) -> color {
+        return cover.mix(#000000, 35%);
+    }
+
+    out property <length> round-cover: 12px;
+    out property <length> round-card: 24px;
+    out property <length> round-sheet: 28px;
+    out property <duration> quick: 150ms;
+    out property <duration> smooth: 300ms;
+}

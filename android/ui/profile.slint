@@ -1,6 +1,6 @@
 // Профиль, настройки и «О приложении», сняты с мобильного клиента.
 
-import { Icons, Now, Sheet, QualityOption, T } from "common.slint";
+import { Icons, Now, Sheet, QualityOption, T, Toggle, Press, TextButton } from "common.slint";
 
 export global Prof {
     // 0 закрыт, 1 профиль, 2 настройки, 3 качество звука, 4 эквалайзер.
@@ -19,6 +19,7 @@ export global Prof {
     in-out property <bool> less-ai;
     in-out property <bool> to-end;
     in-out property <bool> wave-motion;
+    in-out property <bool> wallpaper-colors;
     in-out property <bool> crossfade;
     in-out property <bool> updates;
     in-out property <bool> eq-on;
@@ -88,78 +89,84 @@ component Chevron inherits Path {
     commands: "M9.5 5.5l6.5 6.5-6.5 6.5";
 }
 
-component Toggle inherits Rectangle {
-    in property <bool> on;
-    width: 52px;
-    height: 32px;
-    border-radius: 16px;
-    background: root.on ? T.strong : T.bg;
-    border-width: root.on ? 0 : 2.5px;
-    border-color: T.strong;
-    Rectangle {
-        x: root.on ? root.width - 28px : 7.6px;
-        width: root.on ? 24px : 16.8px;
-        height: self.width;
-        border-radius: self.width / 2;
-        background: root.on ? T.bg : T.strong;
-        animate x, width { duration: 150ms; }
-    }
-}
-
 // Справа: 0 стрелка, 1 переключатель, 2 внешняя ссылка.
+// Строки одной группы стоят почти вплотную, скруглены сильнее её верх и низ.
 component SetRow inherits Rectangle {
     in property <Icons> icons;
     in property <string> title;
     in property <string> text;
     in property <int> kind;
     in property <bool> on;
+    in property <bool> first;
+    in property <bool> last;
     callback clicked();
-    height: max(56px, lay.preferred-height + 36px);
-    lay := VerticalLayout {
+    height: max(64px, lay.preferred-height + 32px) + (root.last ? 0px : 3px);
+    accessible-role: button;
+    accessible-label: root.title + (root.kind != 1 ? "" : root.on ? ", включено" : ", выключено");
+    accessible-action-default => { root.clicked(); }
+    Rectangle {
         x: 16px;
-        y: (root.height - self.preferred-height) / 2;
-        width: root.width - (root.kind == 1 ? 100px : 72px);
-        height: self.preferred-height;
-        Text {
-            text: root.title;
-            color: T.fg;
-            font-size: 17px;
-            wrap: word-wrap;
+        y: 0;
+        width: root.width - 32px;
+        height: root.height - (root.last ? 0px : 3px);
+        border-top-left-radius: root.first ? T.round-card : 6px;
+        border-top-right-radius: root.first ? T.round-card : 6px;
+        border-bottom-left-radius: root.last ? T.round-card : 6px;
+        border-bottom-right-radius: root.last ? T.round-card : 6px;
+        clip: true;
+        background: T.card;
+        Press { pressed: ta.pressed; }
+        lay := VerticalLayout {
+            x: 20px;
+            y: (parent.height - self.preferred-height) / 2;
+            width: parent.width - (root.kind == 1 ? 108px : 76px);
+            height: self.preferred-height;
+            spacing: 2px;
+            Text {
+                text: root.title;
+                color: T.fg;
+                font-size: 17px;
+                font-weight: 500;
+                wrap: word-wrap;
+            }
+            if root.text != "": Text {
+                text: root.text;
+                color: T.fg.with-alpha(0.62);
+                font-size: 14px;
+                wrap: word-wrap;
+            }
         }
-        if root.text != "": Text {
-            text: root.text;
-            color: T.fg.with-alpha(0.48);
-            font-size: 15px;
-            wrap: word-wrap;
+        if root.kind == 1: Toggle {
+            x: parent.width - 16px - self.width;
+            on: root.on;
         }
-    }
-    if root.kind == 1: Toggle {
-        x: root.width - 16px - self.width;
-        on: root.on;
-    }
-    if root.kind == 0: Chevron {
-        x: root.width - 34px;
-    }
-    if root.kind == 2: Image {
-        x: root.width - 41px;
-        width: 24px;
-        height: 24px;
-        source: root.icons.open;
-        colorize: T.fg.with-alpha(0.30);
-    }
-    TouchArea {
-        clicked => { root.clicked(); }
+        if root.kind == 0: Chevron {
+            x: parent.width - 40px;
+        }
+        if root.kind == 2: Image {
+            x: parent.width - 42px;
+            width: 24px;
+            height: 24px;
+            source: root.icons.open;
+            colorize: T.fg.with-alpha(0.45);
+        }
+        ta := TouchArea {
+            clicked => { root.clicked(); }
+        }
     }
 }
 
-component Section inherits Text {
-    height: 72px;
-    vertical-alignment: bottom;
-    x: 16px;
-    color: T.fg;
-    font-family: T.display-font;
-    font-weight: 800;
-    font-size: 24px;
+component Section inherits Rectangle {
+    in property <string> text;
+    height: 52px;
+    Text {
+        x: 32px;
+        y: 24px;
+        text: root.text;
+        color: T.c.primary;
+        font-size: 14px;
+        font-weight: 700;
+    }
 }
 
 component ThemeCard inherits Rectangle {
@@ -170,10 +177,10 @@ component ThemeCard inherits Rectangle {
     in property <bool> selected;
     callback clicked();
     height: 116px;
-    border-radius: 14px;
-    background: T.card;
-    border-width: root.selected ? 2.6px : 0;
-    border-color: T.strong;
+    border-radius: root.selected ? T.round-sheet : 16px;
+    animate border-radius { duration: 200ms; easing: ease-out; }
+    background: root.selected ? T.c.box : T.card;
+    animate background { duration: T.quick; }
     Image {
         y: 16px;
         width: 64px;
@@ -220,8 +227,9 @@ component ThemeCard inherits Rectangle {
     Text {
         y: 83px;
         text: root.title;
-        color: T.fg;
-        font-size: 17px;
+        color: root.selected ? T.c.on-box : T.fg;
+        font-size: 16px;
+        font-weight: 500;
     }
     TouchArea {
         clicked => { root.clicked(); }
@@ -377,8 +385,11 @@ component ProfilePage inherits Rectangle {
         content-width: self.width;
         content-height: 372px;
         Rectangle {
+            x: 16px;
             y: 0px;
+            width: parent.width - 32px;
             height: 112px;
+            border-radius: T.round-sheet;
             background: @linear-gradient(160deg, #172430 0%, #1f1a28 55%, #210d17 100%);
             Rectangle {
                 x: 21.7px;
@@ -408,7 +419,7 @@ component ProfilePage inherits Rectangle {
             Text {
                 x: 102px;
                 y: 34px;
-                width: profile-scroll.width - 118px;
+                width: profile-scroll.width - 150px;
                 text: Prof.name;
                 color: #fff;
                 font-size: 22px;
@@ -418,7 +429,7 @@ component ProfilePage inherits Rectangle {
             Text {
                 x: 102px;
                 y: 60px;
-                width: profile-scroll.width - 118px;
+                width: profile-scroll.width - 150px;
                 text: Prof.login;
                 color: #ffffffcc;
                 font-size: 16px;
@@ -430,7 +441,8 @@ component ProfilePage inherits Rectangle {
             y: 128px;
             width: profile-scroll.width - 32px;
             height: 4 * 56px;
-            border-radius: 14px;
+            border-radius: T.round-card;
+            clip: true;
             background: T.card;
             VerticalLayout {
                 MenuRow {
@@ -470,6 +482,7 @@ component SettingsPage inherits Screen {
         SetRow {
             icons: root.icons;
             title: "Качество звука";
+            first: true;
             text: ["Автоматическое", "Превосходное", "Оптимальное", "Экономичное"][Now.quality];
             clicked => { Prof.screen = 3; }
         }
@@ -482,6 +495,7 @@ component SettingsPage inherits Screen {
         SetRow {
             icons: root.icons;
             title: "Меньше ИИ";
+            last: true;
             text: "В рекомендациях будет реже встречаться музыка, созданная с помощью ИИ";
             kind: 1;
             on: Prof.less-ai;
@@ -494,6 +508,8 @@ component SettingsPage inherits Screen {
         SetRow {
             icons: root.icons;
             title: "Ограничить контент для детей";
+            first: true;
+            last: true;
             text: "Музыка, подкасты и книги с пометкой 18+ не будут включаться";
             kind: 1;
             on: Prof.kids;
@@ -504,9 +520,9 @@ component SettingsPage inherits Screen {
         }
         Section { text: "Тема оформления"; }
         Rectangle {
-            height: 132px;
+            height: 128px;
             HorizontalLayout {
-                y: 16px;
+                y: 0px;
                 height: 116px;
                 padding-left: 16px;
                 padding-right: 16px;
@@ -545,7 +561,20 @@ component SettingsPage inherits Screen {
         }
         SetRow {
             icons: root.icons;
+            title: "Цвета из обоев";
+            first: true;
+            text: "Без них приложение жёлтое, как Яндекс Музыка";
+            kind: 1;
+            on: Prof.wallpaper-colors;
+            clicked => {
+                Prof.wallpaper-colors = !Prof.wallpaper-colors;
+                Prof.changed();
+            }
+        }
+        SetRow {
+            icons: root.icons;
             title: "Движение волны";
+            last: true;
             text: "Фон «Моей волны» плавно переливается. Расходует больше заряда";
             kind: 1;
             on: Prof.wave-motion;
@@ -554,11 +583,12 @@ component SettingsPage inherits Screen {
                 Prof.changed();
             }
         }
-        Rectangle { height: 19px; }
         Section { text: "Коллекция"; }
         SetRow {
             icons: root.icons;
             title: "Добавлять треки в конец плейлиста";
+            first: true;
+            last: true;
             kind: 1;
             on: Prof.to-end;
             clicked => {
@@ -570,6 +600,8 @@ component SettingsPage inherits Screen {
         SetRow {
             icons: root.icons;
             title: "Плавный переход между треками";
+            first: true;
+            last: true;
             text: "Конец трека затихает, а следующий звучит поверх него";
             kind: 1;
             on: Prof.crossfade;
@@ -582,6 +614,7 @@ component SettingsPage inherits Screen {
         SetRow {
             icons: root.icons;
             title: "Сообщать о новинках";
+            first: true;
             text: "Напомним, когда выйдет новая версия приложения";
             kind: 1;
             on: Prof.updates;
@@ -605,6 +638,7 @@ component SettingsPage inherits Screen {
         SetRow {
             icons: root.icons;
             title: "Справка";
+            last: true;
             kind: 2;
             clicked => { Prof.link("help"); }
         }
@@ -653,11 +687,13 @@ component EqPage inherits Screen {
     in property <Icons> icons;
     title: "Эквалайзер";
     back => { Prof.back(); }
-    content-height: 56px + 60px + 300px;
+    content-height: 64px + 64px + 300px;
     SetRow {
         y: 0;
         icons: root.icons;
         title: "Включить эквалайзер";
+        first: true;
+        last: true;
         kind: 1;
         on: Prof.eq-on;
         clicked => {
@@ -666,7 +702,7 @@ component EqPage inherits Screen {
         }
     }
     Flickable {
-        y: 68px;
+        y: 80px;
         height: 40px;
         content-width: chips.preferred-width;
         chips := HorizontalLayout {
@@ -675,12 +711,14 @@ component EqPage inherits Screen {
             spacing: 8px;
             for p[i] in Prof.eq-presets: Rectangle {
                 width: label.preferred-width + 32px;
-                border-radius: 20px;
-                background: Prof.eq-preset == i ? T.strong : T.card;
+                border-radius: Prof.eq-preset == i ? 20px : 12px;
+                animate border-radius { duration: 200ms; easing: ease-out; }
+                background: Prof.eq-preset == i ? T.c.primary : T.c.second;
                 label := Text {
                     text: p;
-                    color: Prof.eq-preset == i ? T.bg : T.fg;
+                    color: Prof.eq-preset == i ? T.c.on-primary : T.c.on-second;
                     font-size: 15px;
+                    font-weight: 600;
                 }
                 TouchArea {
                     clicked => { Prof.eq-pick(i); }
@@ -690,7 +728,7 @@ component EqPage inherits Screen {
     }
     HorizontalLayout {
         x: 16px;
-        y: 132px;
+        y: 144px;
         width: root.width - 32px;
         height: 270px;
         alignment: space-between;

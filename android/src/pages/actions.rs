@@ -220,6 +220,16 @@ pub(super) fn action(b: usize, n: i32) {
                 }
             }
             (2, _) if d.is_playing(&s.player.state()) => s.player.send(Cmd::PlayPause),
+            (7, _) => {
+                let now = s.player.state();
+                if d.is_playing(&now) {
+                    return s.player.send(Cmd::Shuffle(!now.shuffle));
+                }
+                let tracks = d.tracks().to_vec();
+                let (kind, id, title) = s.list_source();
+                s.player.send(Cmd::Shuffle(true));
+                s.play(tracks, random_below(d.tracks().len()), kind, id, title);
+            }
             (_, Entity::Artist(id)) if block.kind == WAVE || n == 2 => {
                 let name = d.title.clone();
                 s.player.send(Cmd::Wave(Source::Seed { station: format!("artist:{id}"), header: "Моя волна по исполнителю".into(), title: name }));
@@ -290,4 +300,11 @@ pub(super) fn action(b: usize, n: i32) {
             _ => {}
         }
     });
+}
+
+/// Случайный номер меньше `n`: с какого трека начать вперемешку.
+fn random_below(n: usize) -> usize {
+    use std::hash::{BuildHasher, Hasher};
+    let roll = std::collections::hash_map::RandomState::new().build_hasher().finish();
+    (roll % n.max(1) as u64) as usize
 }

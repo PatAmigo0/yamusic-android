@@ -1,54 +1,61 @@
 // Фон «Моей волны» рисует OpenGL под прозрачным окном.
 
-import { Icons, WheelCard, Row, ArtistCard, DeviceRow, Now, Cover, T } from "common.slint";
+import { Icons, WheelCard, Row, ArtistCard, DeviceRow, Now, Cover, T, Palette, Press, TextButton, FillButton } from "common.slint";
 import { Player } from "player.slint";
 import { MenuSheet, QualitySheet, DevicesSheet, TimerSheet, TrackSheet, PickSheet, ArtistsSheet, AboutSheet, SortSheet } from "sheets.slint";
 import { Prof, ProfileScreens, AboutPage, LogoutSheet } from "profile.slint";
-import { Pages, PageView, MiniPlayer, PCard, PRow, PBlock, PPage } from "pages.slint";
+import { Pages, PageView, PCard, PRow, PBlock, PPage } from "pages.slint";
+import { MiniPlayer } from "mini.slint";
 
-export { Icons, WheelCard, Row, ArtistCard, DeviceRow, Now, Pages, PCard, PRow, PBlock, PPage, Prof, T }
+export { Icons, WheelCard, Row, ArtistCard, DeviceRow, Now, Pages, PCard, PRow, PBlock, PPage, Prof, T, Palette }
 
 component TabIcon inherits Rectangle {
     in property <image> icon;
     in property <string> label;
     in property <color> tint;
+    in property <color> pill;
     in property <bool> rail;
     in property <bool> selected;
-    // На телефоне ячейка шире иконки: четверть панели и все 64 dp (#324).
+    // Ячейка шире иконки: четверть панели и вся её высота (#324).
     in property <length> cell-width: 48px;
     in property <length> cell-height: 48px;
     callback clicked();
 
     width: root.rail ? 80px : root.cell-width;
     height: root.rail ? 60px : root.cell-height;
-    accessible-role: button;
+    accessible-role: tab;
     accessible-label: root.label;
+    accessible-item-selected: root.selected;
     accessible-action-default => { root.clicked(); }
 
-    if root.rail && root.selected: Rectangle {
-        y: 4px;
-        width: 52px;
+    property <length> icon-y: root.rail ? 4px : 10px;
+    Rectangle {
+        y: root.icon-y;
+        width: root.selected ? 60px : ta.pressed ? 48px : 32px;
         height: 32px;
         border-radius: 16px;
-        background: root.tint.with-alpha(0.14);
+        background: root.pill;
+        opacity: root.selected ? 1 : ta.pressed ? 0.5 : 0;
+        animate width, opacity { duration: 200ms; easing: ease-out; }
     }
     Image {
         source: root.icon;
-        y: root.rail ? 8px : (parent.height - self.height) / 2;
+        y: root.icon-y + 4px;
         width: 24px;
         height: 24px;
         colorize: root.tint;
     }
-    if root.rail: Text {
-        y: 37px;
+    Text {
+        y: root.icon-y + 35px;
         width: parent.width;
         height: 18px;
         text: root.label;
         color: root.tint;
-        font-size: 11px;
+        font-size: root.rail ? 11px : 12px;
+        font-weight: root.selected ? 700 : 500;
         horizontal-alignment: center;
     }
-    TouchArea {
+    ta := TouchArea {
         clicked => { root.clicked(); }
     }
 }
@@ -112,40 +119,24 @@ component LoginScreen inherits Rectangle {
                     }
                 }
             }
-            Rectangle {
-                height: 56px;
-                border-radius: 28px;
-                background: open-ta.pressed ? #e6e600 : #ff0;
-                Text {
-                    text: root.failed ? "Получить новый код" : "Открыть ya.ru/device";
-                    color: #000;
-                    font-size: 17px;
-                    font-weight: 500;
-                }
-                open-ta := TouchArea {
-                    clicked => {
-                        if root.failed {
-                            root.retry();
-                        } else {
-                            root.copy-code();
-                            root.open-login();
-                        }
+            TextButton {
+                fill: #ff0;
+                ink: #000;
+                text: root.failed ? "Получить новый код" : "Открыть ya.ru/device";
+                clicked => {
+                    if root.failed {
+                        root.retry();
+                    } else {
+                        root.copy-code();
+                        root.open-login();
                     }
                 }
             }
-            if root.code != "": Rectangle {
-                height: 56px;
-                border-radius: 28px;
-                background: copy-ta.pressed ? #ffffff33 : #ffffff1a;
-                Text {
-                    text: root.copied ? "Код скопирован" : "Скопировать код";
-                    color: #fff;
-                    font-size: 17px;
-                    font-weight: 500;
-                }
-                copy-ta := TouchArea {
-                    clicked => { root.copy-code(); }
-                }
+            if root.code != "": TextButton {
+                fill: #ffffff1f;
+                ink: #fff;
+                text: root.copied ? "Код скопирован" : "Скопировать код";
+                clicked => { root.copy-code(); }
             }
         }
     }
@@ -207,9 +198,10 @@ export component App inherits EdgeSwipeGuard {
     init => { T.bottom = root.bottom-inset; }
     out property <length> wave-shift: root.wide-wave ? root.rail-width + min(600px, (root.width - root.rail-width) * 0.52) / 2 - root.width / 2 : 0px;
     property <length> rail-width: root.rail ? 88px : 0px;
-    // Вкладки 64 dp и системная навигация под ними: полоска жестов или три кнопки (#96).
-    property <length> nav-height: (root.rail ? 0px : 64px) + root.safe-area-insets.bottom;
-    property <length> page-bottom: root.nav-height + (Now.has-track ? 84px : 16px);
+    // Вкладки и системная навигация под ними: полоска жестов или три кнопки (#96).
+    property <length> tabs-height: 72px;
+    property <length> nav-height: (root.rail ? 0px : root.tabs-height) + root.safe-area-insets.bottom;
+    property <length> page-bottom: root.nav-height + (Now.has-track ? 88px : 16px);
     in property <string> login-code;
     in property <string> login-hint;
     in property <bool> login-failed;
@@ -343,8 +335,9 @@ export component App inherits EdgeSwipeGuard {
                 y: wave.play-y;
                 width: wave.art-size;
                 height: wave.art-size;
-                border-radius: self.width / 2;
-                background: play-ta.pressed ? #e6e600 : #ff0;
+                border-radius: play-ta.pressed ? self.width * 0.3 : self.width / 2;
+                animate border-radius { duration: 200ms; easing: ease-out; }
+                background: #ff0;
                 Image {
                     source: Now.playing ? root.icons.pause : root.icons.play;
                     width: 41.6px;
@@ -409,7 +402,7 @@ export component App inherits EdgeSwipeGuard {
                     height: wave.art-size;
                     Cover {
                         source: Now.cover;
-                        radius: 9px;
+                        radius: 20px;
                     }
                     clicked => { player.open = true; }
                 }
@@ -488,39 +481,30 @@ export component App inherits EdgeSwipeGuard {
                     }
                 }
             }
-            if root.started: Rectangle {
+            if root.started: FillButton {
                 x: 32px;
                 y: wave.track-y;
                 width: 56px;
                 height: 56px;
-                border-radius: 28px;
-                background: #ffffff14;
-                Image {
-                    source: Now.playing ? root.icons.pause : root.icons.play;
-                    width: 28px;
-                    height: 28px;
-                    colorize: #ffffffcc;
-                }
-                TouchArea {
-                    clicked => { Now.play-pause(); }
-                }
+                label: Now.playing ? "Пауза" : "Слушать";
+                icon: Now.playing ? root.icons.pause : root.icons.play;
+                icon-size: 28px;
+                on: Now.playing;
+                fill: #ffffff24;
+                ink: #fff;
+                clicked => { Now.play-pause(); }
             }
-            if root.started: Rectangle {
+            if root.started: FillButton {
                 x: parent.width - 88px;
                 y: wave.track-y;
                 width: 56px;
                 height: 56px;
-                border-radius: 28px;
-                background: #ffffff14;
-                Image {
-                    source: Now.liked ? root.icons.liked : root.icons.like;
-                    width: 24px;
-                    height: 24px;
-                    colorize: Now.liked ? #ff0 : #ffffffcc;
-                }
-                TouchArea {
-                    clicked => { Now.like(); }
-                }
+                label: Now.liked ? "Убрать из «Мне нравится»" : "Нравится";
+                icon: Now.liked ? root.icons.liked : root.icons.like;
+                on: Now.liked;
+                fill: #ffffff24;
+                ink: Now.liked ? #ff0 : #fff;
+                clicked => { Now.like(); }
             }
 
         }
@@ -667,10 +651,9 @@ export component App inherits EdgeSwipeGuard {
 
     if root.logged-in && Pages.shown && Now.has-track && !Pages.viewer-open: MiniPlayer {
         x: root.rail-width + (root.width - root.rail-width - self.width) / 2;
-        y: root.height - root.nav-height - self.height;
-        width: min(root.width - root.rail-width - 24px, 680px);
-        icons: root.icons;
-        open => { player.open = true; }
+        y: root.height - root.nav-height - self.height - 8px;
+        width: min(root.width - root.rail-width - 16px, 680px);
+        clicked => { player.open = true; }
     }
 
     if root.logged-in && !Pages.viewer-open: nav := Rectangle {
@@ -678,7 +661,7 @@ export component App inherits EdgeSwipeGuard {
         y: root.height - self.height;
         width: root.rail ? root.rail-width : root.width;
         height: root.rail ? root.height : root.nav-height;
-        background: Pages.shown ? (root.rail ? T.card : T.bg) : (root.rail ? #00000052 : transparent);
+        background: Pages.shown ? T.card : (root.rail ? #00000052 : transparent);
         if root.rail: Rectangle {
             x: parent.width - 1px;
             width: 1px;
@@ -686,9 +669,9 @@ export component App inherits EdgeSwipeGuard {
         }
         // Полоса жестов под вкладками только забирает касание, вкладку не переключает.
         if !root.rail: TouchArea {
-            y: 64px;
+            y: root.tabs-height;
             width: parent.width;
-            height: max(0px, parent.height - 64px);
+            height: max(0px, parent.height - self.y);
         }
         for item[i] in [
             { icon: root.icons.tab-wave, label: "Моя волна" },
@@ -699,12 +682,13 @@ export component App inherits EdgeSwipeGuard {
             x: root.rail ? (nav.width - self.width) / 2 : (nav.width / 4) * i;
             y: root.rail ? (nav.height - 4 * self.height) / 2 + i * self.height : 0px;
             cell-width: nav.width / 4;
-            cell-height: 64px;
+            cell-height: root.tabs-height;
             icon: item.icon;
             label: item.label;
             rail: root.rail;
             selected: root.tab == i;
-            tint: Pages.shown ? (self.selected ? T.fg : T.fg.with-alpha(0.55)) : (self.selected ? #ff0 : #ffffffa6);
+            tint: Pages.shown ? (self.selected ? T.c.on-second : T.fg.with-alpha(0.65)) : (self.selected ? #fff : #ffffffa6);
+            pill: Pages.shown ? T.c.second : #ffffff2e;
             clicked => {
                 Prof.screen = 0;
                 root.tab-clicked(i);
@@ -793,13 +777,13 @@ export component App inherits EdgeSwipeGuard {
         y: root.height - self.height - (player.open ? 40px : root.page-bottom);
         width: min(root.width - 32px, 560px);
         height: max(48px, toast-text.preferred-height + 24px);
-        border-radius: 14px;
-        background: #333336;
+        border-radius: 20px;
+        background: T.dark ? #e6e1e5 : #322f35;
         toast-text := Text {
             x: 16px;
             width: parent.width - 32px;
             text: Now.toast;
-            color: #fff;
+            color: T.dark ? #322f35 : #f5eff7;
             font-size: 15px;
             wrap: word-wrap;
         }
