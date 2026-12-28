@@ -3,10 +3,9 @@
 use reqwest::Method;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
 use std::sync::OnceLock;
 
-use super::client::{is_auth_error, is_network_error, joined, now, optional, sign, Api, CLASSIC};
+use super::client::{is_auth_error, is_network_error, joined, now, optional, sign, Api};
 use super::types::{
     album_card, album_tracks, artist_card, cards, parse_album, parse_artist, parse_credits, parse_lrc, parse_playlist, parse_track,
     plain_text, playlist_card, release_card, results, s, search_history, str_of, Album, Artist, ArtistFull, Card, ChartTrack, Lyrics, Res,
@@ -83,7 +82,7 @@ impl Api {
                 "/landing-blocks/history",
             ]
             .map(|path| sc.spawn(move || part(path)));
-            let mixes = self.get_raw("/landing/block/mixes/mixes_music");
+            let mixes = part("/landing/block/mixes/mixes_music");
             (joined(sug), joined(chart), mixes, joined(missed), joined(new_playlists), joined(history))
         });
         let (sug, chart) = (sug?, chart?);
@@ -151,7 +150,7 @@ impl Api {
             cover: a.cover.clone(),
             color: a.color,
             listeners: info.pointer("/stats/lastMonthListeners").and_then(|x| x.as_u64()),
-            popular: tracks.get("tracks").and_then(|t| t.as_array()).map(|a| a.iter().filter_map(parse_track).take(if CLASSIC.load(Ordering::Relaxed) { 10 } else { 5 }).collect()).unwrap_or_default(),
+            popular: tracks.get("tracks").and_then(|t| t.as_array()).map(|a| a.iter().filter_map(parse_track).take(5).collect()).unwrap_or_default(),
             familiar_tracks: fam.pointer("/collection/trackCount").and_then(|x| x.as_u64()).unwrap_or(0)
                 + fam.pointer("/wave/trackCount").and_then(|x| x.as_u64()).unwrap_or(0),
             familiar_albums: fam.pointer("/collection/albumCount").and_then(|x| x.as_u64()).unwrap_or(0),

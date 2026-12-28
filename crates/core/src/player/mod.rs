@@ -3,7 +3,6 @@
 mod engine;
 mod queue;
 mod retry;
-pub mod trailer;
 mod wave_session;
 
 use crate::api::{Account, Batch, Res, Track, WAVE};

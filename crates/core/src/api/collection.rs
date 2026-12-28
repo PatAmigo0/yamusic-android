@@ -195,6 +195,7 @@ impl Api {
         /// Больше сотни страниц бывает только у сервера, который повторяет одну и ту же.
         const PAGES: usize = 100;
         let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         for page in 0..PAGES {
             let v = self.get_raw(&format!("/users/{uid}/likes/albums/page?rich=true&page={page}&pageSize=100&metaType=podcast"))?;
             let batch: Vec<Card> = v
@@ -202,9 +203,9 @@ impl Api {
                 .and_then(|a| a.as_array())
                 .map(|a| a.iter().filter_map(|x| parse_album(x.get("album")?)).map(|a| album_card(&a)).collect())
                 .unwrap_or_default();
-            let n = batch.len();
-            out.extend(batch);
-            if n < 100 {
+            let (n, before) = (batch.len(), out.len());
+            out.extend(batch.into_iter().filter(|card| seen.insert(card.target.clone())));
+            if n < 100 || out.len() == before {
                 break;
             }
         }

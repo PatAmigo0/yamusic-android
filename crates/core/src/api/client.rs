@@ -41,8 +41,6 @@ const PING_TIMEOUT: Duration = Duration::from_secs(5);
 /// Качество звука из настроек: 0 превосходное, 1 оптимальное, 2 экономичное, 3 автоматическое.
 pub static QUALITY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-/// Включён классический интерфейс: «Моя музыка» грузится целиком, у исполнителя десять популярных треков.
-pub static CLASSIC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 static LANG: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
 
@@ -641,16 +639,17 @@ impl Api {
         let mut resp = match self.open_from(url, part.have) {
             // Середину не отдали: начинаем сначала.
             Err(e) if part.have > 0 && !is_network_error(&e) => {
+                let whole = self.open_from(url, 0)?;
                 *part = Partial::default();
-                self.open_from(url, 0)?
+                whole
             }
             resp => resp?,
         };
         // По новой ссылке лежит другой файл, или прислали не ту часть: склеивать их нельзя.
         let fits = |r: &reqwest::blocking::Response| Segment::from_response(r, part.have, part.total).is_ok_and(|s| s.total == part.total);
         if part.have > 0 && !fits(&resp) {
-            *part = Partial::default();
             resp = self.open_from(url, 0)?;
+            *part = Partial::default();
         }
         if part.have == 0 {
             part.total = resp.content_length();

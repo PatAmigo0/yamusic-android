@@ -874,53 +874,33 @@ export component AboutPage inherits Rectangle {
 }
 
 export component LogoutSheet inherits Sheet {
-    panel-height: 260px;
-    panel-color: T.dark ? #141414 : #fff;
+    panel-height: 256px;
     open <=> Prof.logout-open;
     Text {
-        y: 48px;
+        y: 44px;
         width: parent.width;
         text: "Точно выйти из аккаунта?";
         color: T.fg;
-        font-size: 24px;
+        font-size: 22px;
         font-weight: 700;
         horizontal-alignment: center;
     }
-    Rectangle {
+    TextButton {
         x: 16px;
-        y: 116px;
+        y: 104px;
         width: parent.width - 32px;
-        height: 50px;
-        border-radius: 25px;
-        background: T.dark ? #fff : #2a2a33;
-        Text {
-            text: "Выйти";
-            color: T.dark ? #000 : #fff;
-            font-size: 17px;
-            font-weight: 500;
-        }
-        TouchArea {
-            clicked => {
-                Prof.logout-open = false;
-                Prof.logout();
-            }
+        text: "Выйти";
+        clicked => {
+            Prof.logout-open = false;
+            Prof.logout();
         }
     }
-    Rectangle {
+    TextButton {
         x: 16px;
-        y: 180px;
+        y: 172px;
         width: parent.width - 32px;
-        height: 50px;
-        border-radius: 25px;
-        background: T.card;
-        Text {
-            text: "Отмена";
-            color: T.fg;
-            font-size: 17px;
-            font-weight: 500;
-        }
-        TouchArea {
-            clicked => { Prof.logout-open = false; }
-        }
+        main: false;
+        text: "Отмена";
+        clicked => { Prof.logout-open = false; }
     }
 }

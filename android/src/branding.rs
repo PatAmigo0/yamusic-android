@@ -16,11 +16,14 @@ pub(super) const ASSET_PAUSE: u64 = 30;
 
 /// Шрифты и иконки сейчас качаются.
 static LOADING: AtomicBool = AtomicBool::new(false);
+/// Появилась сеть: попробовать сейчас.
+static HURRY: AtomicBool = AtomicBool::new(false);
 /// Попытки кончились, а файлов всё нет: пробуем снова, когда появится сеть.
 static MISSING: AtomicBool = AtomicBool::new(false);
 
 /// Появилась сеть.
 pub(super) fn online() {
+    HURRY.store(LOADING.load(Ordering::Relaxed), Ordering::Relaxed);
     if MISSING.swap(false, Ordering::Relaxed) {
         if let Some(ui) = UI.get().and_then(|w| w.upgrade()) {
             load_web_assets(&ui);
@@ -52,10 +55,16 @@ pub(super) fn load_web_assets(ui: &App) {
             if ready {
                 return LOADING.store(false, Ordering::Relaxed);
             }
-            std::thread::sleep(Duration::from_secs((2 * attempt).min(ASSET_PAUSE)));
+            // Сеть вернулась: ждать дальше незачем.
+            for _ in 0..(2 * attempt).min(ASSET_PAUSE) {
+                if HURRY.swap(false, Ordering::Relaxed) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
         }
-        LOADING.store(false, Ordering::Relaxed);
         MISSING.store(true, Ordering::Relaxed);
+        LOADING.store(false, Ordering::Relaxed);
     });
 }
 
