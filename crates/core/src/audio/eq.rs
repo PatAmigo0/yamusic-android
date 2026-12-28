@@ -300,9 +300,10 @@ impl<S: Source<Item = f32>> Source for Eq<S> {
     }
 
     fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
+        self.inner.try_seek(pos)?;
         self.state.fill([[0.0; 4]; 10]);
         self.ch = 0;
-        self.inner.try_seek(pos)
+        Ok(())
     }
 }
 

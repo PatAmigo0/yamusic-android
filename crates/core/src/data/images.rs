@@ -60,12 +60,17 @@ pub fn clear_disk() {
     disk().clear();
 }
 
+/// Файл картинки, если он уже на диске.
+pub fn saved(url: &str) -> Option<Vec<u8>> {
+    disk().read(&file_name(&[url.as_bytes()]))
+}
+
 /// Файл картинки: с диска, а если его там нет, из сети.
 pub fn load(http: &Client, url: &str) -> Result<Vec<u8>, String> {
-    let name = file_name(&[url.as_bytes()]);
-    if let Some(bytes) = disk().read(&name) {
+    if let Some(bytes) = saved(url) {
         return Ok(bytes);
     }
+    let name = file_name(&[url.as_bytes()]);
     let epoch = disk().epoch();
     let resp = http.get(url).send().and_then(|r| r.error_for_status()).and_then(|r| r.bytes());
     let bytes = resp.map_err(|e| crate::config::chain(&e))?.to_vec();

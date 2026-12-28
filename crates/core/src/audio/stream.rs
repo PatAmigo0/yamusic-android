@@ -77,26 +77,35 @@ struct Meter {
 }
 
 impl Meter {
-    /// Пока загрузку держали, байты копились в сокете: их скорость уже не говорит о сети.
+    /// Пока загрузку держали, байты копились в сокете: их скорость не говорит о сети. После
+    /// долгого ожидания соединение новое, и замер начинается сначала.
     fn stop(&mut self) {
         self.stopped = true;
     }
 
+    /// Перед чтением: ожидание первых байтов тоже считается.
+    fn start(&mut self) {
+        self.since.get_or_insert_with(Instant::now);
+    }
+
+    fn waited(&self) -> Duration {
+        self.since.map_or(Duration::ZERO, |since| since.elapsed())
+    }
+
     fn add(&mut self, bytes: u64) {
-        let since = *self.since.get_or_insert_with(Instant::now);
         self.bytes += bytes;
         if self.stopped || self.bytes < SPEED_WINDOW {
             return;
         }
         if self.warm {
-            SPEED.sample(self.bytes, since.elapsed());
+            SPEED.sample(self.bytes, self.waited());
         }
         *self = Self { since: Some(Instant::now()), warm: true, ..Self::default() };
     }
 
     /// Обрыв после долгого ожидания тоже говорит о скорости, мгновенный ни о чём.
     fn broken(&mut self) {
-        let waited = self.since.map_or(Duration::ZERO, |since| since.elapsed());
+        let waited = self.waited();
         if !self.stopped && waited >= Duration::from_secs(1) {
             SPEED.sample(self.bytes, waited);
         }
@@ -141,7 +150,11 @@ impl Buf {
                 }
                 let have = b.state.lock().unwrap().have;
                 let mut next_segment = false;
-                let stale = held >= IDLE && segment.total != Some(have);
+                let stale = held >= IDLE;
+                if stale {
+                    meter = Meter::default();
+                }
+                meter.start();
                 let read = if stale {
                     Err(io::Error::new(io::ErrorKind::ConnectionReset, "соединение простаивало"))
                 } else {
@@ -194,6 +207,8 @@ impl Buf {
                     Ok(n) => {
                         meter.add(n as u64);
                         st.have += n as u64;
+                        // Файл пришёл целиком: ждать, пока сервер закроет соединение, незачем.
+                        st.done = segment.total == Some(st.have);
                         failures = 0;
                     }
                     Err(e) => {

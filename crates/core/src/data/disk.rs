@@ -37,6 +37,8 @@ struct State {
 
 impl DiskCache {
     pub(crate) fn new(dir: PathBuf, limit: u64) -> Self {
+        // Очистка, которую прервало закрытие приложения.
+        let _ = std::fs::remove_dir_all(dir.with_extension("old1"));
         Self(Arc::new(Inner { dir, limit, state: Mutex::default() }))
     }
 
@@ -80,15 +82,20 @@ impl DiskCache {
         let mut state = self.state();
         state.epoch += 1;
         state.total = None;
-        let _ = std::fs::remove_dir_all(&self.0.dir);
+        // Папка исчезает сразу, а удаление тысяч файлов никого не задерживает.
+        let old = self.0.dir.with_extension(format!("old{}", state.epoch));
+        if std::fs::rename(&self.0.dir, &old).is_ok() {
+            std::thread::spawn(move || std::fs::remove_dir_all(old));
+        }
     }
 
     /// Через соседний файл: читатель не увидит данные, записанные наполовину.
     fn replace(&self, path: &Path, data: &[u8]) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.0.dir)?;
         let part = path.with_extension("part");
-        std::fs::write(&part, data)?;
-        std::fs::rename(&part, path)
+        std::fs::write(&part, data).and_then(|()| std::fs::rename(&part, path)).inspect_err(|_| {
+            let _ = std::fs::remove_file(&part);
+        })
     }
 
     fn files(&self) -> Vec<(SystemTime, u64, PathBuf)> {

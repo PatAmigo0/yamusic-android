@@ -34,6 +34,8 @@ const DESKTOP_VERSION_FALLBACK: &str = "5.126.1";
 /// Ошибка `download_to`, когда загрузку остановили.
 pub const STOPPED: &str = "остановлено";
 const STREAM_TIMEOUT: Duration = Duration::from_secs(30);
+const PING_EVERY: Duration = Duration::from_secs(10);
+const PING_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Качество звука из настроек: 0 превосходное, 1 оптимальное, 2 экономичное, 3 автоматическое.
 pub static QUALITY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -279,17 +281,22 @@ pub struct Api {
 
 impl Api {
     pub fn new(token: &str) -> Self {
-        let http = Client::builder()
-            .timeout(Duration::from_secs(120))
-            .connect_timeout(Duration::from_secs(10))
-            .user_agent("Yandex-Music-API")
-            .gzip(true)
-            .build()
-            .expect("http client");
+        // Блоки страницы едут вместе по одному соединению. Пинг замечает, что оно умерло при смене сети.
+        let http = reqwest::blocking::ClientBuilder::from(
+            reqwest::Client::builder().http2_keep_alive_interval(PING_EVERY).http2_keep_alive_timeout(PING_TIMEOUT),
+        )
+        .timeout(Duration::from_secs(120))
+        .connect_timeout(Duration::from_secs(10))
+        .user_agent("Yandex-Music-API")
+        .gzip(true)
+        .build()
+        .expect("http client");
         let stream_http = Client::builder()
             .timeout(STREAM_TIMEOUT)
             .connect_timeout(Duration::from_secs(10))
             .user_agent("Yandex-Music-API")
+            // Придержанный трек не должен занимать окно соединения у того, который играет.
+            .http1_only()
             .build()
             .expect("stream http client");
         Api {

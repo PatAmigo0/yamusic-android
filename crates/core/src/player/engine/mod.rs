@@ -92,8 +92,6 @@ pub(super) struct Engine {
     prefetch: Option<(PrefetchKey, Audio)>,
     prefetching: Option<PrefetchKey>,
     prefetch_request: u64,
-    /// Качество, с которым заказан следующий трек: «Автоматическое» уже выбрано.
-    prefetch_level: u8,
     /// Следующий трек не загрузился: когда пробовать снова и какая это попытка.
     prefetch_failed: Option<(PrefetchKey, Instant, u32)>,
     errors_in_row: u32,
@@ -150,7 +148,6 @@ impl Engine {
             prefetch: None,
             prefetching: None,
             prefetch_request: 0,
-            prefetch_level: 0,
             prefetch_failed: None,
             errors_in_row: 0,
             was_playing: false,
@@ -514,7 +511,10 @@ impl Engine {
                 }
                 match res {
                     Ok(b) if waiting => self.play_loaded(b),
-                    Ok(b) => self.prefetch = Some((key, b)),
+                    Ok(b) => {
+                        self.prefetch_failed = None;
+                        self.prefetch = Some((key, b));
+                    }
                     Err(e) => {
                         log(format!("prefetch {id}: {e}"));
                         let tries = self.prefetch_failed.take().filter(|(failed, ..)| *failed == key).map_or(0, |(.., n)| n + 1);
@@ -594,6 +594,7 @@ impl Engine {
                 }
                 self.api = Some(Api::new(&token));
                 self.errors_in_row = 0;
+                self.prefetch_failed = None;
                 if self.ynison.session.take().is_some() && !self.paused && self.loaded {
                     self.publish_start();
                 }
@@ -722,6 +723,9 @@ impl Engine {
                 if r != self.q.repeat {
                     self.q.set_repeat(r);
                     self.publish_queue();
+                    if r == Repeat::One {
+                        self.clear_prefetch();
+                    }
                 }
             }
             Cmd::Enqueue { tracks, next } => {

@@ -12,6 +12,11 @@ use crate::player::{Audio, Msg, PrefetchKey, Repeat};
 use super::output::NO_OUTPUT;
 use super::Engine;
 
+/// FLAC взяли по быстрой сети, а качать остаток пришлось бы по медленной или лимитной.
+fn too_heavy(key: &PrefetchKey, (buf, _, format): &Audio) -> bool {
+    format == "FLAC" && buf.is_held() && adaptive::resolve(key.quality) != adaptive::LOSSLESS
+}
+
 /// Пауза перед новой попыткой взять следующий трек: 5 с, 10 с и так до двух минут.
 pub(super) fn prefetch_pause(tries: u32) -> Duration {
     Duration::from_secs((5 << tries.min(5)).min(120))
@@ -56,7 +61,7 @@ impl Engine {
             s.duration = t.duration_ms as f32 / 1000.0;
             s.loading = true;
         }
-        if self.prefetch.as_ref().is_some_and(|(key, _)| key.matches(&t.id)) {
+        if self.prefetch.as_ref().is_some_and(|(key, audio)| key.matches(&t.id) && !too_heavy(key, audio)) {
             let (_, b) = self.prefetch.take().unwrap();
             self.play_loaded(b);
             return;
@@ -85,12 +90,13 @@ impl Engine {
         self.prefetch = None;
         self.prefetching = None;
         self.prefetch_request = self.prefetch_request.wrapping_add(1);
+        self.prefetch_failed = None;
     }
 
     /// Очередь изменилась. Загрузку, которую уже ждёт текущий трек, не трогаем.
     pub(super) fn clear_prefetch(&mut self) {
         let awaited = !self.loaded
-            && self.q.current.as_ref().zip(self.prefetching.as_ref()).is_some_and(|(t, key)| t.id == key.id);
+            && self.q.current.as_ref().zip(self.prefetching.as_ref()).is_some_and(|(t, key)| key.matches(&t.id));
         if awaited {
             self.prefetch = None;
         } else {
@@ -98,10 +104,6 @@ impl Engine {
         }
     }
 
-    /// FLAC взяли по быстрой сети, а качать остаток пришлось бы по медленной или лимитной.
-    fn prefetch_too_heavy(&self, key: &PrefetchKey) -> bool {
-        self.prefetch_level == adaptive::LOSSLESS && adaptive::resolve(key.quality) != adaptive::LOSSLESS
-    }
 
     pub(super) fn prefetch_next(&mut self) {
         if self.paused || self.ynison.remote_pending || self.q.repeat == Repeat::One {
@@ -114,12 +116,12 @@ impl Engine {
         }
         let Some(next) = self.q.queue.front() else { return };
         let next = next.clone();
-        if let Some((key, (buf, ..))) = self.prefetch.as_ref().filter(|(key, _)| key.matches(&next.id)) {
-            if !near_end || !buf.is_held() {
+        if let Some((key, audio)) = self.prefetch.as_ref().filter(|(key, _)| key.matches(&next.id)) {
+            if !near_end || !audio.0.is_held() {
                 return;
             }
-            if !self.prefetch_too_heavy(key) {
-                buf.release();
+            if !too_heavy(key, audio) {
+                audio.0.release();
                 return;
             }
             self.clear_prefetch();
@@ -134,7 +136,6 @@ impl Engine {
         }
         self.prefetch = None;
         let level = adaptive::resolve(key.quality);
-        self.prefetch_level = level;
         self.prefetch_request = self.prefetch_request.wrapping_add(1);
         let request = self.prefetch_request;
         self.prefetching = Some(key.clone());

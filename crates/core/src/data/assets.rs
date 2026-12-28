@@ -119,6 +119,14 @@ pub struct WebCache {
 
 const WEB_ORIGIN: &str = "https://music.yandex.ru";
 
+fn web_client() -> reqwest::blocking::Client {
+    reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .build()
+        .expect("http client")
+}
+
 impl WebCache {
     fn new() -> WebCache {
         WebCache { dir: crate::config::cache_dir().join("assets"), offline: false, http: None }
@@ -142,13 +150,7 @@ impl WebCache {
         if self.offline {
             return None;
         }
-        let http = self.http.get_or_insert_with(|| {
-            reqwest::blocking::Client::builder()
-                .timeout(std::time::Duration::from_secs(15))
-                .connect_timeout(std::time::Duration::from_secs(5))
-                .build()
-                .expect("http client")
-        });
+        let http = self.http.get_or_insert_with(web_client);
         let resp = match http.get(format!("{WEB_ORIGIN}/{rel}")).send() {
             Ok(r) => r,
             Err(e) => {
@@ -185,14 +187,16 @@ fn web_files() -> impl Iterator<Item = String> {
 /// Скачано ли уже всё с music.yandex.ru.
 pub fn web_ready() -> bool {
     let cache = WebCache::new();
-    web_files().all(|path| path.strip_prefix("app/").is_some_and(|rel| cache.file(rel).exists()))
+    web_files().all(|path| path.strip_prefix("app/").is_some_and(|rel| cache.file(rel).metadata().is_ok_and(|m| m.len() > 0)))
 }
 
 /// Скачать недостающее, все файлы сразу. Возвращает, всё ли теперь на месте.
 pub fn download_web() -> bool {
+    let http = web_client();
     std::thread::scope(|sc| {
         for path in web_files() {
-            sc.spawn(move || WebCache::new().read(&path));
+            let http = Some(http.clone());
+            sc.spawn(move || WebCache { http, ..WebCache::new() }.read(&path));
         }
     });
     web_ready()

@@ -60,7 +60,7 @@ impl Engine {
         }
         self.merge_reactions(b.liked, Reaction::Like);
         if replace {
-            self.clear_prefetch();
+            self.drop_prefetch();
         }
         self.q.merge_batch_tracks(&b.tracks, replace);
         if replace {
@@ -106,7 +106,7 @@ impl Engine {
             self.publish_queue();
         }
         let wanted = |key: &PrefetchKey| self.q.queue.iter().any(|t| key.matches(&t.id));
-        if self.prefetch.as_ref().is_some_and(|(key, _)| !wanted(key)) {
+        if self.prefetch.as_ref().map(|(key, _)| key).or(self.prefetching.as_ref()).is_some_and(|key| !wanted(key)) {
             self.clear_prefetch();
         }
         self.fetch_batch();
@@ -117,7 +117,11 @@ impl Engine {
         let wave = self.q.is_wave();
         let skip_current = !allow && self.q.current.as_ref().is_some_and(|t| t.explicit);
         self.q.apply_explicit_filter(allow, wave, skip_current);
-        self.clear_prefetch();
+        if skip_current {
+            self.drop_prefetch();
+        } else {
+            self.clear_prefetch();
+        }
         if skip_current {
             if self.q.queue.is_empty() {
                 self.publish_end(false);
