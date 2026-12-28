@@ -71,6 +71,8 @@ export global Pages {
     callback card(int, int);
     callback track(int, int);
     // Блок появился на экране: пора грузить его картинки.
+    // Верх страницы занят фото: значки статус-бара поверх него светлые.
+    in-out property <bool> over-photo;
     callback appeared(int);
     callback retry();
     callback more(int);
@@ -1703,6 +1705,8 @@ export component PageView inherits Rectangle {
     // Лёжа на планшете фото не выше трёх четвертей экрана.
     property <length> artist-h: min(root.width * 1.39, 580px, root.height * 0.72);
     property <length> head-h: root.page.blocks.length > 0 && root.page.blocks[0].kind == K.album-head ? 532px : root.artist-h;
+    changed solid => { Pages.over-photo = !root.solid; }
+    init => { Pages.over-photo = !root.solid; }
     property <bool> solid: !root.page.overlay || -list.content-y > root.head-h - root.bar-y - root.bar-h - 40px;
     Rectangle {
         y: 0;

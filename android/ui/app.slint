@@ -190,7 +190,7 @@ export component App inherits EdgeSwipeGuard {
     out property <bool> wave-moving: Prof.wave-motion && root.logged-in && !Pages.shown && !player.open;
     out property <bool> wave-visible: !root.logged-in || (!Pages.shown && !player.open);
     // Светлый фон под системными панелями только у страниц: волна, плеер и вход тёмные.
-    out property <bool> light-bars: !T.dark && root.logged-in && Pages.shown && !player.open && !Pages.viewer-open;
+    out property <bool> light-bars: !T.dark && root.logged-in && Pages.shown && !player.open && !Pages.viewer-open && (!Pages.over-photo || Prof.screen > 0);
     callback light-bars-changed(bool);
     changed light-bars => { root.light-bars-changed(self.light-bars); }
     property <length> bottom-inset: root.safe-area-insets.bottom;
