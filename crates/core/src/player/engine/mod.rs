@@ -331,7 +331,8 @@ impl Engine {
 
     /// Состояние движка → Shared для UI.
     pub(super) fn sync(&mut self) {
-        let playing = self.loaded && !self.paused && self.sink().map(|s| !s.is_paused()).unwrap_or(false);
+        // Перемотка ждёт сеть, но музыка включена: кнопка должна ставить на паузу.
+        let playing = self.loaded && !self.paused && (self.seek_wait.is_some() || self.sink().is_some_and(|s| !s.is_paused()));
         let pos = if self.loaded { self.pos() } else { 0.0 };
         let downloading = self.is_downloading();
         let mut s = self.shared.lock().unwrap();
@@ -555,7 +556,10 @@ impl Engine {
                 let sent = self.wave.in_flight.take();
                 match res {
                     Ok(b) => self.on_batch(b, replace),
-                    Err(e) if crate::api::is_auth_error(&e) => self.fail_auth(e),
+                    Err(e) if crate::api::is_auth_error(&e) => {
+                        self.wave.take_back(sent);
+                        self.fail_auth(e);
+                    }
                     Err(e) => {
                         let (offline, first) = (e.contains(loading::NETWORK), self.wave.retry.tries() == 0);
                         log(format!("волна: {e}"));
@@ -752,6 +756,7 @@ impl Engine {
                 self.api = Some(Api::new(&token));
                 self.errors_in_row = 0;
                 self.prefetch_failed = None;
+                self.ynison.cancel_remote();
                 if self.ynison.session.take().is_some() && !self.paused && self.loaded {
                     self.publish_start();
                 }
@@ -765,12 +770,12 @@ impl Engine {
                 self.wave.batch_gen += 1;
                 let sent = self.wave.in_flight.take();
                 self.wave.take_back(sent);
-                if self.q.is_wave() && (fetching || self.q.current.is_none()) {
+                if self.q.is_wave() && (fetching || self.q.current.is_none() || self.q.queue.is_empty()) {
                     self.fetch_batch();
                 }
                 if !self.loaded && self.q.current.is_some() {
                     self.drop_prefetch();
-                    self.reload_current();
+                    self.start_current();
                 }
             }
             Cmd::Logout => {

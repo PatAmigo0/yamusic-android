@@ -334,6 +334,8 @@ where
         }
         match reopen(from) {
             Ok(resp) => return Ok(resp),
+            // Токен сменили: с прежним ждать нечего, плеер откроет трек с новым.
+            Err(e) if crate::api::is_auth_error(&e) => return Err(()),
             Err(e) => crate::config::log(format!("докачка с {from} байта: {e}")),
         }
     }

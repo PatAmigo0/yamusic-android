@@ -73,7 +73,7 @@ pub fn start(player: Player) {
                 set_loading(downloading);
             }
             // Следующий трек ещё качается: для шторки и блокировки сна это та же музыка, а не пауза.
-            let buffering = s.loading && !s.paused && !s.playing;
+            let buffering = s.loading && !s.paused;
             let playing = s.playing || buffering;
             // Волна ждёт новую пачку: трека ещё нет, но убрать шторку значит лишиться переднего
             // плана, и система вправе закрыть приложение.

@@ -43,6 +43,7 @@ pub fn start(ui: &App, api: Arc<Api>, player: Player) {
     p.on_appeared(|b| {
         with(|s| s.load_part(b as usize));
     });
+    p.on_retry(retry);
     p.on_more(|b| more(part(b).0));
     p.on_chip(|b, i| chip(part(b).0, i as usize));
     p.on_sort_picked(sort_picked);
@@ -159,14 +160,18 @@ pub(super) fn part(shown: i32) -> (usize, usize) {
 
 /// Появилась сеть: страница с ошибкой загружается заново, остальные добирают обложки.
 pub fn online() {
-    with(|s| match s.stack.last() {
-        Some(e) if !e.error.is_empty() && e.key != Key::Search => {
-            let key = e.key.clone();
+    retry();
+    with(|s| s.reload_images());
+}
+
+/// Загрузить заново страницу, которая не открылась.
+pub(super) fn retry() {
+    with(|s| {
+        let failed = s.top().filter(|e| !e.error.is_empty() && e.key != Key::Search).map(|e| e.key.clone());
+        if let Some(key) = failed {
             s.stack.pop();
             s.open(key);
         }
-        Some(_) => s.reload_images(),
-        None => {}
     });
 }
 

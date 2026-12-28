@@ -713,6 +713,10 @@ fn failed_wave_request_keeps_its_events() {
             e.handle(Msg::Batch { res: Err("сеть: обрыв".into()), replace: true, gen });
             assert!(e.wave.retry.due().is_some());
         }
+        // С новым токеном запрос уходит сразу и уносит всё с собой.
+        let again = e.wave.in_flight.take();
+        assert_eq!(again.is_some(), renewed);
+        e.wave.take_back(again);
         assert_eq!(e.wave.deferred, ["skip", "later"]);
         assert!(e.wave.retry_replaces && e.wave.tune.is_some());
     }
