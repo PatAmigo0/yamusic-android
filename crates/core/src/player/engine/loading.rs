@@ -186,13 +186,14 @@ impl Engine {
         buf.release();
         let Some(t) = self.q.current.clone() else { return };
         let paused = self.paused;
+        let resume = self.resume_at.take().filter(|(id, _)| *id == t.id).map(|(_, pos)| pos).or_else(|| self.progress_of(&t));
         if !paused || self.audio.is_some() {
             if !self.ensure_audio() {
                 // Трек уже скачан: оставляем его на паузе, чтобы Play открыл выход заново,
                 // когда тот появится, и качать трек второй раз не пришлось.
                 self.current_buf = Some(buf);
                 self.loaded = true;
-                self.held_pos = Some(0.0);
+                self.held_pos = Some(resume.unwrap_or(0.0));
                 self.paused = true;
                 self.sh().format = format;
                 self.sh().loading = false;
@@ -222,11 +223,8 @@ impl Engine {
         }
         self.wave.remember_wave(&self.q.source, &self.uid, &t, &self.bg);
         self.progress_at = Instant::now();
-        let resume = self.resume_at.take().filter(|(id, _)| *id == t.id).map(|(_, pos)| pos);
-        if let Some(pos) = resume.or_else(|| self.progress_of(&t)) {
-            if pos > 0.0 {
-                self.seek_to(pos);
-            }
+        if let Some(pos) = resume.filter(|&pos| pos > 0.0) {
+            self.seek_to(pos);
         }
         match self.ynison.remote_load.take() {
             Some((gen, changed)) if gen == self.gen && self.ynison.session.is_some() => {
@@ -270,8 +268,18 @@ impl Engine {
         self.stop_audio();
         // Пока на файл есть ссылка, он продолжает качаться.
         self.current_buf = None;
+        self.reload_current();
+    }
+
+    /// Загрузить текущий трек заново: ответы на прежние запросы больше не подойдут.
+    pub(super) fn reload_current(&mut self) {
+        self.load_retry.reset();
         self.gen += 1;
-        self.sh().loading = true;
+        {
+            let mut s = self.sh();
+            s.track_generation = self.gen;
+            s.loading = true;
+        }
         self.start_download();
     }
 

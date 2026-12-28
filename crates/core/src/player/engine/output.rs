@@ -182,6 +182,10 @@ impl Engine {
     }
 
     pub(super) fn crossfade_due(&self) -> bool {
+        // С таймером сна следующий трек звучать не должен.
+        if self.sh().stop_after_track {
+            return false;
+        }
         if self.crossfade.is_zero() || !self.loaded || self.paused || self.fading.is_some() || self.q.repeat == Repeat::One {
             return false;
         }

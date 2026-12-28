@@ -308,7 +308,9 @@ impl<S> Iterator for Ahead<S> {
         }
         let sample = self.sample();
         self.ended = sample.is_none();
-        self.channel = if self.channel + 1 >= self.channels.max(1) { 0 } else { self.channel + 1 };
+        if !self.ended {
+            self.channel = if self.channel + 1 >= self.channels.max(1) { 0 } else { self.channel + 1 };
+        }
         sample
     }
 }

@@ -238,7 +238,7 @@ impl Buf {
     /// Докачано ли место на доле `at` от начала трека.
     pub fn covers(&self, at: f32) -> bool {
         let st = self.state.lock().unwrap();
-        st.done || st.len.is_none_or(|len| st.have >= ((len as f64 * f64::from(at)) as u64 + SEEK_MARGIN).min(len))
+        at <= 0.0 || st.done || st.len.is_none_or(|len| st.have >= ((len as f64 * f64::from(at)) as u64 + SEEK_MARGIN).min(len))
     }
 
     pub(crate) fn error(&self) -> Option<String> {
@@ -304,7 +304,7 @@ impl Buf {
         Ok(st)
     }
 
-    /// Пауза загрузчика; кончается раньше, если трек стал не нужен.
+    /// Пауза загрузчика; кончается раньше, если вернулась сеть.
     fn nap(self: &Arc<Self>, pause: Duration) {
         let until = Instant::now() + pause;
         let mut st = self.state.lock().unwrap();

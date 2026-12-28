@@ -785,3 +785,29 @@ fn network_that_came_back_cuts_the_waiting_short() {
     e.retry_load();
     assert!(e.load_retry.due().is_none(), "попытка сделана");
 }
+
+#[test]
+fn sleep_timer_wins_over_the_crossfade() {
+    let mut e = engine_with(&[1, 2]);
+    let buf = Buf::from_bytes(include_bytes!("../../../tests/fixtures/silence.mp3"));
+    e.crossfade = Duration::from_secs(5);
+    e.sh().duration = 100.0;
+    e.loaded = true;
+    e.held_pos = Some(97.0);
+    e.current_buf = Some(buf.clone());
+    e.prefetch = Some((PrefetchKey::current("2"), (buf.clone(), Decoded::of(&buf, false).unwrap(), "MP3".into())));
+    assert!(e.crossfade_due());
+    e.cmd(Cmd::StopAfterTrack(true));
+    assert!(!e.crossfade_due());
+}
+
+#[test]
+fn broken_download_keeps_the_place_of_the_seek() {
+    let mut e = engine_with(&[1]);
+    e.sh().duration = 100.0;
+    e.loaded = true;
+    e.current_buf = Some(Buf::failed_for_test());
+    e.seek_wait = Some(SeekWait { sec: 50.0, from: 3.0, enough: 0 });
+    e.check_network();
+    assert!(e.seek_wait.is_none() && !e.loaded);
+}

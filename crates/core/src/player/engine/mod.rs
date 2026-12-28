@@ -433,6 +433,9 @@ impl Engine {
                 return;
             }
         }
+        if stop {
+            self.release_output();
+        }
         self.advance(End::Finished);
     }
 
@@ -690,6 +693,10 @@ impl Engine {
 
     /// Докачалось ли место перемотки, и не молчит ли трек из-за сети.
     fn check_network(&mut self) {
+        // Докачать не вышло: место перемотки запомнится, и трек продолжится с него.
+        if self.loaded && self.seek_wait.is_some() && self.current_buf.as_ref().is_some_and(|buf| buf.error().is_some()) {
+            return self.finish_track();
+        }
         if let Some(wait) = self.seek_wait.filter(|wait| self.loaded && self.is_downloaded(wait.sec)) {
             if self.current_buf.as_ref().is_none_or(|buf| buf.done() || buf.have() >= wait.enough) {
                 self.seek_or_wait(wait.sec);
@@ -763,13 +770,7 @@ impl Engine {
                 }
                 if !self.loaded && self.q.current.is_some() {
                     self.drop_prefetch();
-                    self.load_retry.reset();
-                    self.gen += 1;
-                    let mut s = self.sh();
-                    s.track_generation = self.gen;
-                    s.loading = true;
-                    drop(s);
-                    self.start_download();
+                    self.reload_current();
                 }
             }
             Cmd::Logout => {
