@@ -639,6 +639,7 @@ export component App inherits EdgeSwipeGuard {
         height: root.height;
         icons: root.icons;
         bottom: root.page-bottom;
+        go-back => { root.go-back(); }
     }
 
     if root.logged-in && Pages.shown && Prof.screen > 0: ProfileScreens {
@@ -789,52 +790,56 @@ export component App inherits EdgeSwipeGuard {
         }
     }
 
-    // «Назад» закрывает то, что открыто сверху; если ничего, Android сворачивает приложение.
+    // «Назад» закрывает то, что открыто сверху. `false`: закрывать нечего, Android сворачивает приложение.
+    function go-back() -> bool {
+        if Prof.logout-open {
+            Prof.logout-open = false;
+        } else if Prof.about-open {
+            Prof.about-open = false;
+        } else if Pages.sort-open {
+            Pages.sort-open = false;
+        } else if Pages.about-open {
+            Pages.about-open = false;
+        } else if Pages.artists-open {
+            Pages.artists-open = false;
+        } else if Pages.pick-open {
+            Pages.pick-open = false;
+        } else if Pages.menu-open {
+            Pages.menu-open = false;
+        } else if Pages.viewer-open {
+            Pages.viewer-open = false;
+        } else if menu.open {
+            menu.open = false;
+        } else if quality.open {
+            quality.open = false;
+        } else if devices.open {
+            devices.open = false;
+        } else if timer.open {
+            timer.open = false;
+        } else if player.lyrics-full {
+            player.lyrics-full = false;
+        } else if player.queue-open {
+            player.queue-open = false;
+        } else if player.open {
+            player.open = false;
+        } else if Prof.screen > 0 {
+            Prof.back();
+        } else if Pages.shown {
+            Pages.back();
+        } else {
+            return false;
+        }
+        return true;
+    }
+
     back := FocusScope {
         width: 0;
         height: 0;
         key-pressed(e) => {
-            if e.text != Key.Back {
-                return reject;
+            if e.text == Key.Back && root.go-back() {
+                return accept;
             }
-            if Prof.logout-open {
-                Prof.logout-open = false;
-            } else if Prof.about-open {
-                Prof.about-open = false;
-            } else if Pages.sort-open {
-                Pages.sort-open = false;
-            } else if Pages.about-open {
-                Pages.about-open = false;
-            } else if Pages.artists-open {
-                Pages.artists-open = false;
-            } else if Pages.pick-open {
-                Pages.pick-open = false;
-            } else if Pages.menu-open {
-                Pages.menu-open = false;
-            } else if Pages.viewer-open {
-                Pages.viewer-open = false;
-            } else if menu.open {
-                menu.open = false;
-            } else if quality.open {
-                quality.open = false;
-            } else if devices.open {
-                devices.open = false;
-            } else if timer.open {
-                timer.open = false;
-            } else if player.lyrics-full {
-                player.lyrics-full = false;
-            } else if player.queue-open {
-                player.queue-open = false;
-            } else if player.open {
-                player.open = false;
-            } else if Prof.screen > 0 {
-                Prof.back();
-            } else if Pages.shown {
-                Pages.back();
-            } else {
-                return reject;
-            }
-            accept
+            reject
         }
     }
     forward-focus: back;

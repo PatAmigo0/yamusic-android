@@ -1,5 +1,6 @@
 //! Что известно об играющем треке. Живёт в UI-потоке.
 
+use super::account::load_playlists;
 use super::*;
 
 /// Сколько плейлистов показывает сам плеер.
@@ -90,6 +91,9 @@ pub fn start(ui: &App, api: Arc<Api>, images: Images) {
     ui.global::<Now>().on_playlists_shown(|| {
         with(|s| {
             s.all_covers = true;
+            if s.playlists.is_empty() && !s.uid.is_empty() {
+                load_playlists(s);
+            }
             if let Some(ui) = s.ui.upgrade() {
                 s.load_playlist_covers(&ui, usize::MAX);
             }

@@ -56,12 +56,12 @@ pub(super) fn bind_player(ui: &App, player: &Player, sleep: &Rc<RefCell<SleepTim
     now.on_trailer(move || {
         let (Some(t), Some(api)) = (p.state().track, now::api()) else { return };
         let Some(album) = t.album_id else { return };
-        let p = p.clone();
+        let (p, session) = (p.clone(), Session::now());
         std::thread::spawn(move || match api.trailer(&format!("albums/{album}")) {
-            Ok((title, tracks)) => {
+            Ok((title, tracks)) => session.post(move || {
                 p.send(Cmd::PlayList { source: Source::List { kind: ListKind::Album, id: album, title }, tracks, start: 0, after: After::Wave(Source::Wave) });
                 p.send(Cmd::Resume);
-            }
+            }),
             Err(e) => log(format!("трейлер: {e}")),
         });
     });
@@ -81,11 +81,12 @@ pub(super) fn bind_player(ui: &App, player: &Player, sleep: &Rc<RefCell<SleepTim
     let p = player.clone();
     now.on_add_to_playlist(move |i| {
         let (Some(t), Some((uid, list)), Some(api)) = (p.state().track, now::playlist(i as usize), now::api()) else { return };
+        let session = Session::now();
         std::thread::spawn(move || match api.add_to_playlist(&uid, &list.kind, &[t]) {
-            Ok(()) => {
+            Ok(()) => session.post(move || {
                 toast(format!("Добавлено в «{}»", list.title));
-                let _ = slint::invoke_from_event_loop(now::reload_playlists);
-            }
+                now::reload_playlists();
+            }),
             Err(e) => log(format!("добавить в плейлист: {e}")),
         });
     });
@@ -210,7 +211,10 @@ pub(super) fn tick_sleep(ui: &App, player: &Player, s: &Shared, sleep: &RefCell<
     };
     if at.is_some() && left <= 0.0 {
         // Следующий трек мог ещё не загрузиться: остановить нужно и его.
-        if !s.paused {
+        if s.paused {
+            // Музыку прервал звонок: после него она бы заиграла снова.
+            media::forget_resume();
+        } else {
             player.send(Cmd::PlayPause);
         }
         sleep.take();

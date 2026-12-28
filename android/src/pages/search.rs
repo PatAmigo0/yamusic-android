@@ -32,7 +32,10 @@ pub(super) fn search_edited(text: String, delay: Duration) {
                                 e.data = Some(Rc::new(d));
                                 e.error.clear();
                             }
-                            Err(err) => e.error = format!("Поиск не удался: {err}"),
+                            Err(err) => {
+                                e.data = None;
+                                e.error = format!("Поиск не удался: {err}");
+                            }
                         }
                         e.scroll = 0.0;
                         s.show();

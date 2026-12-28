@@ -494,7 +494,16 @@ pub fn install_wave(ui: &crate::App, fragment: String, wave: Rc<RefCell<Option<W
             // SAFETY: Slint вызывает колбэк с текущим контекстом GL своего окна.
             let gl = unsafe { glow::Context::from_loader_function_cstr(|name| get_proc_address(name)) };
             match unsafe { Wave::new(gl, &fragment) } {
-                Ok(w) => *wave.borrow_mut() = Some(w),
+                Ok(w) => {
+                    *wave.borrow_mut() = Some(w);
+                    // На паузе плеер не опрашивают: цвета трека новой сцене надо передать самим.
+                    let weak = weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.invoke_refresh();
+                        }
+                    });
+                }
                 Err(e) => log(format!("волна: {e}")),
             }
         }

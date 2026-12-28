@@ -81,7 +81,18 @@ pub(super) fn wait_uid(player: &Player) -> String {
 }
 
 impl St {
+    /// Экраны профиля лежат поверх страниц: новая страница осталась бы под ними.
+    pub(super) fn leave_profile(&self) {
+        if let Some(ui) = self.ui.upgrade() {
+            ui.global::<crate::Prof>().set_screen(0);
+        }
+    }
+
     pub(super) fn open(&mut self, key: Key) {
+        // Двойной тап по карточке или подсказка поиска: эта страница уже открыта.
+        if self.top().is_some_and(|e| e.key == key) {
+            return;
+        }
         let Some(ui) = self.ui.upgrade() else { return };
         if let Some(top) = self.stack.last_mut() {
             top.scroll = ui.global::<Pages>().get_scroll();

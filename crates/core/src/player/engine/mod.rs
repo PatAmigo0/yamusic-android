@@ -815,9 +815,7 @@ impl Engine {
                 if let Some(session) = &self.ynison.session {
                     session.send(Update::Reconnect);
                 }
-                if let Some(buf) = &self.current_buf {
-                    buf.hurry();
-                }
+                Buf::hurry_all();
             }
             Cmd::StopAfterTrack(on) => self.sh().stop_after_track = on,
             Cmd::Leave(done) => self.leave(done),

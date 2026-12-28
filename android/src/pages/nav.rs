@@ -129,7 +129,10 @@ pub(super) fn tab(t: i32) {
 }
 
 pub(super) fn push(key: Key) {
-    with(|s| s.open(key));
+    with(|s| {
+        s.leave_profile();
+        s.open(key);
+    });
 }
 
 pub(super) fn back() {
@@ -220,6 +223,7 @@ pub(super) fn open_target(target: &str, title: &str) {
         "query" => {
             let q = arg;
             with(|s| {
+                s.leave_profile();
                 s.open(Key::Search);
                 if let Some(ui) = s.ui.upgrade() {
                     ui.global::<Pages>().set_query(q.into());

@@ -135,11 +135,12 @@ pub fn about(t: &Track) {
 pub(super) fn pick(i: usize) {
     let Some((t, api)) = with(|s| s.menu_track.clone().map(|t| (t, s.api.clone()))).flatten() else { return };
     let Some((uid, list)) = now::playlist(i) else { return };
+    let session = Session::now();
     std::thread::spawn(move || match api.add_to_playlist(&uid, &list.kind, &[t]) {
-        Ok(()) => {
+        Ok(()) => session.post(move || {
             crate::toast(format!("Добавлено в «{}»", list.title));
-            let _ = slint::invoke_from_event_loop(now::reload_playlists);
-        }
+            now::reload_playlists();
+        }),
         Err(e) => log(format!("добавить в плейлист: {e}")),
     });
 }
@@ -254,12 +255,12 @@ pub(super) fn action(b: usize, n: i32) {
             }
             (1, Entity::Artist(id)) => {
                 let (api, p) = (s.api.clone(), s.player.clone());
-                let id = id.clone();
+                let (id, session) = (id.clone(), Session::now());
                 std::thread::spawn(move || match api.trailer(&format!("artists/{id}")) {
-                    Ok((title, tracks)) => {
+                    Ok((title, tracks)) => session.post(move || {
                         p.send(Cmd::PlayList { source: Source::List { kind: ListKind::Artist, id, title }, tracks, start: 0, after: After::Wave(Source::Wave) });
                         p.send(Cmd::Resume);
-                    }
+                    }),
                     Err(e) => log(format!("трейлер: {e}")),
                 });
             }

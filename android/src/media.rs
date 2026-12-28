@@ -252,6 +252,16 @@ fn set_loading(on: bool) {
     });
 }
 
+/// Музыка, прерванная звонком, после него не продолжится.
+pub fn forget_resume() {
+    let Some(class) = CLASS.get() else { return };
+    crate::sys::with_env(|env, _| {
+        let class: &JClass = class.as_obj().into();
+        env.call_static_method(class, "forgetResume", "()V", &[])?;
+        Ok(())
+    });
+}
+
 fn hide() {
     let Some(class) = CLASS.get() else { return };
     crate::sys::with_env(|env, _| {

@@ -78,6 +78,15 @@ public class MediaService extends Service {
         });
     }
 
+    /** Таймер сна истёк во время звонка. */
+    public static void forgetResume() {
+        main.post(new Runnable() {
+            public void run() {
+                if (resumeOnGain) pause();
+            }
+        });
+    }
+
     public static void hide() {
         main.post(new Runnable() {
             public void run() {
@@ -87,8 +96,7 @@ public class MediaService extends Service {
                 Shade.clear(app);
                 setPlaying(false);
                 // Музыка могла стоять на паузе из-за звонка: тогда фокус ещё наш.
-                AudioFocus.give(app);
-                AudioFocus.forgetUnplugging(app);
+                release();
             }
         });
     }
@@ -189,16 +197,21 @@ public class MediaService extends Service {
         cancelPendingPlay();
         action(PAUSE);
         if (!playing) {
-            AudioFocus.give(app);
+            release();
             detach();
         }
+    }
+
+    private static void release() {
+        AudioFocus.give(app);
+        AudioFocus.forgetUnplugging(app);
     }
 
     private static final Runnable clearPendingPlay = new Runnable() {
         public void run() {
             pendingPlay = false;
             if (!playing && !resumeOnGain) {
-                AudioFocus.give(app);
+                release();
                 detach();
             }
         }
@@ -224,8 +237,8 @@ public class MediaService extends Service {
             if (!AudioFocus.take(app, main, owner)) pause();
             return;
         }
-        AudioFocus.forgetUnplugging(app);
-        if (!resumeOnGain && !pendingPlay) AudioFocus.give(app);
+        // Во время звонка наушники тоже могут выдернуть: тогда музыка после него не нужна.
+        if (!resumeOnGain && !pendingPlay) release();
     }
 
     // ---------- служба ----------

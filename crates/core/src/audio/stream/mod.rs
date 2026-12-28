@@ -81,6 +81,9 @@ impl Interrupt {
     }
 }
 
+/// Загрузки, которые ещё кому-то нужны.
+static LIVE: Mutex<Vec<Weak<Buf>>> = Mutex::new(Vec::new());
+
 pub struct Buf {
     file: File,
     state: Mutex<State>,
@@ -103,6 +106,11 @@ impl Buf {
         let mut etag = resp.headers().get(reqwest::header::ETAG)
             .filter(|v| v.as_bytes().starts_with(b"\"")).cloned();
         buf.state.lock().unwrap().len = segment.total;
+        {
+            let mut live = LIVE.lock().unwrap();
+            live.retain(|buf| buf.strong_count() > 0);
+            live.push(Arc::downgrade(&buf));
+        }
         let b = buf.clone();
         std::thread::spawn(move || {
             let mut chunk = vec![0u8; 64 * 1024];
@@ -263,10 +271,13 @@ impl Buf {
         self.cv.notify_all();
     }
 
-    /// Переподключиться сейчас, не дожидаясь конца паузы.
-    pub(crate) fn hurry(&self) {
-        self.state.lock().unwrap().hurry = true;
-        self.cv.notify_all();
+    /// Появилась сеть: все загрузки переподключаются сейчас, не дожидаясь конца паузы. И те, что
+    /// ещё открываются: плеер о них пока не знает.
+    pub(crate) fn hurry_all() {
+        for buf in LIVE.lock().unwrap().iter().filter_map(Weak::upgrade) {
+            buf.state.lock().unwrap().hurry = true;
+            buf.cv.notify_all();
+        }
     }
 
     /// Возвращает, сколько пришлось ждать.

@@ -804,7 +804,8 @@ export component TimerSheet inherits Sheet {
     // Центр циферблата и радиусы кольца и подписей.
     property <length> cx: self.width / 2;
     property <length> cy: 325.8px;
-    property <length> r: 132px;
+    // Подписи вокруг кольца должны помещаться и на узком экране.
+    property <length> r: min(132px, self.width / 2 - 48px);
     property <int> max-minutes: 240;
     property <int> rem: root.minutes - Math.floor(root.minutes / 60) * 60;
     property <float> turn: (root.minutes > 0 && root.rem == 0 ? 59.99 : root.rem) / 60;
@@ -879,8 +880,8 @@ export component TimerSheet inherits Sheet {
         opacity: root.end-of-track ? 0.4 : 1;
     }
     for i in 12: Text {
-        x: root.cx + 160px * Math.sin(i * 30deg) - 20px;
-        y: root.cy - 160px * Math.cos(i * 30deg) - 12px;
+        x: root.cx + (root.r + 28px) * Math.sin(i * 30deg) - 20px;
+        y: root.cy - (root.r + 28px) * Math.cos(i * 30deg) - 12px;
         width: 40px;
         height: 24px;
         text: i * 5;
