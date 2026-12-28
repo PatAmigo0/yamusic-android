@@ -390,6 +390,12 @@ component RoundButton inherits Rectangle {
         horizontal-alignment: center;
         overflow: elide;
     }
+    // Подпись нажимается вместе с кнопкой.
+    TouchArea {
+        y: 64px;
+        height: root.height - self.y;
+        clicked => { root.clicked(); }
+    }
 }
 
 // Шапка исполнителя: фото на всю ширину, имя, слушатели и три кнопки.

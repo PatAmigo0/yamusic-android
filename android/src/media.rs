@@ -276,6 +276,13 @@ fn hide() {
     });
 }
 
+/// Запомнить на сервере, где остановились: процесса сейчас не станет.
+pub fn leave() {
+    if let Some(p) = PLAYER.get() {
+        p.leave();
+    }
+}
+
 extern "system" fn on_action(_env: JNIEnv, _class: JClass, code: jint) {
     let Some(p) = PLAYER.get() else { return };
     let s = p.state();
@@ -291,7 +298,7 @@ extern "system" fn on_action(_env: JNIEnv, _class: JClass, code: jint) {
         }
         5 => p.send(Cmd::Dislike(None)),
         // Приложение смахнули: после этого вызова процесса не станет.
-        6 => p.leave(),
+        6 => leave(),
         7 => {
             p.send(Cmd::Online);
             ONLINE.store(true, Ordering::Relaxed);

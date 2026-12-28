@@ -79,7 +79,13 @@ fn android_main(app: slint::android::AndroidApp) {
     // Slint ставит платформу раз на процесс: второе окно в живом процессе останется чёрным.
     static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        std::process::exit(0);
+        media::leave();
+        // Не `exit`: тот разбирает память, а потоки звука ещё работают и падают. Окно Android откроет сам.
+        unsafe extern "C" {
+            fn _exit(code: i32) -> !;
+        }
+        // SAFETY: вызов ничего не трогает в процессе, система закрывает его целиком.
+        unsafe { _exit(0) }
     }
     sys::init(&app);
     config::init(config::resolve_app_dir(&sys::config_base()), sys::cache_base().join("yamusic-rs"), Secrets::noop());

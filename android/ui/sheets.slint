@@ -65,6 +65,11 @@ component RoundItem inherits Rectangle {
         horizontal-alignment: center;
         overflow: elide;
     }
+    TouchArea {
+        y: 64px;
+        height: root.height - self.y;
+        clicked => { root.clicked(); }
+    }
 }
 
 /// Меню «⋮» трека из списка.
@@ -802,10 +807,11 @@ export component TimerSheet inherits Sheet {
     in-out property <int> minutes: 30;
     in-out property <bool> end-of-track;
     // Центр циферблата и радиусы кольца и подписей.
-    property <length> cx: self.width / 2;
+    // Сама шторка на планшете уже экрана.
+    property <length> cx: min(self.width, 520px) / 2;
     property <length> cy: 325.8px;
     // Подписи вокруг кольца должны помещаться и на узком экране.
-    property <length> r: min(132px, self.width / 2 - 48px);
+    property <length> r: min(132px, root.cx - 48px);
     property <int> max-minutes: 240;
     property <int> rem: root.minutes - Math.floor(root.minutes / 60) * 60;
     property <float> turn: (root.minutes > 0 && root.rem == 0 ? 59.99 : root.rem) / 60;
