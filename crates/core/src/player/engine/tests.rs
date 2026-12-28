@@ -848,3 +848,11 @@ fn late_claim_does_not_touch_what_plays_now() {
     e.handle(Msg::Claimed { auth_gen, request, res: Err("нет".into()), done: Box::new(move |res| tx.send(res.is_err()).unwrap()) });
     assert!(rx.recv().unwrap() && e.paused);
 }
+
+#[test]
+fn two_pauses_in_a_row_stay_a_pause() {
+    let mut e = engine_with(&[1]);
+    e.cmd(Cmd::Pause);
+    e.cmd(Cmd::Pause);
+    assert!(e.paused);
+}

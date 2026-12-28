@@ -12,6 +12,8 @@ struct Kept {
     data: Rc<PageData>,
     /// Когда пришла из сети; у страницы с диска неизвестно.
     at: Option<Instant>,
+    /// Когда страницу запросили или поменяли: опоздавший ответ не затрёт более новое.
+    rev: u64,
 }
 
 /// Последняя открытая лежит в конце.
@@ -26,8 +28,11 @@ impl Cache {
         Some(data)
     }
 
-    pub(super) fn insert(&mut self, key: Key, data: Rc<PageData>) {
-        self.put(Kept { key, data, at: Some(Instant::now()) });
+    pub(super) fn insert(&mut self, key: Key, data: Rc<PageData>, rev: u64) {
+        if self.0.iter().any(|k| k.key == key && k.rev > rev) {
+            return;
+        }
+        self.put(Kept { key, data, at: Some(Instant::now()), rev });
     }
 
     fn put(&mut self, page: Kept) {
@@ -39,9 +44,9 @@ impl Cache {
     }
 
     /// Слушатель что-то выбрал на странице: содержимое то же, свежее оно не стало.
-    pub(super) fn update(&mut self, key: Key, data: Rc<PageData>) {
+    pub(super) fn update(&mut self, key: Key, data: Rc<PageData>, rev: u64) {
         let at = self.0.iter().find(|k| k.key == key).and_then(|k| k.at);
-        self.put(Kept { key, data, at });
+        self.put(Kept { key, data, at, rev });
     }
 
     pub(super) fn contains(&self, key: &Key) -> bool {

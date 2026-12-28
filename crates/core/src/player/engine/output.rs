@@ -271,6 +271,7 @@ impl Engine {
 
     fn reopen_output(&mut self, pos: f32, available: bool) {
         self.audio = None;
+        self.seek_wait = None;
         self.fading = None;
         #[cfg(windows)]
         {

@@ -302,6 +302,9 @@ impl QueueState {
     /// Берёт предыдущий трек из истории, возвращая текущий в начало очереди.
     pub fn pop_prev(&mut self) -> Option<Track> {
         if !crate::api::allow_explicit() {
+            // Из нынешнего прохода списка выпадают те же треки.
+            let pass = self.history.len().saturating_sub(self.list_history);
+            self.list_history -= self.history[pass..].iter().filter(|t| t.explicit).count();
             self.history.retain(|t| !t.explicit);
         }
         let p = self.history.pop()?;

@@ -248,6 +248,8 @@ struct Worker {
     queue_version: Option<u64>,
     /// Отправленная, но ещё не подтверждённая сервером очередь.
     inflight_queue: Option<(u64, Now)>,
+    /// Версии отправленных очередей без ответа: сервер мог принять не последнюю.
+    sent_queues: Vec<u64>,
     /// Отправленный захват активности, пока сервер его ещё не отразил в ответе.
     claiming: Option<(u64, Instant)>,
     started: u64,
@@ -278,6 +280,7 @@ impl Worker {
             floor: 0,
             queue_version: None,
             inflight_queue: None,
+            sent_queues: Vec::new(),
             claiming: None,
         }
     }
@@ -353,6 +356,15 @@ impl Worker {
         }
     }
 
+    /// На сервере лежит одна из наших очередей: какая именно, помним для обрыва связи.
+    fn confirm_queue(&mut self, queue: &Value) {
+        let ours = num(&queue["version"]).filter(|_| queue["device_id"] == self.device);
+        let Some(version) = ours.filter(|v| self.sent_queues.contains(v) || self.inflight_queue.as_ref().is_some_and(|(sent, _)| sent == v)) else { return };
+        self.queue_version = Some(version);
+        self.sent_queues.retain(|&sent| sent > version);
+        self.inflight_queue.take_if(|(sent, _)| *sent == version);
+    }
+
     fn receive(&mut self, state: &Value, initial: bool) -> Res<bool> {
         if let Some(e) = state.get("error").filter(|e| !e.is_null()) {
             return Err(format!("сервер отклонил состояние: {e}"));
@@ -361,12 +373,7 @@ impl Worker {
         let player = &state["player_state"];
         let status = &player["status"]["version"];
         let queue = &player["player_queue"]["version"];
-        if let Some((ver, _)) = &self.inflight_queue {
-            if queue["device_id"] == self.device && num(&queue["version"]) == Some(*ver) {
-                self.queue_version = Some(*ver);
-                self.inflight_queue = None;
-            }
-        }
+        self.confirm_queue(queue);
         // После задержки без сети сверяем время по серверным часам, а не по локальным.
         let server_now = num(&state["timestamp_ms"]).unwrap_or_default();
         let origin = if server_now > 0 {
@@ -400,6 +407,7 @@ impl Worker {
                     self.pending.queue = None;
                     self.pending.status = None;
                     self.inflight_queue = None;
+                    self.sent_queues.clear();
                 }
                 Event::Volume(v) => {
                     self.volume = v;
@@ -456,6 +464,7 @@ impl Worker {
                 send_json(ws, msg)?;
                 if let Some(now) = self.pending.queue.take() {
                     self.inflight_queue = Some((ts, now));
+                    self.sent_queues.push(ts);
                 }
                 self.pending.status = None;
                 if claimed {
@@ -491,11 +500,9 @@ impl Worker {
     }
 
     fn exchange(&mut self, ws: &mut Socket, state: &Value) -> Res<()> {
-        if let Some((ver, now)) = self.inflight_queue.take() {
-            let qv = &state["player_state"]["player_queue"]["version"];
-            if qv["device_id"] == self.device && num(&qv["version"]) == Some(ver) {
-                self.queue_version = Some(ver);
-            } else if self.pending.queue.is_none() {
+        self.confirm_queue(&state["player_state"]["player_queue"]["version"]);
+        if let Some((_, now)) = self.inflight_queue.take() {
+            if self.pending.queue.is_none() {
                 self.pending.status.get_or_insert(now.playback);
                 self.pending.queue = Some(now);
             }

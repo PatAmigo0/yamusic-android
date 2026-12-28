@@ -29,10 +29,11 @@ pub fn toggle_artist(id: &str) -> bool {
             s.disliked_artists.remove(&id);
         }
         refresh_liked(s);
-        let (api, uid) = (s.api.clone(), s.uid.clone());
+        let (api, uid, session) = (s.api.clone(), s.uid.clone(), Session::now());
         std::thread::spawn(move || {
             if let Err(e) = api.like_entity(&uid, "artists", &id, remove) {
                 log(format!("лайк исполнителя: {e}"));
+                session.post(move || undo(|s| &mut s.liked_artists, id, remove));
             }
         });
         !remove
@@ -54,15 +55,30 @@ pub fn toggle_artist_dislike(id: &str) -> bool {
         } else if s.liked_artists.remove(&id) {
             refresh_liked(s);
         }
-        let (api, uid) = (s.api.clone(), s.uid.clone());
+        let (api, uid, session) = (s.api.clone(), s.uid.clone(), Session::now());
         std::thread::spawn(move || {
             if let Err(e) = api.dislike_artist(&uid, &id, remove) {
                 log(format!("дизлайк исполнителя: {e}"));
+                session.post(move || undo(|s| &mut s.disliked_artists, id, remove));
             }
         });
         !remove
     })
     .unwrap_or(false)
+}
+
+/// Сервер отметку не принял: на экране снова то, что было.
+fn undo(marks: fn(&mut State) -> &mut HashSet<String>, id: String, was_marked: bool) {
+    crate::toast("Отметка не сохранилась");
+    with(|s| {
+        let marks = marks(s);
+        if was_marked {
+            marks.insert(id);
+        } else {
+            marks.remove(&id);
+        }
+        refresh_liked(s);
+    });
 }
 
 pub(super) fn refresh_liked(s: &State) {

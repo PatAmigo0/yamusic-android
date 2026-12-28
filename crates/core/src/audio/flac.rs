@@ -26,7 +26,7 @@ fn children(mut b: &[u8]) -> Vec<([u8; 4], &[u8])> {
         let (head, size) = match size {
             0 => (8, b.len()),
             1 => match be64(b, 8) {
-                Ok(s) => (16, s as usize),
+                Ok(s) => (16, usize::try_from(s).unwrap_or(usize::MAX)),
                 Err(_) => break,
             },
             s => (8, s),
@@ -38,6 +38,15 @@ fn children(mut b: &[u8]) -> Vec<([u8; 4], &[u8])> {
         b = &b[size..];
     }
     out
+}
+
+/// Сколько строк по `stride` байт в таблице; больше, чем в неё помещается, не бывает.
+fn rows(table: &[u8], stride: usize) -> Res<usize> {
+    let count = be32(table, 4)? as usize;
+    if count > table.len().saturating_sub(8) / stride {
+        return Err("таблица MP4 обрывается".into());
+    }
+    Ok(count)
 }
 
 fn child<'a>(b: &'a [u8], kind: &[u8; 4]) -> Res<&'a [u8]> {
@@ -60,7 +69,8 @@ fn read_moov(f: &mut File) -> Res<Vec<u8>> {
             }
             s => (8, s as u64),
         };
-        if size < head {
+        // Оборванный файл обещает больше, чем в нём есть.
+        if size < head || size > len - at {
             break;
         }
         if &h[4..8] == b"moov" {
@@ -110,15 +120,15 @@ fn layout(moov: &[u8]) -> Res<Layout> {
     let size = |i: usize| if fixed != 0 { Ok(fixed as u64) } else { be32(stsz, 12 + 4 * i).map(|s| s as u64) };
 
     let offsets: Vec<u64> = if let Ok(co) = child(stbl, b"stco") {
-        (0..be32(co, 4)? as usize).map(|i| be32(co, 8 + 4 * i).map(|o| o as u64)).collect::<Res<_>>()?
+        (0..rows(co, 4)?).map(|i| be32(co, 8 + 4 * i).map(|o| o as u64)).collect::<Res<_>>()?
     } else {
         let co = child(stbl, b"co64")?;
-        (0..be32(co, 4)? as usize).map(|i| be64(co, 8 + 8 * i)).collect::<Res<_>>()?
+        (0..rows(co, 8)?).map(|i| be64(co, 8 + 8 * i)).collect::<Res<_>>()?
     };
 
     let stsc = child(stbl, b"stsc")?;
     let runs: Vec<(usize, usize)> =
-        (0..be32(stsc, 4)? as usize).map(|i| Ok((be32(stsc, 8 + 12 * i)? as usize, be32(stsc, 12 + 12 * i)? as usize))).collect::<Res<_>>()?;
+        (0..rows(stsc, 12)?).map(|i| Ok((be32(stsc, 8 + 12 * i)? as usize, be32(stsc, 12 + 12 * i)? as usize))).collect::<Res<_>>()?;
 
     let mut parts: Vec<(u64, u64)> = Vec::new();
     let mut sample = 0;

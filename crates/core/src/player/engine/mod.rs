@@ -738,7 +738,7 @@ impl Engine {
 
     pub(super) fn cmd(&mut self, c: Cmd) {
         if matches!(c, Cmd::PlayList { .. } | Cmd::Next | Cmd::Prev | Cmd::Jump(_) | Cmd::Wave(_) | Cmd::TuneWave(_)
-            | Cmd::Seek(_) | Cmd::Resume | Cmd::PlayPause | Cmd::Shuffle(_) | Cmd::Enqueue { .. } | Cmd::Repeat(_)) {
+            | Cmd::Seek(_) | Cmd::Resume | Cmd::Pause | Cmd::PlayPause | Cmd::Shuffle(_) | Cmd::Enqueue { .. } | Cmd::Repeat(_)) {
             self.ynison.cancel_remote();
         }
         match c {
@@ -826,8 +826,9 @@ impl Engine {
             Cmd::StopAfterTrack(on) => self.sh().stop_after_track = on,
             Cmd::Leave(done) => self.leave(done),
             Cmd::TransferDevice(target, done) => self.transfer_device(target, done),
+            Cmd::Pause if self.paused => {}
             Cmd::PlayPause if self.paused => self.resume(),
-            Cmd::PlayPause => {
+            Cmd::PlayPause | Cmd::Pause => {
                 self.pause();
                 self.publish_status();
             }
@@ -871,7 +872,8 @@ impl Engine {
                 let Some(track) = self.q.current.clone() else { return };
                 let remove = self.dislikes.lock().unwrap().contains(&track.id);
                 self.write_reaction(&track, Reaction::Dislike, remove, done);
-                if !remove {
+                // Без аккаунта отметка никуда не уйдёт, и пропускать трек рано.
+                if !remove && self.api.is_some() && !self.uid.is_empty() {
                     self.ynison.cancel_remote();
                     self.advance(End::Dislike);
                 }
@@ -929,7 +931,13 @@ impl Engine {
                     }
                 }
             }
-            Cmd::Enqueue { tracks, next } => {
+            Cmd::Enqueue { mut tracks, next } => {
+                if !tracks.is_empty() && !crate::api::allow_explicit() {
+                    tracks.retain(|t| !t.explicit);
+                    if tracks.is_empty() {
+                        self.error("Треки 18+ скрыты. Их можно включить в меню профиля");
+                    }
+                }
                 if tracks.is_empty() {
                     return;
                 }

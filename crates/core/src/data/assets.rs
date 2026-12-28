@@ -163,7 +163,7 @@ impl WebCache {
             return None;
         }
         let bytes = resp.bytes().ok()?.to_vec();
-        let ok = if rel.ends_with(".woff") { bytes.starts_with(b"wOFF") } else { bytes.windows(4).take(512).any(|w| w == b"<svg") };
+        let ok = if rel.ends_with(".woff") { woff_to_sfnt(&bytes).is_some() } else { bytes.windows(4).take(512).any(|w| w == b"<svg") };
         if !ok {
             log(format!("ассет {rel}: неожиданный ответ"));
             return None;
@@ -211,11 +211,14 @@ pub fn woff_to_sfnt(w: &[u8]) -> Option<Vec<u8>> {
     }
     let flavor = be32(4)?;
     let n = be16(12)? as usize;
+    if n == 0 {
+        return None;
+    }
     let mut tables = Vec::with_capacity(n);
     for i in 0..n {
         let e = 44 + i * 20;
         let (tag, off, comp, orig, sum) = (be32(e)?, be32(e + 4)? as usize, be32(e + 8)? as usize, be32(e + 12)? as usize, be32(e + 16)?);
-        let raw = w.get(off..off + comp)?;
+        let raw = w.get(off..off.checked_add(comp)?)?;
         let data = if comp < orig { miniz_oxide::inflate::decompress_to_vec_zlib(raw).ok()? } else { raw.to_vec() };
         tables.push((tag, sum, data));
     }

@@ -276,10 +276,14 @@ pub(super) fn action(b: usize, n: i32) {
                     _ => id.clone(),
                 };
                 let remove = block.liked;
-                let (api, uid) = (s.api.clone(), now::uid());
+                let (api, uid, session, page) = (s.api.clone(), now::uid(), Session::now(), e.key.clone());
                 std::thread::spawn(move || {
                     if let Err(e) = api.like_entity(&uid, what, &key, remove) {
                         log(format!("лайк: {e}"));
+                        session.post(move || {
+                            crate::toast("Отметка не сохранилась");
+                            with(|s| s.undo_like(&page, b, !remove));
+                        });
                     }
                 });
                 if let Some(e) = s.stack.last_mut() {

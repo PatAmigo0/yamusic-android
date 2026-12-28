@@ -154,6 +154,8 @@ public class MediaService extends Service {
     }
 
     private void dismiss() {
+        // Служба уже уходит: новой музыке нужна новая.
+        if (running == this) running = null;
         stopForeground(STOP_FOREGROUND_REMOVE);
         inForeground = false;
         stopSelf();

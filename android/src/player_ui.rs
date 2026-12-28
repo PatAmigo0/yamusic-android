@@ -217,7 +217,7 @@ pub(super) fn tick_sleep(ui: &App, player: &Player, s: &Shared, sleep: &RefCell<
             // Музыку прервал звонок: после него она бы заиграла снова.
             media::forget_resume();
         } else {
-            player.send(Cmd::PlayPause);
+            player.send(Cmd::Pause);
         }
         sleep.take();
     }

@@ -210,7 +210,12 @@ impl<S: Source<Item = f32> + Send + 'static> Ahead<S> {
 impl<S> Ahead<S> {
     /// Набран ли запас. Дочитанному треку больше ждать нечего.
     fn refilled(&self) -> bool {
-        self.ring.len() >= self.full || self.shared.is_drained(self.shared.gen())
+        let gen = self.shared.gen();
+        if self.gen != gen {
+            // После перемотки в кольце ещё прежний звук: запасом он не считается.
+            return self.shared.started.load(Ordering::SeqCst) == gen;
+        }
+        self.ring.len() >= self.full || self.shared.is_drained(gen)
     }
 
     /// Порция, если она уже есть. После перемотки сначала дожидается, пока декодер её заметит.
@@ -557,5 +562,46 @@ mod tests {
         let tail: Vec<f32> = source.by_ref().skip_while(|x| *x == 0.0).collect();
         assert_eq!(tail, [1.0, 2.0, 3.0, 4.0]);
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    /// Источник, который не умеет перематывать: как файл, где нужного места ещё нет.
+    struct Unseekable(rodio::buffer::SamplesBuffer<f32>);
+
+    impl Iterator for Unseekable {
+        type Item = f32;
+        fn next(&mut self) -> Option<f32> {
+            self.0.next()
+        }
+    }
+
+    impl Source for Unseekable {
+        fn current_frame_len(&self) -> Option<usize> {
+            None
+        }
+        fn channels(&self) -> u16 {
+            2
+        }
+        fn sample_rate(&self) -> u32 {
+            44_100
+        }
+        fn total_duration(&self) -> Option<Duration> {
+            None
+        }
+        fn try_seek(&mut self, _: Duration) -> Result<(), SeekError> {
+            Err(SeekError::NotSupported { underlying_source: "тест" })
+        }
+    }
+
+    #[test]
+    fn failed_seek_does_not_stall_the_audio_callback() {
+        let long = rodio::buffer::SamplesBuffer::new(2, 44_100, vec![0.5; 4 * 2 * 44_100]);
+        let mut source = Ahead::new(Unseekable(long), 44_100, Arc::default());
+        assert_eq!(source.by_ref().take(1000).count(), 1000);
+        // Декодер успевает снова наполнить кольцо.
+        thread::sleep(Duration::from_millis(100));
+        assert!(source.try_seek(Duration::from_secs(1)).is_err());
+        let since = std::time::Instant::now();
+        assert_eq!(source.by_ref().take(2048).count(), 2048);
+        assert!(since.elapsed() < Duration::from_millis(300), "{:?}", since.elapsed());
     }
 }

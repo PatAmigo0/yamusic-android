@@ -65,7 +65,8 @@ impl Engine {
     }
 
     pub(super) fn write_reaction(&mut self, track: &Track, kind: Reaction, remove: bool, done: Option<LikeCompleted>) {
-        let Some(api) = self.api.clone() else { return };
+        // Пока сервер не назвал аккаунт, отметку некуда записать.
+        let (Some(api), false) = (self.api.clone(), self.uid.is_empty()) else { return };
         let old = if self.likes.lock().unwrap().contains(&track.id) {
             Some(Reaction::Like)
         } else if self.dislikes.lock().unwrap().contains(&track.id) {

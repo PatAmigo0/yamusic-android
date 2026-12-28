@@ -178,6 +178,10 @@ pub fn save_track(api: &Api, dir: &std::path::Path, t: &Track, naming: Naming, f
                 return Err("файл слишком короткий".into());
             }
         }
+        // Публичный Wi-Fi вместо трека присылает свою страницу, и тоже с кодом 200.
+        if matches!(head.iter().find(|b| !b.is_ascii_whitespace()), Some(b'<' | b'{')) {
+            return Err("вместо трека пришла веб-страница".into());
+        }
         let ext = audio_ext(&head);
         let path = dir.join(format!("{stem}.{ext}"));
         let remux = flac && ext == "m4a";

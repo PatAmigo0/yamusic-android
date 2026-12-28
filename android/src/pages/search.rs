@@ -12,7 +12,12 @@ pub(super) fn search_edited(text: String, delay: Duration) {
             if let Some(e) = s.stack.last_mut().filter(|e| e.key == Key::Search) {
                 e.data = s.cache.get(&Key::Search);
                 e.error.clear();
+                // Подсказок в памяти нет: не пришли сразу или уже забылись.
+                let missing = e.data.is_none().then_some(e.id);
                 s.show();
+                if let Some(id) = missing {
+                    s.request(id, Key::Search, true);
+                }
             }
             return;
         }

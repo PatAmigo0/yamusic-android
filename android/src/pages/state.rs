@@ -12,6 +12,8 @@ pub(super) struct Entry {
     pub(super) query: SharedString,
     /// Лайк, поставленный на этой странице: ответ, запрошенный до него, его не отменяет.
     pub(super) liked: Option<bool>,
+    /// Последняя правка страницы, в тех же номерах, что `id`.
+    pub(super) edited: u64,
     pub(super) blocks: Rc<VecModel<PBlock>>,
     pub(super) parts: Vec<Part>,
 }
@@ -114,11 +116,15 @@ impl St {
         let is_fresh = self.cache.is_fresh(&key);
         let shown = self.cache.get(&key).or_else(|| self.saved.remove(&key).map(Rc::new));
         let is_shown = shown.is_some();
-        self.stack.push(Entry { id, key: key.clone(), data: shown, error: String::new(), scroll: 0.0, query: SharedString::default(), liked: None, blocks: Rc::new(VecModel::default()), parts: Vec::new() });
+        self.stack.push(Entry { id, key: key.clone(), data: shown, error: String::new(), scroll: 0.0, query: SharedString::default(), liked: None, edited: id, blocks: Rc::new(VecModel::default()), parts: Vec::new() });
         self.show();
-        if is_fresh {
-            return;
+        if !is_fresh {
+            self.request(id, key, is_shown);
         }
+    }
+
+    /// Запросить страницу для записи `id`; `is_shown`: на экране уже что-то есть.
+    pub(super) fn request(&self, id: u64, key: Key, is_shown: bool) {
         let (api, player, mut uid, session) = (self.api.clone(), self.player.clone(), now::uid(), self.session);
         // До потока: ответ на запрос, отправленный до выхода из аккаунта, на диск не попадёт.
         let network = if key.is_kept() { api.recording() } else { Api::clone(&api) };
@@ -151,7 +157,7 @@ impl St {
         let is_top = self.stack.last().is_some_and(|e| e.id == id);
         let Some(e) = self.stack.iter_mut().find(|e| e.id == id) else {
             if let Ok(d) = res {
-                self.cache.insert(key, Rc::new(d));
+                self.cache.insert(key, Rc::new(d), id);
             }
             return;
         };
@@ -159,7 +165,7 @@ impl St {
         let is_searching = key == Key::Search && self.ui.upgrade().is_some_and(|ui| !ui.global::<Pages>().get_query().trim().is_empty());
         if is_searching {
             if let Ok(d) = res {
-                self.cache.insert(key, Rc::new(d));
+                self.cache.insert(key, Rc::new(d), id);
             }
             return;
         }
@@ -173,7 +179,7 @@ impl St {
                 }
                 let mut d = Rc::new(d);
                 d.mark_artist();
-                self.cache.insert(key, d.clone());
+                self.cache.insert(key, d.clone(), id.max(e.edited));
                 e.error.clear();
                 if e.data.as_ref() == Some(&d) {
                     if is_top {
@@ -289,8 +295,35 @@ impl St {
 
     /// На открытой странице что-то поменяли: при возврате она должна быть такой же.
     pub(super) fn remember_top(&mut self) {
-        if let Some((key, data)) = self.stack.last().and_then(|e| Some((e.key.clone(), e.data.clone()?))) {
-            self.cache.update(key, data);
+        self.serial += 1;
+        let Some(e) = self.stack.last_mut() else { return };
+        e.edited = self.serial;
+        if let Some(data) = &e.data {
+            self.cache.update(e.key.clone(), data.clone(), self.serial);
+        }
+    }
+
+    /// Сервер лайк не принял: вернуть сердце на странице, где бы она ни была открыта.
+    pub(super) fn undo_like(&mut self, key: &Key, block: usize, liked: bool) {
+        self.serial += 1;
+        let mut kept = self.cache.get(key);
+        for data in self.stack.iter_mut().filter(|e| e.key == *key && e.liked == Some(liked)).filter_map(|e| {
+            e.liked = None;
+            e.data.as_mut()
+        }) {
+            if let Some(b) = Rc::make_mut(data).visible_mut(block) {
+                b.liked = !liked;
+            }
+            kept = Some(data.clone());
+        }
+        if let Some(mut data) = kept {
+            if let Some(b) = Rc::make_mut(&mut data).visible_mut(block) {
+                b.liked = !liked;
+            }
+            self.cache.update(key.clone(), data, self.serial);
+        }
+        if self.top().is_some_and(|e| e.key == *key) {
+            self.rebuild_block(block);
         }
     }
 

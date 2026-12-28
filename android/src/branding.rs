@@ -1,6 +1,7 @@
 //! Шрифты и иконки: из установленной Яндекс Музыки или с music.yandex.ru.
 
 use super::*;
+use std::sync::{Condvar, Mutex};
 
 pub(super) fn set_icons(ui: &App, icons: Icons) {
     ui.set_icons(icons.clone());
@@ -14,21 +15,13 @@ pub(super) const ASSET_TRIES: u64 = 30;
 /// Дольше этого между попытками не ждём.
 pub(super) const ASSET_PAUSE: u64 = 30;
 
-/// Шрифты и иконки сейчас качаются.
-static LOADING: AtomicBool = AtomicBool::new(false);
-/// Появилась сеть: попробовать сейчас.
-static HURRY: AtomicBool = AtomicBool::new(false);
-/// Попытки кончились, а файлов всё нет: пробуем снова, когда появится сеть.
-static MISSING: AtomicBool = AtomicBool::new(false);
+/// Сколько раз появлялась сеть: кто её ждёт, ждёт смены числа.
+static ONLINE: (Mutex<u64>, Condvar) = (Mutex::new(0), Condvar::new());
 
 /// Появилась сеть.
 pub(super) fn online() {
-    HURRY.store(LOADING.load(Ordering::Relaxed), Ordering::Relaxed);
-    if MISSING.swap(false, Ordering::Relaxed) {
-        if let Some(ui) = UI.get().and_then(|w| w.upgrade()) {
-            load_web_assets(&ui);
-        }
-    }
+    *ONLINE.0.lock().unwrap() += 1;
+    ONLINE.1.notify_all();
 }
 
 /// При первом запуске шрифты и иконки едут в фоне, дальше лежат на диске.
@@ -36,12 +29,10 @@ pub(super) fn load_web_assets(ui: &App) {
     if assets::web_ready() {
         return show_web_assets(ui);
     }
-    if LOADING.swap(true, Ordering::Relaxed) {
-        return;
-    }
     let weak = ui.as_weak();
     std::thread::spawn(move || {
-        for attempt in 1..=ASSET_TRIES {
+        for attempt in 1.. {
+            let seen = *ONLINE.0.lock().unwrap();
             let ready = assets::download_web();
             if ready || attempt == ASSET_SHOW_AFTER {
                 let weak = weak.clone();
@@ -53,18 +44,17 @@ pub(super) fn load_web_assets(ui: &App) {
                 });
             }
             if ready {
-                return LOADING.store(false, Ordering::Relaxed);
+                return;
             }
-            // Сеть вернулась: ждать дальше незачем.
-            for _ in 0..(2 * attempt).min(ASSET_PAUSE) {
-                if HURRY.swap(false, Ordering::Relaxed) {
-                    break;
-                }
-                std::thread::sleep(Duration::from_secs(1));
+            // Первые минуты пробуем по таймеру, дальше только когда появится сеть.
+            let count = ONLINE.0.lock().unwrap();
+            if attempt < ASSET_TRIES {
+                let pause = Duration::from_secs((2 * attempt).min(ASSET_PAUSE));
+                drop(ONLINE.1.wait_timeout_while(count, pause, |now| *now == seen));
+            } else {
+                drop(ONLINE.1.wait_while(count, |now| *now == seen));
             }
         }
-        MISSING.store(true, Ordering::Relaxed);
-        LOADING.store(false, Ordering::Relaxed);
     });
 }
 
