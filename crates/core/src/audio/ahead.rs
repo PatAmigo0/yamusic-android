@@ -6,21 +6,48 @@ use rodio::Source;
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::Resampler as _;
 use rubato::{Async, FixedAsync, Indexing, SincInterpolationParameters, WindowFunction};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{sync_channel, Receiver};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, Thread};
 use std::time::Duration;
 
 /// Сэмплов в одной порции.
 const CHUNK: usize = 1024;
-/// Сколько звука держать готовым. Больше — дольше доходят правки эквалайзера.
-const AHEAD: Duration = Duration::from_millis(250);
+/// Сколько звука держать готовым. Больше — дольше доходят правки эквалайзера. На телефоне
+/// эквалайзера нет, зато система придерживает фоновые потоки и сеть.
+const AHEAD: Duration = if cfg!(target_os = "android") { Duration::from_secs(2) } else { Duration::from_millis(250) };
+/// Сколько звуковой поток ждёт опоздавшую порцию, прежде чем уйти в тишину и копить запас.
+const GRACE: Duration = Duration::from_millis(50);
 
 struct Shared {
     /// Растёт при каждой перемотке: порции со старым номером выбрасываются.
     gen: AtomicU64,
     closed: AtomicBool,
+    /// Порций в очереди, вместе с той, что ждёт места.
+    queued: AtomicUsize,
+    /// Номер перемотки, после которой источник дочитан до конца, плюс один.
+    drained: AtomicU64,
+}
+
+/// Сколько тишины вставлено вместо опоздавшего звука. Для rodio это такие же сэмплы, и без
+/// поправки позиция трека убегала бы вперёд.
+#[derive(Default)]
+pub struct Gap {
+    nanos: AtomicU64,
+}
+
+impl Gap {
+    pub fn length(&self) -> Duration {
+        Duration::from_nanos(self.nanos.load(Ordering::Relaxed))
+    }
+}
+
+/// Что нашлось в очереди.
+enum Next {
+    Chunk(Vec<f32>),
+    Late,
+    End,
 }
 
 pub struct Ahead<S> {
@@ -31,20 +58,34 @@ pub struct Ahead<S> {
     chunk: Vec<f32>,
     at: usize,
     ended: bool,
+    /// Запас кончился: играет тишина, пока очередь не наполнится целиком.
+    refilling: bool,
+    /// Сколько порций составляют полный запас.
+    full: usize,
+    /// Сколько сэмплов тишины осталось до конца кадра: каналы не должны поменяться местами.
+    silence: u16,
+    silent_frames: u64,
+    gap: Arc<Gap>,
     channels: u16,
     rate: u32,
     total: Option<Duration>,
 }
 
 impl<S: Source<Item = f32> + Send + 'static> Ahead<S> {
-    pub fn new(inner: S, output_rate: u32) -> Self {
+    pub fn new(inner: S, output_rate: u32, gap: Arc<Gap>) -> Self {
         let (channels, total) = (inner.channels(), inner.total_duration());
         let per_sec = output_rate as usize * channels.max(1) as usize;
-        let (tx, rx) = sync_channel((per_sec * AHEAD.as_millis() as usize / 1000 / CHUNK).max(2));
+        let full = (per_sec * AHEAD.as_millis() as usize / 1000 / CHUNK).max(2);
+        let (tx, rx) = sync_channel(full);
         // Очередь rodio делит бесконечный источник на короткие кадры. Пересчитываем
         // частоту до очереди, чтобы микшер не сбрасывал фазу на каждой границе.
         let resampler = Arc::new(Mutex::new(Resampler::new(inner, output_rate)));
-        let shared = Arc::new(Shared { gen: AtomicU64::new(0), closed: AtomicBool::new(false) });
+        let shared = Arc::new(Shared {
+            gen: AtomicU64::new(0),
+            closed: AtomicBool::new(false),
+            queued: AtomicUsize::new(0),
+            drained: AtomicU64::new(0),
+        });
         let (src, sh) = (resampler.clone(), shared.clone());
         let worker = thread::Builder::new()
             .name("decode".into())
@@ -55,6 +96,10 @@ impl<S: Source<Item = f32> + Send + 'static> Ahead<S> {
                     (sh.gen.load(Ordering::SeqCst), samples)
                 };
                 let end = chunk.is_empty();
+                if end {
+                    sh.drained.store(gen + 1, Ordering::SeqCst);
+                }
+                sh.queued.fetch_add(1, Ordering::SeqCst);
                 if tx.send((gen, chunk)).is_err() {
                     return;
                 }
@@ -69,7 +114,63 @@ impl<S: Source<Item = f32> + Send + 'static> Ahead<S> {
             .expect("decode thread")
             .thread()
             .clone();
-        Ahead { resampler, shared, rx, worker, chunk: Vec::new(), at: 0, ended: false, channels, rate: output_rate, total }
+        Ahead {
+            resampler,
+            shared,
+            rx,
+            worker,
+            chunk: Vec::new(),
+            at: 0,
+            ended: false,
+            refilling: false,
+            full,
+            silence: 0,
+            silent_frames: 0,
+            gap,
+            channels,
+            rate: output_rate,
+            total,
+        }
+    }
+}
+
+impl<S> Ahead<S> {
+    /// Набран ли запас. Дочитанному треку больше ждать нечего.
+    fn refilled(&self) -> bool {
+        self.shared.queued.load(Ordering::SeqCst) >= self.full
+            || self.shared.drained.load(Ordering::SeqCst) == self.shared.gen.load(Ordering::SeqCst) + 1
+    }
+
+    /// Следующая порция. Звуковой поток нельзя держать дольше [`GRACE`]: пока он стоит,
+    /// rodio не может ни остановить трек, ни включить другой.
+    fn next_chunk(&mut self) -> Next {
+        if self.refilling && !self.refilled() {
+            return Next::Late;
+        }
+        self.refilling = false;
+        loop {
+            let (gen, chunk) = match self.rx.recv_timeout(GRACE) {
+                Ok(portion) => portion,
+                Err(RecvTimeoutError::Timeout) => {
+                    self.refilling = true;
+                    return Next::Late;
+                }
+                Err(RecvTimeoutError::Disconnected) => return Next::End,
+            };
+            self.shared.queued.fetch_sub(1, Ordering::SeqCst);
+            if gen != self.shared.gen.load(Ordering::SeqCst) {
+                continue;
+            }
+            return if chunk.is_empty() { Next::End } else { Next::Chunk(chunk) };
+        }
+    }
+
+    /// Начать кадр тишины и учесть его в [`Gap`].
+    fn start_silent_frame(&mut self) {
+        self.silence = self.channels.max(1);
+        self.silent_frames += 1;
+        let nanos = u128::from(self.silent_frames) * 1_000_000_000 / u128::from(self.rate.max(1));
+        self.gap.nanos.store(nanos as u64, Ordering::Relaxed);
     }
 }
 
@@ -86,20 +187,25 @@ impl<S> Iterator for Ahead<S> {
     fn next(&mut self) -> Option<f32> {
         if self.ended { return None; }
         loop {
+            if self.silence > 0 {
+                self.silence -= 1;
+                return Some(0.0);
+            }
             if let Some(&x) = self.chunk.get(self.at) {
                 self.at += 1;
                 return Some(x);
             }
-            let (gen, chunk) = self.rx.recv().ok()?;
-            if gen != self.shared.gen.load(Ordering::SeqCst) {
-                continue;
+            match self.next_chunk() {
+                Next::Chunk(chunk) => {
+                    self.chunk = chunk;
+                    self.at = 0;
+                }
+                Next::Late => self.start_silent_frame(),
+                Next::End => {
+                    self.ended = true;
+                    return None;
+                }
             }
-            if chunk.is_empty() {
-                self.ended = true;
-                return None;
-            }
-            self.chunk = chunk;
-            self.at = 0;
         }
     }
 }
@@ -131,6 +237,13 @@ impl<S: Source<Item = f32>> Source for Ahead<S> {
         self.chunk.clear();
         self.at = 0;
         self.ended = false;
+        self.refilling = false;
+        self.silence = 0;
+        if res.is_ok() {
+            // После удачной перемотки rodio отсчитывает позицию заново.
+            self.silent_frames = 0;
+            self.gap.nanos.store(0, Ordering::Relaxed);
+        }
         self.worker.unpark();
         res
     }
@@ -400,7 +513,7 @@ mod tests {
     fn resampling_preserves_duration_and_continuity_through_the_queue() {
         for rate in [192_000, 48_000, 44_100, 32_000] {
             let (input, mut queue) = rodio::queue::queue(false);
-            input.append(Ahead::new(stereo_ramp(), rate));
+            input.append(Ahead::new(stereo_ramp(), rate, Arc::default()));
             // Очередь забирает первый кадр, пока сообщаются параметры источника.
             let first = queue.next().unwrap();
             let second = queue.next().unwrap();
@@ -443,7 +556,7 @@ mod tests {
     #[test]
     fn resampling_starts_at_the_new_position_after_seek() {
         // Та же частота: фильтр не строится, позиция попадает в тот же сэмпл.
-        let mut source = Ahead::new(stereo_ramp(), 44_100);
+        let mut source = Ahead::new(stereo_ramp(), 44_100, Arc::default());
         assert!(source.by_ref().nth(1257).is_some());
         source.try_seek(Duration::from_millis(20)).unwrap();
         let frame = 882.0 / 4096.0;
@@ -459,7 +572,7 @@ mod tests {
             samples.extend([value, value]);
         }
         let stepped = rodio::buffer::SamplesBuffer::new(2, 44_100, samples);
-        let mut source = Ahead::new(stepped, 48_000);
+        let mut source = Ahead::new(stepped, 48_000, Arc::default());
         // Доигрываем до постоянного уровня, затем возвращаемся в тишину.
         assert!(source.by_ref().nth(48_000).is_some());
         source.try_seek(Duration::from_millis(100)).unwrap();
@@ -508,12 +621,84 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
             let samples = rodio::buffer::SamplesBuffer::new(1, 48_000, vec![0.5f32; 16]);
-            let mut src = rodio::source::UniformSourceIterator::<_, f32>::new(Ahead::new(samples, 48_000), 1, 48_000);
+            let mut src = rodio::source::UniformSourceIterator::<_, f32>::new(Ahead::new(samples, 48_000, Arc::default()), 1, 48_000);
             assert_eq!(src.by_ref().count(), 16);
             assert_eq!(src.next(), None);
             src.try_seek(Duration::ZERO).unwrap();
             tx.send(src.next()).unwrap();
         });
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), Some(0.5));
+    }
+
+    /// Источник, который отдаёт сэмплы, только пока их разрешили: как трек, который не успевает докачаться.
+    struct Trickle {
+        allowed: mpsc::Receiver<usize>,
+        left: usize,
+        next: f32,
+    }
+
+    impl Iterator for Trickle {
+        type Item = f32;
+
+        fn next(&mut self) -> Option<f32> {
+            while self.left == 0 {
+                self.left = self.allowed.recv().ok()?;
+            }
+            self.left -= 1;
+            self.next += 1.0;
+            Some(self.next)
+        }
+    }
+
+    impl Source for Trickle {
+        fn current_frame_len(&self) -> Option<usize> { None }
+        fn channels(&self) -> u16 { 2 }
+        fn sample_rate(&self) -> u32 { 48_000 }
+        fn total_duration(&self) -> Option<Duration> { None }
+    }
+
+    #[test]
+    fn late_data_gives_silence_then_a_full_refill_without_losing_samples() {
+        let (allow, allowed) = mpsc::channel();
+        let gap = Arc::new(Gap::default());
+        let mut source = Ahead::new(Trickle { allowed, left: 0, next: 0.0 }, 48_000, gap.clone());
+        allow.send(CHUNK).unwrap();
+        let heard: Vec<f32> = source.by_ref().take(CHUNK).collect();
+        assert_eq!((heard[0], heard[CHUNK - 1]), (1.0, CHUNK as f32));
+
+        // Данных нет: ждём не дольше GRACE, дальше тишина без ожидания.
+        let started = std::time::Instant::now();
+        assert!(source.by_ref().take(4800).all(|x| x == 0.0));
+        assert!(started.elapsed() < GRACE * 4, "{:?}", started.elapsed());
+        assert_eq!(gap.length(), Duration::from_millis(50));
+
+        // Одной порции мало: иначе звук рвался бы на каждой.
+        allow.send(CHUNK).unwrap();
+        thread::sleep(Duration::from_millis(30));
+        assert!(source.by_ref().take(480).all(|x| x == 0.0));
+
+        // Запас набран: музыка идёт дальше с того же сэмпла.
+        allow.send(CHUNK * source.full).unwrap();
+        while !source.refilled() {
+            thread::sleep(Duration::from_millis(1));
+        }
+        let next: Vec<f32> = source.by_ref().take(4).collect();
+        let from = CHUNK as f32;
+        assert_eq!(next, [from + 1.0, from + 2.0, from + 3.0, from + 4.0]);
+        assert_eq!(gap.length(), Duration::from_millis(55));
+    }
+
+    #[test]
+    fn short_tail_plays_without_waiting_for_a_full_refill() {
+        let (allow, allowed) = mpsc::channel();
+        let mut source = Ahead::new(Trickle { allowed, left: 0, next: 0.0 }, 48_000, Arc::default());
+        assert_eq!(source.next(), Some(0.0));
+        assert_eq!(source.next(), Some(0.0));
+        allow.send(4).unwrap();
+        drop(allow);
+        let started = std::time::Instant::now();
+        let tail: Vec<f32> = source.by_ref().skip_while(|x| *x == 0.0).collect();
+        assert_eq!(tail, [1.0, 2.0, 3.0, 4.0]);
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 }

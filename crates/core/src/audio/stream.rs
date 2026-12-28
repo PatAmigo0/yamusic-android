@@ -15,6 +15,11 @@ const STALL: Duration = Duration::from_secs(90);
 /// Сколько раз подряд переподключаться, если байты после этого так и не пошли.
 const RETRIES: u32 = 4;
 
+/// Сколько качать заранее для трека, который, может быть, и не включат: секунды звука.
+const HEAD: u64 = 512 * 1024;
+/// Как часто придержанная загрузка проверяет, нужен ли ещё трек.
+const HOLD_CHECK: Duration = Duration::from_secs(5);
+
 struct Segment {
     total: Option<u64>,
     end: Option<u64>,
@@ -51,6 +56,8 @@ struct State {
     len: Option<u64>,
     done: bool,
     err: Option<String>,
+    /// После [`HEAD`] байтов загрузка ждёт, пока трек включат.
+    held: bool,
 }
 
 pub struct Buf {
@@ -80,6 +87,7 @@ impl Buf {
             let mut chunk = vec![0u8; 64 * 1024];
             let mut failures = 0;
             loop {
+                b.wait_while_held();
                 if Arc::strong_count(&b) == 1 {
                     return;
                 }
@@ -178,6 +186,25 @@ impl Buf {
 
     pub(crate) fn error(&self) -> Option<String> {
         self.state.lock().unwrap().err.clone()
+    }
+
+    /// Остановиться на первых [`HEAD`] байтах, пока трек не включат. Звать только после открытия
+    /// декодера: ему заголовок нужен целиком, какого бы размера тот ни был.
+    pub(crate) fn hold(&self) {
+        self.state.lock().unwrap().held = true;
+    }
+
+    /// Трек понадобился: качать до конца.
+    pub(crate) fn release(&self) {
+        self.state.lock().unwrap().held = false;
+        self.cv.notify_all();
+    }
+
+    fn wait_while_held(self: &Arc<Self>) {
+        let mut st = self.state.lock().unwrap();
+        while st.held && st.have >= HEAD && Arc::strong_count(self) > 1 {
+            st = self.cv.wait_timeout(st, HOLD_CHECK).unwrap().0;
+        }
     }
 
     /// Загрузка закончилась, успешно или нет.
@@ -330,6 +357,41 @@ mod tests {
         st.done = done;
         drop(st);
         b.cv.notify_all();
+    }
+
+    #[test]
+    fn held_download_stops_after_the_head_and_finishes_on_release() {
+        use std::io::Write;
+        let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = server.local_addr().unwrap();
+        let body: Vec<u8> = (0..4 * HEAD).map(|n| (n % 251) as u8).collect();
+        let sent = body.clone();
+        // Тело уходит только после разрешения: иначе загрузка обогнала бы `hold`.
+        let (go, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut client, _) = server.accept().unwrap();
+            let mut headers = std::io::BufReader::new(client.try_clone().unwrap());
+            let mut line = String::new();
+            while line != "\r\n" {
+                line.clear();
+                std::io::BufRead::read_line(&mut headers, &mut line).unwrap();
+            }
+            write!(client, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", sent.len()).unwrap();
+            wait.recv().unwrap();
+            client.write_all(&sent).unwrap();
+        });
+        let resp = reqwest::blocking::Client::builder().no_proxy().build().unwrap().get(format!("http://{addr}")).send().unwrap();
+        let buf = Buf::download(resp, |_| Err("переподключаться незачем".into())).unwrap();
+        buf.hold();
+        go.send(()).unwrap();
+        drop(buf.wait_past(HEAD - 1).unwrap());
+        std::thread::sleep(Duration::from_millis(150));
+        let have = buf.state.lock().unwrap().have;
+        assert!((HEAD..HEAD + 64 * 1024).contains(&have), "{have}");
+        buf.release();
+        let mut all = Vec::new();
+        buf.reader().read_to_end(&mut all).unwrap();
+        assert!(all == body);
     }
 
     #[test]

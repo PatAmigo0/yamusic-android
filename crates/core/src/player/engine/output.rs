@@ -173,9 +173,10 @@ impl Engine {
     /// Источник для звука: эквалайзер, декодирование наперёд и затухание для кроссфейда.
     pub(super) fn source(&mut self, src: Decoded, fade_in: Duration) -> impl rodio::Source<Item = f32> + Send + 'static {
         self.fade_out = Arc::default();
+        self.gap = Arc::default();
         let rate = self.audio.as_ref().map_or_else(|| src.sample_rate(), |(out, _)| out.sample_rate());
         let eq = Eq::new(src, self.eq.clone());
-        Fade::new(Ahead::new(eq, rate), fade_in, self.fade_out.clone())
+        Fade::new(Ahead::new(eq, rate, self.gap.clone()), fade_in, self.fade_out.clone())
     }
 
     pub(super) fn crossfade_due(&self) -> bool {
@@ -206,7 +207,7 @@ impl Engine {
 
     pub(super) fn pos(&self) -> f32 {
         match self.sink() {
-            Some(s) => s.get_pos().as_secs_f32(),
+            Some(s) => s.get_pos().saturating_sub(self.gap.length()).as_secs_f32(),
             None => self.held_pos.unwrap_or(0.0),
         }
     }

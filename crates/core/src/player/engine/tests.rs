@@ -76,6 +76,26 @@ fn excellent_quality_opens_flac_and_falls_back_to_playable_mp3() {
 }
 
 #[test]
+fn next_track_is_fetched_once_the_current_one_is_downloaded() {
+    let track = |id: u32| crate::api::parse_track(&serde_json::json!({"id": id, "title": "track"})).unwrap();
+    for (position, downloaded, expected) in [(10.0, false, false), (10.0, true, true), (170.0, false, true)] {
+        let mut engine = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
+        engine.api = Some(Api::local_server("http://127.0.0.1:1".into()));
+        engine.q.current = Some(track(1));
+        engine.q.queue = VecDeque::from([track(2)]);
+        engine.current_buf = downloaded.then(|| Buf::from_bytes(b"mp3"));
+        engine.loaded = true;
+        {
+            let mut s = engine.sh();
+            s.duration = 200.0;
+            s.position = position;
+        }
+        engine.prefetch_next();
+        assert_eq!(engine.prefetching.is_some(), expected, "{position} с, докачан: {downloaded}");
+    }
+}
+
+#[test]
 fn superseded_prefetch_starts_a_new_worker() {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;

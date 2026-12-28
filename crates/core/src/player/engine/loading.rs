@@ -76,31 +76,42 @@ impl Engine {
     }
 
     pub(super) fn prefetch_next(&mut self) {
-        let near_end = {
-            let s = self.shared.lock().unwrap();
-            s.duration > 0.0 && s.duration - s.position <= 45.0
-        };
-        if !near_end {
+        let near_end = self.near_end();
+        // Начало следующего трека едет, как только докачан текущий: у них общий канал.
+        if !near_end && !self.current_buf.as_ref().is_some_and(|buf| buf.done()) {
             return;
         }
-        let Some(next) = self.q.queue.front().cloned() else { return };
-        let have = self.prefetch.as_ref().is_some_and(|(key, _)| key.matches(&next.id));
-        if have || self.prefetching.as_ref().is_some_and(|key| key.matches(&next.id)) {
+        let Some(next) = self.q.queue.front() else { return };
+        if let Some((_, (buf, ..))) = self.prefetch.as_ref().filter(|(key, _)| key.matches(&next.id)) {
+            if near_end {
+                buf.release();
+            }
+            return;
+        }
+        if self.prefetching.as_ref().is_some_and(|key| key.matches(&next.id)) {
             return;
         }
         let Some(api) = self.api.clone() else { return };
+        let next = next.clone();
         let key = PrefetchKey::current(&next.id);
         self.prefetch_request = self.prefetch_request.wrapping_add(1);
         let request = self.prefetch_request;
         self.prefetching = Some(key.clone());
         let tx = self.tx.clone();
         thread::spawn(move || {
-            let res = load_track(&api, &next, key.quality);
+            let res = load_track(&api, &next, key.quality).inspect(|(buf, ..)| buf.hold());
             let _ = tx.send(Msg::Prefetch { request, key, res });
         });
     }
 
+    /// Скоро понадобится следующий трек целиком.
+    fn near_end(&self) -> bool {
+        let s = self.sh();
+        s.duration > 0.0 && s.duration - s.position <= 45.0
+    }
+
     pub(super) fn play_loaded(&mut self, (buf, src, format): Audio) {
+        buf.release();
         let Some(t) = self.q.current.clone() else { return };
         let paused = self.paused;
         if !paused || self.audio.is_some() {

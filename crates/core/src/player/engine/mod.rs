@@ -20,6 +20,7 @@ use rodio::Sink;
 use crate::api::{Api, Track};
 use crate::audio::decode::Decoded;
 use crate::audio::eq::EqParams;
+use crate::audio::ahead::Gap;
 use crate::audio::fade::FadeOut;
 use crate::audio::output::Output;
 use crate::audio::stream::Buf;
@@ -59,6 +60,8 @@ pub(super) struct Engine {
     eq: Arc<EqParams>,
     audio: Option<(Output, Sink)>,
     fade_out: Arc<FadeOut>,
+    /// Тишина, вставленная в играющий трек из-за нехватки данных.
+    gap: Arc<Gap>,
     fading: Option<Sink>,
     crossfade: Duration,
     fade_in: Duration,
@@ -147,6 +150,7 @@ impl Engine {
             was_playing: false,
             handled_seek: 0,
             fade_out: Arc::default(),
+            gap: Arc::default(),
             fading: None,
             crossfade: Duration::ZERO,
             fade_in: Duration::ZERO,
@@ -328,7 +332,7 @@ impl Engine {
             return;
         }
         self.sync();
-        if self.loaded && !self.prefetch.as_ref().is_some_and(|(key, _)| self.q.queue.front().is_some_and(|t| key.matches(&t.id))) {
+        if self.loaded {
             self.prefetch_next();
         }
         let playing = self.sh().playing;
