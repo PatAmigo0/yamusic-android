@@ -14,11 +14,11 @@ pub fn set_uid(uid: &str) {
             Config::update(|c| c.uid = uid.to_string());
         }
         load_playlists(s);
-        let (api, uid) = (s.api.clone(), uid.to_string());
+        let (api, uid, session) = (s.api.clone(), uid.to_string(), Session::now());
         std::thread::spawn(move || {
             let liked = api.liked_artists(&uid);
             let disliked = api.disliked_artists(&uid);
-            let _ = slint::invoke_from_event_loop(move || {
+            session.post(move || {
                 with(|s| {
                     match liked {
                         Ok(a) => {
@@ -38,10 +38,10 @@ pub fn set_uid(uid: &str) {
 }
 
 pub(super) fn load_playlists(s: &State) {
-    let (api, uid) = (s.api.clone(), s.uid.clone());
+    let (api, uid, session) = (s.api.clone(), s.uid.clone(), Session::now());
     std::thread::spawn(move || {
         let res = api.playlists(&uid);
-        let _ = slint::invoke_from_event_loop(move || {
+        session.post(move || {
             with(|s| match res {
                 Ok(list) => s.set_playlists(list),
                 Err(e) => log(format!("плейлисты: {e}")),

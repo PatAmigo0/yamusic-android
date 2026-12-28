@@ -56,6 +56,7 @@ component TabIcon inherits Rectangle {
 component LoginScreen inherits Rectangle {
     in property <string> code;
     in property <string> hint;
+    in property <bool> failed;
     in property <image> logo;
     callback open-login();
     callback retry();
@@ -116,15 +117,19 @@ component LoginScreen inherits Rectangle {
                 border-radius: 28px;
                 background: open-ta.pressed ? #e6e600 : #ff0;
                 Text {
-                    text: "Открыть ya.ru/device";
+                    text: root.failed ? "Получить новый код" : "Открыть ya.ru/device";
                     color: #000;
                     font-size: 17px;
                     font-weight: 500;
                 }
                 open-ta := TouchArea {
                     clicked => {
-                        root.copy-code();
-                        root.open-login();
+                        if root.failed {
+                            root.retry();
+                        } else {
+                            root.copy-code();
+                            root.open-login();
+                        }
                     }
                 }
             }
@@ -204,6 +209,7 @@ export component App inherits EdgeSwipeGuard {
     property <length> page-bottom: root.nav-height + (Now.has-track ? 84px : 16px);
     in property <string> login-code;
     in property <string> login-hint;
+    in property <bool> login-failed;
     // Волну уже запускали: экран показывает исполнителя вместо большой кнопки Play.
     in property <bool> started;
     in property <[WheelCard]> wheel;
@@ -229,6 +235,7 @@ export component App inherits EdgeSwipeGuard {
         height: root.height;
         code: root.login-code;
         hint: root.login-hint;
+        failed: root.login-failed;
         logo: root.icons.logo;
         open-login => { root.open-login(); }
         retry => { root.retry-login(); }

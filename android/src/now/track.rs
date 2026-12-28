@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Треки, сменившиеся быстрее, пролистывают: подробности про них не нужны.
+const LEAFING: Duration = Duration::from_millis(600);
+
 /// Заиграл другой трек: всё про старый убрать, про новый — запросить.
 pub fn track_changed(track: Option<&Track>) {
     with(|s| {
@@ -13,13 +16,11 @@ pub fn track_changed(track: Option<&Track>) {
         s.synced.clear();
         s.artists.clear();
         s.similar.clear();
+        s.details.stop();
         let Some(ui) = s.ui.upgrade() else { return };
         let now = ui.global::<Now>();
-        let Some(t) = track else {
-            now.set_has_track(false);
-            return;
-        };
-        now.set_has_track(true);
+        now.set_has_track(track.is_some());
+        let Some(t) = track else { return };
         now.set_title(t.title.clone().into());
         now.set_version(t.version.clone().into());
         now.set_artists(t.artists.clone().into());
@@ -28,33 +29,52 @@ pub fn track_changed(track: Option<&Track>) {
         now.set_bg(t.color.map_or(slint::Color::from_rgb_u8(0x1f, 0x1f, 0x1f), |[r, g, b]| slint::Color::from_rgb_u8(r, g, b)));
         now.set_duration_text(time(t.duration_ms as f32 / 1000.0).into());
         now.set_has_lyrics(t.lyrics);
-        now.set_lyrics(ModelRc::default());
-        now.set_lyric(-1);
-        now.set_artist_cards(ModelRc::default());
-        now.set_similar(ModelRc::default());
-        for pic in [Pic::Cover, Pic::CoverBig, Pic::Avatar, Pic::Cutout] {
-            set_pic(&now, pic, Image::default());
+        clear_details(&now);
+        s.track_image(&ui, t, t.cover.as_ref(), 96.0, Pic::Cover);
+        let leafing = s.changed_at.replace(Instant::now()).is_some_and(|at| at.elapsed() < LEAFING);
+        if !leafing {
+            return s.load_details();
         }
+        s.details.start(slint::TimerMode::SingleShot, LEAFING, || drop(with(|s| s.load_details())));
+    });
+}
 
-        let px = |dp: f32| (dp * ui.window().scale_factor()).round() as u32;
-        let image = |s: &State, uri: Option<&String>, size: u32, pic: Pic| {
-            let Some(uri) = uri else { return };
-            let (weak, id) = (s.ui.clone(), t.id.clone());
-            s.images.get(&api::pic(uri, size), size, move |img| {
-                let Some(ui) = weak.upgrade() else { return };
-                if PLAYING.with(|p| *p.borrow() == id) {
-                    set_pic(&ui.global::<Now>(), pic, img.clone());
-                }
-            });
-        };
+/// Убрать с экрана то, что загрузили про прошлый трек.
+pub(super) fn clear_details(now: &Now) {
+    now.set_lyrics(ModelRc::default());
+    now.set_lyric(-1);
+    now.set_artist_cards(ModelRc::default());
+    now.set_similar(ModelRc::default());
+    for pic in [Pic::Cover, Pic::CoverBig, Pic::Avatar, Pic::Cutout] {
+        set_pic(now, pic, Image::default());
+    }
+}
+
+impl State {
+    /// Картинка трека `t` со стороной `dp`; к другому треку она уже не попадёт.
+    fn track_image(&self, ui: &App, t: &Track, uri: Option<&String>, dp: f32, pic: Pic) {
+        let Some(uri) = uri else { return };
+        let size = (dp * ui.window().scale_factor()).round() as u32;
+        let (weak, id) = (self.ui.clone(), t.id.clone());
+        self.images.get(&api::pic(uri, size), size, move |img| {
+            let Some(ui) = weak.upgrade().filter(|_| PLAYING.with(|p| *p.borrow() == id)) else { return };
+            if let Pic::Cutout = pic {
+                return fade_later(id, img);
+            }
+            set_pic(&ui.global::<Now>(), pic, img.clone());
+        });
+    }
+
+    /// Большие картинки, текст песни, исполнители и похожие треки.
+    fn load_details(&mut self) {
+        let Some((ui, t)) = self.ui.upgrade().zip(self.track.clone()) else { return };
         let first = t.artist_list.first();
-        image(s, t.cover.as_ref(), px(96.0), Pic::Cover);
-        image(s, t.cover.as_ref(), px(355.0), Pic::CoverBig);
-        image(s, first.and_then(|a| a.cover.as_ref()), px(52.0), Pic::Avatar);
-        image(s, first.and_then(|a| a.cutout.as_ref()), px(355.0), Pic::Cutout);
+        self.track_image(&ui, &t, t.cover.as_ref(), 355.0, Pic::CoverBig);
+        self.track_image(&ui, &t, first.and_then(|a| a.cover.as_ref()), 52.0, Pic::Avatar);
+        self.track_image(&ui, &t, first.and_then(|a| a.cutout.as_ref()), 355.0, Pic::Cutout);
 
         if t.lyrics {
-            let (api, id) = (s.api.clone(), t.id.clone());
+            let (api, id) = (self.api.clone(), t.id.clone());
             std::thread::spawn(move || {
                 let res = api.lyrics(&id);
                 deliver(id, res, "текст песни", |s, ui, l| {
@@ -73,7 +93,7 @@ pub fn track_changed(track: Option<&Track>) {
 
         let artists: Vec<String> = t.artist_list.iter().map(|a| a.id.clone()).filter(|id| !id.is_empty()).take(4).collect();
         if !artists.is_empty() {
-            let (api, id) = (s.api.clone(), t.id.clone());
+            let (api, id) = (self.api.clone(), t.id.clone());
             std::thread::spawn(move || {
                 let found = std::thread::scope(|sc| {
                     let asked: Vec<_> = artists.iter().map(|a| sc.spawn(|| api.artist_brief(a).ok())).collect();
@@ -84,12 +104,12 @@ pub fn track_changed(track: Option<&Track>) {
             });
         }
 
-        let (api, id) = (s.api.clone(), t.id.clone());
+        let (api, id) = (self.api.clone(), t.id);
         std::thread::spawn(move || {
             let res = api.similar_tracks(&id);
             deliver(id, res, "похожие треки", |s, ui, list| s.set_similar(ui, list));
         });
-    });
+    }
 }
 
 /// Номер строки, которая поётся на секунде `pos`; -1 — текст без времени.
@@ -110,11 +130,18 @@ pub fn track_row(t: &Track) -> Row {
     Row { title: t.title.clone().into(), subtitle: t.artists.clone().into(), cover: Image::default(), explicit: t.explicit }
 }
 
-/// Фото исполнителя тает книзу, к плашке трека, как у оригинала.
-pub(super) fn fade_bottom(img: &Image) -> Image {
-    let Some(mut buf): Option<SharedPixelBuffer<Rgba8Pixel>> = img.to_rgba8() else { return img.clone() };
-    let (w, h) = (buf.width() as usize, buf.height() as usize);
-    let pixels = buf.make_mut_slice();
+/// Фото исполнителя тает книзу, к плашке трека, как у оригинала. Считаем в фоне: в нём миллион пикселей.
+fn fade_later(id: String, img: &Image) {
+    let Some(mut photo) = img.to_rgba8() else { return };
+    std::thread::spawn(move || {
+        fade_bottom(&mut photo);
+        deliver(id, Ok(photo), "фото исполнителя", |_, ui, photo| set_pic(&ui.global::<Now>(), Pic::Cutout, Image::from_rgba8(photo)));
+    });
+}
+
+fn fade_bottom(photo: &mut SharedPixelBuffer<Rgba8Pixel>) {
+    let (w, h) = (photo.width() as usize, photo.height() as usize);
+    let pixels = photo.make_mut_slice();
     for y in h * 6 / 10..h {
         let k = ((0.92 - y as f32 / h as f32) / 0.32).clamp(0.0, 1.0);
         let k = k * k * (3.0 - 2.0 * k);
@@ -122,5 +149,4 @@ pub(super) fn fade_bottom(img: &Image) -> Image {
             p.a = (p.a as f32 * k) as u8;
         }
     }
-    Image::from_rgba8(buf)
 }

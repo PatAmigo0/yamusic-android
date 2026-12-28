@@ -1,6 +1,37 @@
 //! Вход по коду, выход и всё, что начинается вместе с аккаунтом.
 
 use super::*;
+use std::sync::atomic::AtomicU64;
+
+static LOGINS: AtomicU64 = AtomicU64::new(0);
+
+/// Один вход в аккаунт. Ответ, запрошенный до выхода, новому аккаунту показывать нельзя.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Session(u64);
+
+impl Session {
+    pub fn now() -> Self {
+        Self(LOGINS.load(Ordering::Relaxed))
+    }
+
+    /// Всё, что запросили раньше, больше не нужно.
+    fn renew() -> Self {
+        Self(LOGINS.fetch_add(1, Ordering::Relaxed) + 1)
+    }
+
+    pub fn is_current(self) -> bool {
+        self == Self::now()
+    }
+
+    /// Выполнить в UI-потоке, если аккаунт всё ещё тот же.
+    pub fn post(self, f: impl FnOnce() + Send + 'static) {
+        let _ = slint::invoke_from_event_loop(move || {
+            if self.is_current() {
+                f();
+            }
+        });
+    }
+}
 
 pub(super) static PLUS_WARNED: AtomicBool = AtomicBool::new(false);
 
@@ -12,6 +43,7 @@ pub(crate) fn warn_no_plus(s: &yamusic_core::player::Shared) {
 }
 
 pub(super) fn logged_in(ui: &App, token: &str, player: &Player) {
+    Session::renew();
     let api = Arc::new(Api::new(token));
     let images = IMAGES.with(|i| i.clone());
     home::start(ui, api.clone(), images.clone());
@@ -50,6 +82,9 @@ pub(super) fn logout(ui: &App, player: &Player) {
     yamusic_core::data::images::clear_disk();
     pages::clear();
     profile::clear(ui);
+    home::clear(ui);
+    now::clear(ui);
+    ui.set_started(false);
     ui.set_tab(0);
     ui.global::<Pages>().set_shown(false);
     start_login(ui, player.clone());
@@ -57,15 +92,19 @@ pub(super) fn logout(ui: &App, player: &Player) {
 
 /// Вход по коду: показать код, открыть ya.ru/device, ждать подтверждения в фоне.
 pub(super) fn start_login(ui: &App, player: Player) {
+    // Новая попытка входа отменяет прежнюю: её поток увидит чужую сессию и закончит.
+    let session = Session::renew();
     ui.set_logged_in(false);
+    ui.set_login_failed(false);
     ui.set_login_code("".into());
     ui.set_login_hint("Получаем код…".into());
     let weak = ui.as_weak();
     std::thread::spawn(move || {
         let set = |code: String, hint: String| {
             let weak = weak.clone();
-            let _ = slint::invoke_from_event_loop(move || {
+            session.post(move || {
                 if let Some(ui) = weak.upgrade() {
+                    ui.set_login_failed(code.is_empty());
                     ui.set_login_code(code.into());
                     ui.set_login_hint(hint.into());
                 }
@@ -80,6 +119,9 @@ pub(super) fn start_login(ui: &App, player: Player) {
         let deadline = std::time::Instant::now() + Duration::from_secs(code.expires_in);
         while std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_secs(interval));
+            if !session.is_current() {
+                return;
+            }
             match auth::poll(&code.device_code) {
                 auth::Poll::Pending => {}
                 auth::Poll::SlowDown => interval += auth::SLOWER,
@@ -94,7 +136,7 @@ pub(super) fn start_login(ui: &App, player: Player) {
                     player.send(Cmd::Login(token.access.clone()));
                     let weak = weak.clone();
                     let player = player.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
+                    session.post(move || {
                         if let Some(ui) = weak.upgrade() {
                             logged_in(&ui, &token.access, &player);
                         }
@@ -103,6 +145,6 @@ pub(super) fn start_login(ui: &App, player: Player) {
                 }
             }
         }
-        set(String::new(), "Код истёк. Откройте приложение заново.".into());
+        set(String::new(), "Код истёк. Получите новый.".into());
     });
 }

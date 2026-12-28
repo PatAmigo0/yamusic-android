@@ -2,12 +2,8 @@
 
 use super::*;
 
-/// Таймер сна: пауза в назначенное время или когда доиграет трек `after_track`.
-#[derive(Default)]
-pub(super) struct SleepTimer {
-    pub(super) at: Option<Instant>,
-    pub(super) after_track: Option<String>,
-}
+/// Таймер сна: когда поставить паузу. «До конца трека» ведёт сам плеер.
+pub(super) type SleepTimer = Option<Instant>;
 
 /// Кнопки плеера, шторок и плашки волны.
 pub(super) fn bind_player(ui: &App, player: &Player, sleep: &Rc<RefCell<SleepTimer>>) {
@@ -144,14 +140,14 @@ pub(super) fn bind_player(ui: &App, player: &Player, sleep: &Rc<RefCell<SleepTim
     });
     let (s, p) = (sleep.clone(), player.clone());
     now.on_start_timer(move |minutes, end_of_track| {
-        *s.borrow_mut() = if end_of_track {
-            SleepTimer { at: None, after_track: p.state().track.map(|t| t.id) }
-        } else {
-            SleepTimer { at: Some(Instant::now() + Duration::from_secs(minutes.max(1) as u64 * 60)), after_track: None }
-        };
+        p.send(Cmd::StopAfterTrack(end_of_track));
+        *s.borrow_mut() = (!end_of_track).then(|| Instant::now() + Duration::from_secs(minutes.max(1) as u64 * 60));
     });
-    let s = sleep.clone();
-    now.on_stop_timer(move || *s.borrow_mut() = SleepTimer::default());
+    let (s, p) = (sleep.clone(), player.clone());
+    now.on_stop_timer(move || {
+        p.send(Cmd::StopAfterTrack(false));
+        *s.borrow_mut() = None;
+    });
     now.on_load_devices(now::load_devices);
     let p = player.clone();
     now.on_select_device(move |i| {
@@ -199,29 +195,48 @@ pub(crate) fn track_link(t: &Track) -> String {
     }
 }
 
-pub(super) fn tick_sleep(ui: &App, player: &Player, sleep: &Rc<RefCell<SleepTimer>>) {
-    let mut t = sleep.borrow_mut();
-    let s = player.state();
+/// Возвращает, идёт ли таймер сна.
+pub(super) fn tick_sleep(ui: &App, player: &Player, s: &Shared, sleep: &RefCell<SleepTimer>) -> bool {
     let now = ui.global::<Now>();
-    let left = match (&t.at, &t.after_track) {
-        (Some(at), _) => at.saturating_duration_since(Instant::now()).as_secs_f32(),
-        (None, Some(id)) if s.track.as_ref().is_some_and(|t| &t.id == id) => (s.duration - s.position).max(0.1),
-        // Заиграл следующий трек: тот, на котором ставили таймер, доиграл.
-        (None, Some(_)) => 0.0,
-        (None, None) => {
-            now.set_timer_on(false);
-            return;
-        }
+    let at = *sleep.borrow();
+    let left = match at {
+        Some(at) => at.saturating_duration_since(Instant::now()).as_secs_f32(),
+        None if s.stop_after_track => (s.duration - s.position).max(0.1),
+        None => 0.0,
     };
-    if left <= 0.0 {
+    if at.is_some() && left <= 0.0 {
         // Следующий трек мог ещё не загрузиться: остановить нужно и его.
         if !s.paused {
             player.send(Cmd::PlayPause);
         }
-        *t = SleepTimer::default();
+        sleep.take();
     }
     now.set_timer_on(left > 0.0);
-    now.set_timer_left(timer_text(left.ceil()).into());
+    if left > 0.0 {
+        now.set_timer_left(timer_text(left.ceil()).into());
+    }
+    left > 0.0
+}
+
+/// Как часто опрашивать плеер. На паузе и в фоне хватает его собственных событий.
+pub(super) fn set_pace(playing: bool, sleeping: bool) {
+    let hidden = HIDDEN.get();
+    let every = match (hidden, playing, sleeping) {
+        (false, true, _) => Some(POLL_SHOWN),
+        (_, _, true) => Some(POLL_SLOW),
+        _ => None,
+    };
+    POLL.with(|t| match every {
+        None => t.stop(),
+        Some(every) => {
+            if t.interval() != every {
+                t.set_interval(every);
+            }
+            if !t.running() {
+                t.restart();
+            }
+        }
+    });
 }
 
 pub(super) fn timer_text(sec: f32) -> String {
@@ -234,18 +249,17 @@ pub(super) fn timer_text(sec: f32) -> String {
 }
 
 /// Состояние плеера → свойства окна и сцена волны.
-pub(super) fn sync(ui: &App, player: &Player, wave: &Rc<RefCell<Option<wave_gl::Wave>>>, queue: &Rc<RefCell<Arc<[Track]>>>) {
-    let s = player.state();
+pub(super) fn sync(ui: &App, player: &Player, s: &Shared, wave: &Rc<RefCell<Option<wave_gl::Wave>>>, queue: &Rc<RefCell<Arc<[Track]>>>) {
     now::set_uid(&s.uid);
     now::track_changed(s.track.as_ref());
-    pages::source_changed(&s);
+    pages::source_changed(s);
     let now = ui.global::<Now>();
     now.set_track_id(s.track.as_ref().map(|t| t.id.as_str()).unwrap_or("").into());
     now.set_playing(s.playing);
     now.set_loading(s.loading);
-    if s.playing {
+    if s.playing && ui.get_logged_in() {
         ui.set_started(true);
-        warn_no_plus(&s);
+        warn_no_plus(s);
     }
     now.set_liked(s.track.as_ref().is_some_and(|t| player.is_liked(&t.id)));
     now.set_progress(if s.duration > 0.0 { s.position / s.duration } else { 0.0 });

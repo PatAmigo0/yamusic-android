@@ -31,11 +31,13 @@ use yamusic_core::api::{self, auth, Api, Track};
 use yamusic_core::config::{self, log, Config, Secrets};
 use yamusic_core::data::assets;
 use wave_gl::install_wave;
-use yamusic_core::player::{After, Cmd, ListKind, Player, Repeat, Source, Status};
+use yamusic_core::player::{After, Cmd, ListKind, Player, Repeat, Shared, Source, Status};
 
 slint::include_modules!();
 
 static UI: std::sync::OnceLock<slint::Weak<App>> = std::sync::OnceLock::new();
+
+const TOAST_TIME: Duration = Duration::from_secs(3);
 
 /// Короткое сообщение над мини-плеером, с любого потока.
 pub fn toast(text: impl Into<String>) {
@@ -43,29 +45,33 @@ pub fn toast(text: impl Into<String>) {
     let Some(weak) = UI.get().cloned() else { return };
     let _ = slint::invoke_from_event_loop(move || {
         let Some(ui) = weak.upgrade() else { return };
-        ui.global::<Now>().set_toast(text.as_str().into());
+        ui.global::<Now>().set_toast(text.into());
         let weak = ui.as_weak();
-        slint::Timer::single_shot(Duration::from_secs(3), move || {
-            if let Some(ui) = weak.upgrade() {
-                if ui.global::<Now>().get_toast() == text.as_str() {
+        TOAST.with(|t| {
+            t.start(slint::TimerMode::SingleShot, TOAST_TIME, move || {
+                if let Some(ui) = weak.upgrade() {
                     ui.global::<Now>().set_toast("".into());
                 }
-            }
+            })
         });
     });
 }
 
 thread_local! {
     static IMAGES: Images = Images::new();
+    /// Когда убрать сообщение; новое сообщение начинает отсчёт заново.
+    static TOAST: slint::Timer = slint::Timer::default();
     /// Опрос плеера: позиция трека меняется и без событий.
     static POLL: slint::Timer = slint::Timer::default();
     /// Открыта ли очередь: обложки нужны только тогда.
     static QUEUE_OPEN: Cell<bool> = const { Cell::new(false) };
+    /// Окно не на экране.
+    static HIDDEN: Cell<bool> = const { Cell::new(false) };
 }
 
 const POLL_SHOWN: Duration = Duration::from_millis(200);
-/// Окна не видно: от опроса зависит только таймер сна.
-const POLL_HIDDEN: Duration = Duration::from_secs(1);
+/// Когда ползунка не видно, от опроса зависит только таймер сна.
+const POLL_SLOW: Duration = Duration::from_secs(1);
 
 #[no_mangle]
 fn android_main(app: slint::android::AndroidApp) {
@@ -101,8 +107,13 @@ fn android_main(app: slint::android::AndroidApp) {
 fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
     use slint::android::android_activity::{MainEvent, PollEvent};
     match event {
-        PollEvent::Main(MainEvent::Start) => POLL.with(|t| t.set_interval(POLL_SHOWN)),
-        PollEvent::Main(MainEvent::Stop) => POLL.with(|t| t.set_interval(POLL_HIDDEN)),
+        PollEvent::Main(MainEvent::Start) => set_hidden(false),
+        PollEvent::Main(MainEvent::Stop) => set_hidden(true),
+        PollEvent::Main(MainEvent::ConfigChanged { .. }) => {
+            if let Some(ui) = UI.get().and_then(|w| w.upgrade()) {
+                profile::apply_theme(&ui);
+            }
+        }
         _ => {}
     }
     if let PollEvent::Main(MainEvent::Stop | MainEvent::LowMemory) = event {
@@ -113,6 +124,14 @@ fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
             fn mallopt(param: i32, value: i32) -> i32;
         }
         unsafe { mallopt(M_PURGE_ALL, 0) };
+    }
+}
+
+/// Окно показали или убрали: от этого зависит, как часто опрашивать плеер.
+fn set_hidden(hidden: bool) {
+    HIDDEN.set(hidden);
+    if let Some(ui) = UI.get().and_then(|w| w.upgrade()) {
+        ui.invoke_refresh();
     }
 }
 
@@ -217,8 +236,10 @@ fn run() -> Result<(), slint::PlatformError> {
         let queue: Rc<RefCell<Arc<[Track]>>> = Default::default();
         move || {
             if let Some(ui) = weak.upgrade() {
-                sync(&ui, &player, &wave, &queue);
-                tick_sleep(&ui, &player, &sleep);
+                let s = player.state();
+                sync(&ui, &player, &s, &wave, &queue);
+                let sleeping = tick_sleep(&ui, &player, &s, &sleep);
+                set_pace(s.playing, sleeping);
             }
         }
     };

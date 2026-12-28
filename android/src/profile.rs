@@ -77,7 +77,8 @@ pub fn bind(ui: &App, player: &Player) {
         // Не раньше, чем загрузится первый экран: спешить с проверкой некуда.
         let weak = ui.as_weak();
         slint::Timer::single_shot(UPDATE_DELAY, move || {
-            if let Some(ui) = weak.upgrade() {
+            // За это время проверку могли выключить.
+            if let Some(ui) = weak.upgrade().filter(|ui| ui.global::<Prof>().get_updates()) {
                 check_updates(&ui);
             }
         });
@@ -202,11 +203,12 @@ pub fn bind(ui: &App, player: &Player) {
 pub fn start(ui: &App, api: Arc<Api>) {
     API.with(|a| *a.borrow_mut() = Some(api.clone()));
     let weak = ui.as_weak();
+    let session = crate::session::Session::now();
     std::thread::spawn(move || {
         let about = api.about();
         let login = api.account().map(|a| a.login).unwrap_or_default();
         let less_ai = api.account_settings().ok().and_then(|v| v.get("aiContentReductionEnabled").and_then(|b| b.as_bool()));
-        let _ = slint::invoke_from_event_loop(move || {
+        session.post(move || {
             let Some(ui) = weak.upgrade() else { return };
             let p = ui.global::<Prof>();
             p.set_login(login.into());
@@ -222,7 +224,7 @@ pub fn start(ui: &App, api: Arc<Api>) {
                         let weak = ui.as_weak();
                         crate::IMAGES.with(|i| {
                             i.get(&url, 160, move |img| {
-                                if let Some(ui) = weak.upgrade() {
+                                if let Some(ui) = weak.upgrade().filter(|_| session.is_current()) {
                                     ui.global::<Prof>().set_avatar(img.clone());
                                 }
                             })
@@ -243,9 +245,12 @@ pub fn clear(ui: &App) {
     p.set_name("".into());
     p.set_login("".into());
     p.set_avatar(Image::default());
+    p.set_less_ai(false);
+    api::LESS_AI.store(false, Relaxed);
 }
 
-fn apply_theme(ui: &App) {
+/// Тема экрана; «Как в системе» меняется и на ходу.
+pub fn apply_theme(ui: &App) {
     let dark = match ui.global::<Prof>().get_theme() {
         1 => false,
         2 => true,

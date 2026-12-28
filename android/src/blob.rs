@@ -1,7 +1,7 @@
 //! Подложка карточки в колесе волн: арка цвета карточки, освещённая сверху справа и
 //! тающая книзу. Форма и яркость сняты по пикселям со скриншота оригинала.
 
-use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
+use slint::{Rgba8Pixel, SharedPixelBuffer};
 use std::collections::HashMap;
 
 /// Размер арки в dp, как в разметке ui/app.slint.
@@ -10,16 +10,15 @@ const HEIGHT: f32 = 160.0;
 /// Пикселей картинки на dp: подложка размытая, полной плотности экрана ей не нужно.
 const DENSITY: f32 = 2.0;
 
-#[derive(Default)]
-pub struct Blobs(HashMap<[u8; 3], Image>);
+pub type Blob = SharedPixelBuffer<Rgba8Pixel>;
 
-impl Blobs {
-    pub fn get(&mut self, color: [u8; 3]) -> Image {
-        self.0.entry(color).or_insert_with(|| render(color)).clone()
-    }
+/// Подложки для карточек; одинаковые цвета делят одну картинку. Считать в фоне: это миллион пикселей.
+pub fn for_colors(colors: impl Iterator<Item = Option<[u8; 3]>>) -> Vec<Blob> {
+    let mut ready = HashMap::new();
+    colors.map(tint).map(|color| ready.entry(color).or_insert_with(|| render(color)).clone()).collect()
 }
 
-fn render(color: [u8; 3]) -> Image {
+fn render(color: [u8; 3]) -> Blob {
     let (w, h) = ((WIDTH * DENSITY) as u32, (HEIGHT * DENSITY) as u32);
     let r = w as f32 / 2.0;
     // Свет падает сверху справа.
@@ -51,11 +50,11 @@ fn render(color: [u8; 3]) -> Image {
         let channel = |c: u8| ((c as f32 * body + 255.0 * 0.12 * rim).min(255.0)) as u8;
         *px = Rgba8Pixel { r: channel(color[0]), g: channel(color[1]), b: channel(color[2]), a: (cover * fade * 255.0) as u8 };
     }
-    Image::from_rgba8(buf)
+    buf
 }
 
 /// Цвет подложки — корзина палитры «Моей волны» по оттенку обложки, серые по светлоте.
-pub fn tint(cover: Option<[u8; 3]>) -> [u8; 3] {
+fn tint(cover: Option<[u8; 3]>) -> [u8; 3] {
     use yamusic_core::data::palette::{BUCKETS, LIGHTNESS};
     let by_name = |n: &str| BUCKETS.iter().find(|b| b.0 == n);
     let fallback = by_name("slate").map_or([0x4F, 0x6C, 0x9B], |b| b.3);

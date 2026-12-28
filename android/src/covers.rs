@@ -4,7 +4,7 @@ use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use yamusic_core::data::images::{Ask, Loader, RgbaImage};
+use yamusic_core::data::images::{Ask, Loader};
 
 /// Бюджет кэша обложек на телефоне. При Stop/LowMemory кэш сбрасывается целиком.
 const BUDGET: usize = 24 << 20;
@@ -39,6 +39,8 @@ thread_local! {
 impl Images {
     pub fn new() -> Images {
         let loader = Loader::new(|key, img| {
+            // Копию пикселей делаем здесь: в UI-потоке она задержала бы кадр.
+            let img = img.map(|i| SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&i.pixels, i.width, i.height));
             let _ = slint::invoke_from_event_loop(move || {
                 CURRENT.with(|c| {
                     if let Some(images) = c.borrow().as_ref() {
@@ -121,13 +123,12 @@ impl Images {
         }
     }
 
-    fn done(&self, key: String, img: Option<RgbaImage>) {
+    fn done(&self, key: String, img: Option<SharedPixelBuffer<Rgba8Pixel>>) {
         let mut inner = self.inner.borrow_mut();
         let waiters = inner.waiting.remove(&key).unwrap_or_default();
         let Some(img) = img else { return };
-        let bytes = img.pixels.len();
-        let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&img.pixels, img.width, img.height);
-        let image = Image::from_rgba8(buf);
+        let bytes = img.as_bytes().len();
+        let image = Image::from_rgba8(img);
         inner.tick += 1;
         let tick = inner.tick;
         inner.bytes += bytes;

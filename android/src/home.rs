@@ -1,19 +1,24 @@
 //! Колесо волн под плашкой трека. Данные качаются в фоне, состояние живёт в UI-потоке.
 
-use crate::blob::{self, Blobs};
+use crate::blob::{self, Blob};
 use crate::covers::Images;
+use crate::session::Session;
 use crate::{App, WheelCard};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 use yamusic_core::api::{self, Api, WheelItem};
 use yamusic_core::config::log;
+
+/// Колесо без сети ждёт около десяти минут.
+const TRIES: u32 = 15;
+const PAUSE: Duration = Duration::from_secs(5);
 
 struct Home {
     ui: slint::Weak<App>,
     images: Images,
-    blobs: Blobs,
     wheel: Vec<WheelItem>,
 }
 
@@ -28,17 +33,30 @@ fn with_home<R>(f: impl FnOnce(&mut Home) -> R) -> Option<R> {
 /// Вошли в аккаунт: загрузить колесо.
 pub fn start(ui: &App, api: Arc<Api>, images: Images) {
     HOME.with(|h| {
-        *h.borrow_mut() = Some(Home { ui: ui.as_weak(), images, blobs: Blobs::default(), wheel: Vec::new() });
+        *h.borrow_mut() = Some(Home { ui: ui.as_weak(), images, wheel: Vec::new() });
     });
+    let session = Session::now();
     std::thread::spawn(move || {
-        let wheel = api.wheel(&[]);
-        let _ = slint::invoke_from_event_loop(move || match wheel {
-            Ok(items) => {
-                with_home(|h| h.set_wheel(items));
+        for attempt in 1..=TRIES {
+            match api.wheel(&[]) {
+                Ok(items) => {
+                    let blobs = blob::for_colors(items.iter().map(|w| w.color));
+                    return session.post(move || drop(with_home(|h| h.set_wheel(items, blobs))));
+                }
+                Err(e) => log(format!("колесо: {e}")),
             }
-            Err(e) => log(format!("колесо: {e}")),
-        });
+            std::thread::sleep(PAUSE * attempt);
+            if !session.is_current() {
+                return;
+            }
+        }
     });
+}
+
+/// Вышли из аккаунта.
+pub fn clear(ui: &App) {
+    HOME.with(|h| *h.borrow_mut() = None);
+    ui.set_wheel(ModelRc::default());
 }
 
 /// Карточка колеса по номеру.
@@ -47,16 +65,17 @@ pub fn wheel_item(i: usize) -> Option<WheelItem> {
 }
 
 impl Home {
-    fn set_wheel(&mut self, items: Vec<WheelItem>) {
+    fn set_wheel(&mut self, items: Vec<WheelItem>, blobs: Vec<Blob>) {
         let Some(ui) = self.ui.upgrade() else { return };
         let rows: Vec<WheelCard> = items
             .iter()
-            .map(|w| WheelCard {
+            .zip(blobs)
+            .map(|(w, blob)| WheelCard {
                 name: w.name.clone().into(),
                 description: w.description.clone().into(),
                 cover: Default::default(),
                 round: w.round,
-                blob: self.blobs.get(blob::tint(w.color)),
+                blob: slint::Image::from_rgba8(blob),
             })
             .collect();
         let model = Rc::new(VecModel::from(rows));
