@@ -34,6 +34,8 @@ pub(super) fn menu(b: usize, i: usize) {
         let Some(ui) = s.ui.upgrade() else { return };
         let pages = ui.global::<Pages>();
         let mut row = prow(&t, None, false);
+        let id = row.id.clone();
+        s.menu_track = Some(t.clone());
         pages.set_menu_track(row.clone());
         pages.set_menu_liked(s.player.is_liked(&t.id));
         pages.set_menu_disliked(s.player.is_disliked(&t.id));
@@ -43,14 +45,15 @@ pub(super) fn menu(b: usize, i: usize) {
             let weak = s.ui.clone();
             IMAGES.with(|images| {
                 images.get(&api::pic(uri, px), px, move |img| {
-                    if let Some(ui) = weak.upgrade() {
+                    let Some(ui) = weak.upgrade() else { return };
+                    // Меню могли успеть открыть на другом треке.
+                    if ui.global::<Pages>().get_menu_track().id == id {
                         row.cover = img.clone();
                         ui.global::<Pages>().set_menu_track(row.clone());
                     }
                 })
             });
         }
-        s.menu_track = Some(t);
     });
 }
 
@@ -88,6 +91,13 @@ pub(super) fn menu_action(n: i32) {
     }
 }
 
+thread_local! {
+    /// О каком треке открыта шторка: ответ про прошлый туда не попадёт.
+    static ABOUT: RefCell<String> = RefCell::default();
+    /// Чья обложка открыта во весь экран.
+    static VIEWED: RefCell<String> = RefCell::default();
+}
+
 /// Шторка «О треке»: шапка сразу, участники записи — когда придут.
 pub fn about(t: &Track) {
     let Some((Some(ui), api)) = with(|s| (s.ui.upgrade(), s.api.clone())) else { return };
@@ -100,9 +110,13 @@ pub fn about(t: &Track) {
     pages.set_about_status("Загрузка…".into());
     pages.set_about_open(true);
     let id = t.id.clone();
+    ABOUT.with(|a| a.replace(id.clone()));
     std::thread::spawn(move || {
         let res = api.track_credits(&id);
         let _ = slint::invoke_from_event_loop(move || {
+            if ABOUT.with(|a| *a.borrow() != id) {
+                return;
+            }
             let Some(ui) = crate::UI.get().and_then(|w| w.upgrade()) else { return };
             let pages = ui.global::<Pages>();
             match res {
@@ -139,13 +153,12 @@ pub(super) fn more(b: usize) {
 pub(super) fn sort_picked(sort: i32) {
     PLAYLIST_SORT.store(sort, Ordering::Relaxed);
     with(|s| {
-        let Some(d) = s.stack.last_mut().and_then(|e| e.data.as_mut()) else { return };
+        let Some(d) = s.stack.last_mut().and_then(|e| e.data.as_mut()).map(Rc::make_mut) else { return };
         if d.playlists.is_empty() {
             return;
         }
         d.tabs = sorted_playlists(&d.playlists, sort);
-        let sorted = d.clone();
-        s.cache.insert(Key::Playlists, sorted);
+        s.remember_top();
         s.show();
     });
 }
@@ -153,7 +166,7 @@ pub(super) fn sort_picked(sort: i32) {
 pub(super) fn chip(b: usize, i: usize) {
     with(|s| {
         let Some(e) = s.stack.last_mut() else { return };
-        let Some(d) = e.data.as_mut() else { return };
+        let Some(d) = e.data.as_mut().map(Rc::make_mut) else { return };
         let Some(block) = d.visible_mut(b) else { return };
         if block.kind == CHIPS {
             // Вкладки всей страницы: блоки ниже полосы меняются целиком.
@@ -189,10 +202,11 @@ pub(super) fn action(b: usize, n: i32) {
                 pages.set_viewer(Image::default());
                 pages.set_viewer_open(true);
                 if let Some(uri) = &block.image {
-                    let weak = s.ui.clone();
+                    let (weak, uri) = (s.ui.clone(), uri.clone());
+                    VIEWED.with(|v| v.replace(uri.clone()));
                     IMAGES.with(|images| {
-                        images.get(&api::pic(uri, 1000), 1000, move |img| {
-                            if let Some(ui) = weak.upgrade() {
+                        images.get(&api::pic(&uri, 1000), 1000, move |img| {
+                            if let Some(ui) = weak.upgrade().filter(|_| VIEWED.with(|v| *v.borrow() == uri)) {
                                 ui.global::<Pages>().set_viewer(img.clone());
                             }
                         })
@@ -219,7 +233,7 @@ pub(super) fn action(b: usize, n: i32) {
                 }
                 let (liked, disliked) = (now::artist_liked(id), now::artist_disliked(id));
                 if let Some(e) = s.stack.last_mut() {
-                    if let Some(bl) = e.data.as_mut().and_then(|d| d.visible_mut(b)) {
+                    if let Some(bl) = e.data.as_mut().and_then(|d| Rc::make_mut(d).visible_mut(b)) {
                         bl.liked = liked;
                         bl.disliked = disliked;
                     }
@@ -257,10 +271,11 @@ pub(super) fn action(b: usize, n: i32) {
                 });
                 if let Some(e) = s.stack.last_mut() {
                     e.liked = Some(!remove);
-                    if let Some(bl) = e.data.as_mut().and_then(|d| d.visible_mut(b)) {
+                    if let Some(bl) = e.data.as_mut().and_then(|d| Rc::make_mut(d).visible_mut(b)) {
                         bl.liked = !remove;
                     }
                 }
+                s.remember_top();
                 s.rebuild_block(b);
             }
             (6, _) => {

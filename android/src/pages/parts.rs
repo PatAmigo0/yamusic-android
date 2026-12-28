@@ -3,7 +3,7 @@
 use super::*;
 
 /// Сколько треков в одной части списка: ListView создаёт только видимые части.
-pub(super) const PART_ROWS: usize = 40;
+pub(super) const PART_ROWS: usize = 12;
 /// Сколько карточек в одной части сетки.
 pub(super) const PART_CARDS: usize = 12;
 
@@ -19,6 +19,7 @@ pub(super) fn parts_of(block: usize, b: &Block) -> Vec<Part> {
     let (n, step) = match b.kind {
         TRACKS | NUMBERED => (b.tracks.len(), PART_ROWS),
         GRID => (b.shown_cards().len(), PART_CARDS),
+        ROWS => (b.shown_cards().len(), PART_ROWS),
         _ => (b.tracks.len(), usize::MAX),
     };
     if n <= step {
@@ -29,7 +30,7 @@ pub(super) fn parts_of(block: usize, b: &Block) -> Vec<Part> {
 
 /// На сколько частей от показанной остаются картинки. Часть сетки занимает почти весь экран.
 pub(super) fn keep_parts(kind: i32) -> usize {
-    if kind == GRID { 2 } else { 10 }
+    if kind == GRID { 2 } else { 6 }
 }
 
 pub(super) fn color(c: Option<[u8; 3]>, fallback: Color) -> Color {
@@ -83,7 +84,7 @@ pub(super) fn prow(t: &Track, pos: Option<&String>, best: bool) -> PRow {
 /// Блок на экране с треками или карточками `rows`; у продолжения длинного списка нет заголовка.
 pub(super) fn pblock(b: &Block, rows: Range<usize>, icons: &Icons) -> PBlock {
     let first = rows.start;
-    let (cards, rows) = if b.kind == GRID { (&b.shown_cards()[rows], 0..0) } else { (b.shown_cards(), rows) };
+    let (cards, rows) = if matches!(b.kind, GRID | ROWS) { (&b.shown_cards()[rows], 0..0) } else { (b.shown_cards(), rows) };
     let cards: Vec<PCard> = cards.iter().map(|c| pcard(c, icons)).collect();
     let mut rows: Vec<PRow> = rows.map(|i| prow(&b.tracks[i], b.pos.get(i), b.best)).collect();
     if b.dates {
@@ -137,12 +138,17 @@ pub(super) fn cover_dp(kind: i32, slot: usize) -> Option<f32> {
     }
 }
 
+fn is_loaded(img: &Image) -> bool {
+    img.size().width > 0
+}
+
+/// Запрашивает только картинки, которых ещё нет: часть попадает на экран не один раз.
 pub(super) fn load_block_images(blocks: &Rc<VecModel<PBlock>>, bi: usize, b: &Block, shown_rows: Range<usize>, scale: f32) {
-    let (shown_cards, shown_rows) = if b.kind == GRID { (&b.shown_cards()[shown_rows], 0..0) } else { (b.shown_cards(), shown_rows) };
+    let (shown_cards, shown_rows) = if matches!(b.kind, GRID | ROWS) { (&b.shown_cards()[shown_rows], 0..0) } else { (b.shown_cards(), shown_rows) };
     let Some(pb) = blocks.row_data(bi) else { return };
     let px = |dp: f32| ((dp * scale).round() as u32).clamp(1, 1000);
     IMAGES.with(|images| {
-        if let Some(uri) = &b.image {
+        if let Some(uri) = b.image.as_ref().filter(|_| !is_loaded(&pb.image)) {
             let size = px(match b.kind {
                 LIKES_HEAD => 84.0,
                 ALBUM_HEAD | LIST_HEAD => 240.0,
@@ -164,6 +170,9 @@ pub(super) fn load_block_images(blocks: &Rc<VecModel<PBlock>>, bi: usize, b: &Bl
             }
             for (slot, uri) in c.covers.iter().filter(|u| !u.is_empty()).take(2).enumerate() {
                 let Some(dp) = cover_dp(b.kind, slot) else { continue };
+                if cards.row_data(i).is_some_and(|c| is_loaded(if slot == 0 { &c.cover } else { &c.cover2 })) {
+                    continue;
+                }
                 let size = px(dp);
                 let m = cards.clone();
                 let url = if b.kind == BANNERS { api::pic_wide(uri) } else { api::pic(uri, size) };
@@ -183,6 +192,9 @@ pub(super) fn load_block_images(blocks: &Rc<VecModel<PBlock>>, bi: usize, b: &Bl
         let size = px(52.0);
         for (i, t) in b.tracks[shown_rows].iter().enumerate() {
             let Some(uri) = &t.cover else { continue };
+            if rows.row_data(i).is_some_and(|r| is_loaded(&r.cover)) {
+                continue;
+            }
             let m = rows.clone();
             images.get_shown(&api::pic(uri, size), size, move |img| {
                 if let Some(mut row) = m.row_data(i) {

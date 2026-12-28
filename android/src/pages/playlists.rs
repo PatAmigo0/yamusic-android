@@ -15,7 +15,7 @@ pub(super) fn sorted_playlists(tabs: &[(String, Vec<api::Playlist>)], sort: i32)
                 _ => {}
             }
             let cards = list.into_iter().map(|p| lcard_from(&api::playlist_card(p))).collect();
-            (title.clone(), vec![Block::cards(ROWS, "", cards)])
+            (title.clone(), vec![Block::cards(ROWS, "", cards).or_nothing()])
         })
         .collect()
 }

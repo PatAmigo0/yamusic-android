@@ -126,7 +126,7 @@ pub(super) fn shortcut(title: &str, icon: &str, target: &str, bg: [u8; 3], fg: [
 }
 
 pub(super) fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String> {
-    let mut d = match key {
+    let d = match key {
         Key::Home => {
             let (_, tabs) = skeleton(api, "main")?;
             let defs = tabs.into_iter().next().map(|t| t.1).unwrap_or_default();
@@ -283,10 +283,9 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String>
                 .into_iter()
                 .map(|a| LCard { title: a.name, covers: a.cover.into_iter().collect(), round: true, target: format!("artist:{}", a.id), ..Default::default() })
                 .collect();
-            let or_empty = |b: Block| if b.is_empty() { Block { text: "Здесь пока пусто".into(), ..Block::new(EMPTY, "") } } else { b };
             let tabs = vec![
-                ("Треки".to_string(), vec![or_empty(Block::tracks("", tracks))]),
-                ("Исполнители".to_string(), vec![or_empty(Block::cards(GRID, "", artists))]),
+                ("Треки".to_string(), vec![Block::tracks("", tracks)]),
+                ("Исполнители".to_string(), vec![Block::cards(GRID, "", artists)]),
             ];
             let mut d = PageData::new("Ваши дизлайки", vec![]);
             d.head.push(Block { tabs: tabs.iter().map(|t| (t.0.clone(), Vec::new())).collect(), ..Block::new(CHIPS, "") });
@@ -312,13 +311,7 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String>
             let tabs: Vec<(String, Vec<LCard>)> = api.bookshelf()?.into_iter().map(|(t, c)| (t, c.iter().map(lcard_from).collect())).collect();
             let mut d = PageData::new("Моя полка", vec![]);
             d.head.push(Block { tabs: tabs.iter().map(|t| (t.0.clone(), Vec::new())).collect(), ..Block::new(CHIPS, "") });
-            d.tabs = tabs
-                .into_iter()
-                .map(|(t, c)| {
-                    let block = if c.is_empty() { Block { text: "Здесь пока пусто".into(), ..Block::new(EMPTY, "") } } else { Block::cards(GRID, "", c) };
-                    (t, vec![block])
-                })
-                .collect();
+            d.tabs = tabs.into_iter().map(|(t, c)| (t, vec![Block::cards(GRID, "", c)])).collect();
             d
         }
         Key::NewEpisodes => {
@@ -367,10 +360,7 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String>
             PageData::new(title, vec![block])
         }
     };
-    if d.head.is_empty() && d.tabs.is_empty() {
-        d.head.push(Block { text: "Здесь пока пусто".into(), ..Block::new(EMPTY, "") });
-    }
-    Ok(d)
+    Ok(d.settled())
 }
 
 pub(super) fn disliked_tracks(api: &Api, uid: &str) -> Result<Vec<Track>, String> {

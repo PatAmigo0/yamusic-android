@@ -38,6 +38,15 @@ impl Block {
         Block { tracks, ..Block::new(TRACKS, title) }
     }
 
+    /// Надпись там, где показать нечего.
+    pub(super) fn nothing() -> Self {
+        Block { text: "Здесь пока пусто".into(), ..Block::new(EMPTY, "") }
+    }
+
+    pub(super) fn or_nothing(self) -> Self {
+        if self.is_empty() { Block::nothing() } else { self }
+    }
+
     pub(super) fn more(mut self, key: Key) -> Self {
         self.more = Some(key);
         self
@@ -78,13 +87,33 @@ impl PageData {
         PageData { title: title.to_string(), head: head.into_iter().filter(|b| !b.is_empty()).collect(), ..Default::default() }
     }
 
-    /// Лайк исполнителя знает только UI-поток.
-    pub(super) fn mark_artist(&mut self) {
-        if let (Entity::Artist(id), Some(h)) = (&self.entity, self.head.first_mut()) {
-            if h.kind == ARTIST_HEAD {
-                h.liked = now::artist_liked(id);
-                h.disliked = now::artist_disliked(id);
+    /// Вместо пустых мест, от которых остались бы кнопка «Слушать» или полоса вкладок, надпись.
+    pub(super) fn settled(mut self) -> Self {
+        if self.tracks().is_empty() {
+            self.head.iter_mut().filter(|b| b.kind == PLAY).for_each(|b| *b = Block::nothing());
+        }
+        for (_, blocks) in &mut self.tabs {
+            blocks.retain(|b| !b.is_empty());
+            if blocks.is_empty() {
+                blocks.push(Block::nothing());
             }
+        }
+        if self.tabs.is_empty() {
+            self.head.retain(|b| b.kind != CHIPS);
+        }
+        if self.head.is_empty() && self.tabs.is_empty() {
+            self.head.push(Block::nothing());
+        }
+        self
+    }
+
+    /// Лайк исполнителя знает только UI-поток.
+    pub(super) fn mark_artist(self: &mut Rc<Self>) {
+        let Entity::Artist(id) = &self.entity else { return };
+        let marks = (now::artist_liked(id), now::artist_disliked(id));
+        if self.head.first().is_some_and(|h| h.kind == ARTIST_HEAD && (h.liked, h.disliked) != marks) {
+            let head = &mut Rc::make_mut(self).head[0];
+            (head.liked, head.disliked) = marks;
         }
     }
 
@@ -157,4 +186,15 @@ pub(super) fn playlist_header_toggles_only_its_own_queue() {
         now.source = Source::List { kind, id: id.into(), title: page.title.clone() };
         assert_eq!(page.is_playing(&now), expected);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn empty_places_say_so() {
+    let empty_list = PageData::new("Мне нравится", vec![Block::new(LIKES_HEAD, ""), Block::new(PLAY, ""), Block::tracks("", vec![])]).settled();
+    assert_eq!(empty_list.head.iter().map(|b| b.kind).collect::<Vec<_>>(), [LIKES_HEAD, EMPTY]);
+    let mut tabs = PageData::new("Альбомы", vec![Block::new(CHIPS, "")]);
+    tabs.tabs = vec![("Мои".into(), vec![Block::cards(GRID, "", vec![])])];
+    assert_eq!(tabs.settled().tabs[0].1[0].kind, EMPTY);
+    assert_eq!(PageData::new("Полка", vec![Block::new(CHIPS, "")]).settled().head[0].kind, EMPTY);
 }

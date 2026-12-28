@@ -10,7 +10,8 @@ pub(super) fn search_edited(text: String, delay: Duration) {
         if text.is_empty() {
             s.search_timer.stop();
             if let Some(e) = s.stack.last_mut().filter(|e| e.key == Key::Search) {
-                e.data = s.cache.get(&Key::Search).cloned();
+                e.data = s.cache.get(&Key::Search);
+                e.error.clear();
                 s.show();
             }
             return;
@@ -27,7 +28,10 @@ pub(super) fn search_edited(text: String, delay: Duration) {
                         }
                         let Some(e) = s.stack.last_mut().filter(|e| e.key == Key::Search) else { return };
                         match res {
-                            Ok(d) => e.data = Some(d),
+                            Ok(d) => {
+                                e.data = Some(Rc::new(d));
+                                e.error.clear();
+                            }
                             Err(err) => e.error = format!("Поиск не удался: {err}"),
                         }
                         e.scroll = 0.0;

@@ -66,6 +66,12 @@ impl Key {
         !matches!(self, Key::Search | Key::Results(_))
     }
 
+    /// Содержимое меняет сам слушатель: лайком, добавлением в плейлист. Такую страницу обновляем всегда.
+    pub(super) fn is_edited_here(&self) -> bool {
+        use Key::*;
+        matches!(self, Collection | Likes | LikedArtists | Dislikes | Playlists | Playlist(..) | Albums | Shelf | NewEpisodes | History)
+    }
+
     /// Странице нужен id аккаунта: лайки спрашивают по нему.
     pub(super) fn needs_uid(&self) -> bool {
         matches!(self, Key::Likes | Key::LikedArtists | Key::Dislikes | Key::Album(_) | Key::Playlist(..))

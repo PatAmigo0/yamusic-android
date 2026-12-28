@@ -18,6 +18,8 @@ use range::Segment;
 /// Сколько раз подряд переподключаться, если байты после этого так и не пошли: вместе с паузами
 /// около десяти минут. Всё это время скачанное остаётся на месте.
 const RETRIES: u32 = 60;
+/// Перед каждой следующей попыткой ждём вдвое дольше.
+const FIRST_PAUSE: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 1000 });
 /// Дольше этого между попытками не ждём.
 const PAUSE: Duration = Duration::from_secs(10);
 /// Запас при оценке, докачано ли место перемотки: битрейт внутри трека гуляет.
@@ -311,7 +313,7 @@ where
     while *failures < RETRIES {
         *failures += 1;
         if !next_segment || *failures > 1 {
-            buf.nap(Duration::from_secs(1 << (*failures - 1).min(4)).min(PAUSE));
+            buf.nap((FIRST_PAUSE * (1 << (*failures - 1).min(4))).min(PAUSE));
         }
         if Arc::strong_count(buf) == 1 {
             return Err(());

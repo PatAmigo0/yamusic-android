@@ -1,6 +1,7 @@
 //! Светлые страницы: стек живёт в UI-потоке, данные качаются в фоне.
 
 mod actions;
+mod cache;
 mod fetch;
 mod keys;
 mod model;
@@ -21,7 +22,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use yamusic_core::api::landing::{self, LBlock, LCard};
 use yamusic_core::api::{self, Api, Track};
 use yamusic_core::config::log;
@@ -30,6 +31,7 @@ use yamusic_core::fmt;
 use yamusic_core::player::{After, Cmd, ListKind, Player, Shared, Source};
 
 use actions::*;
+use cache::Cache;
 use fetch::*;
 use keys::*;
 use model::*;

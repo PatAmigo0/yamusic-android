@@ -5,7 +5,7 @@ use super::*;
 pub(super) struct Entry {
     pub(super) id: u64,
     pub(super) key: Key,
-    pub(super) data: Option<PageData>,
+    pub(super) data: Option<Rc<PageData>>,
     pub(super) error: String,
     pub(super) scroll: f32,
     /// Лайк, поставленный на этой странице: ответ, запрошенный до него, его не отменяет.
@@ -23,13 +23,15 @@ pub(super) struct St {
     pub(super) serial: u64,
     /// Номер входа в аккаунт: ответы для прежнего аккаунта отбрасываются.
     pub(super) session: u64,
-    pub(super) cache: HashMap<Key, PageData>,
+    pub(super) cache: Cache,
     /// Страницы с прошлого раза, прочитанные с диска заранее.
     pub(super) saved: HashMap<Key, PageData>,
     pub(super) search_timer: slint::Timer,
     /// Номер запроса поиска: устаревшие ответы не показываются.
     pub(super) search_seq: u64,
     pub(super) menu_track: Option<Track>,
+    /// Трек и источник, для которых уже решено, играет ли открытая страница.
+    pub(super) heard: (String, Source),
 }
 
 thread_local! {
@@ -57,7 +59,7 @@ pub(super) fn preload(api: &Api, session: u64) {
             let Ok(saved) = fetch(&api, "", &key) else { continue };
             let _ = slint::invoke_from_event_loop(move || {
                 with_session(session, |s| {
-                    if !s.cache.contains_key(&key) {
+                    if !s.cache.contains(&key) {
                         s.saved.insert(key, saved);
                     }
                 });
@@ -74,7 +76,7 @@ pub(super) fn wait_uid(player: &Player) -> String {
         if !uid.is_empty() || std::time::Instant::now() >= deadline {
             return uid;
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(200));
     }
 }
 
@@ -90,18 +92,17 @@ impl St {
         IMAGES.with(|images| images.cancel_pending());
         if key == Key::Search {
             ui.global::<Pages>().set_query("".into());
+            // Ответ на запрос с прошлого раза сюда уже не относится.
+            self.search_seq += 1;
         }
         self.serial += 1;
         let id = self.serial;
-        let cached = self.cache.get(&key).cloned();
-        let is_cached = cached.is_some();
-        let shown = cached.or_else(|| self.saved.remove(&key));
+        let is_fresh = self.cache.is_fresh(&key);
+        let shown = self.cache.get(&key).or_else(|| self.saved.remove(&key).map(Rc::new));
         let is_shown = shown.is_some();
         self.stack.push(Entry { id, key: key.clone(), data: shown, error: String::new(), scroll: 0.0, liked: None, blocks: Rc::new(VecModel::default()), parts: Vec::new() });
         self.show();
-        if is_cached
-            && !matches!(key, Key::Collection | Key::Likes | Key::LikedArtists | Key::Dislikes | Key::Playlists | Key::Albums | Key::Shelf | Key::NewEpisodes | Key::History)
-        {
+        if is_fresh {
             return;
         }
         let (api, player, mut uid, session) = (self.api.clone(), self.player.clone(), now::uid(), self.session);
@@ -124,7 +125,7 @@ impl St {
     /// Страница с прошлого раза, пока свежая ещё едет. В `cache` не кладётся: она не свежая.
     pub(super) fn show_saved(&mut self, id: u64, saved: PageData) {
         let Some(e) = self.stack.iter_mut().find(|e| e.id == id && e.data.is_none()) else { return };
-        e.data = Some(saved);
+        e.data = Some(Rc::new(saved));
         if self.stack.last().is_some_and(|e| e.id == id) {
             self.show();
         }
@@ -136,10 +137,18 @@ impl St {
         let is_top = self.stack.last().is_some_and(|e| e.id == id);
         let Some(e) = self.stack.iter_mut().find(|e| e.id == id) else {
             if let Ok(d) = res {
-                self.cache.insert(key, d);
+                self.cache.insert(key, Rc::new(d));
             }
             return;
         };
+        // Пока ехали подсказки, начали набирать: на экране уже найденное.
+        let is_searching = key == Key::Search && self.ui.upgrade().is_some_and(|ui| !ui.global::<Pages>().get_query().trim().is_empty());
+        if is_searching {
+            if let Ok(d) = res {
+                self.cache.insert(key, Rc::new(d));
+            }
+            return;
+        }
         match res {
             Ok(mut d) => {
                 if let Some(old) = &e.data {
@@ -148,6 +157,7 @@ impl St {
                         e.scroll = scroll;
                     }
                 }
+                let mut d = Rc::new(d);
                 d.mark_artist();
                 self.cache.insert(key, d.clone());
                 e.error.clear();
@@ -248,10 +258,17 @@ impl St {
                 e.blocks.set_row_data(i, pblock(block, p.rows.clone(), &icons));
             }
         }
-        let Some(p) = e.parts.get_mut(shown).filter(|p| !p.loaded) else { return };
+        let Some(p) = e.parts.get_mut(shown) else { return };
         let Some(block) = visible.get(p.block) else { return };
         p.loaded = true;
         load_block_images(&e.blocks, shown, block, p.rows.clone(), scale);
+    }
+
+    /// На открытой странице что-то поменяли: при возврате она должна быть такой же.
+    pub(super) fn remember_top(&mut self) {
+        if let Some((key, data)) = self.stack.last().and_then(|e| Some((e.key.clone(), e.data.clone()?))) {
+            self.cache.insert(key, data);
+        }
     }
 
     pub(super) fn block(&self, b: usize) -> Option<&Block> {

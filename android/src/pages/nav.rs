@@ -20,11 +20,12 @@ pub fn start(ui: &App, api: Arc<Api>, player: Player) {
             tab: 0,
             serial: 0,
             session,
-            cache: HashMap::new(),
+            cache: Cache::default(),
             saved: HashMap::new(),
             search_timer: slint::Timer::default(),
             search_seq: 0,
             menu_track: None,
+            heard: Default::default(),
         })
     });
     ui.on_tab_clicked(tab);
@@ -158,7 +159,13 @@ pub(super) fn part(shown: i32) -> (usize, usize) {
 
 /// Сменился трек или источник.
 pub fn source_changed(now: &Shared) {
-    with(|s| s.sync_here(now));
+    let id = now.track.as_ref().map_or("", |t| t.id.as_str());
+    with(|s| {
+        if s.heard.0 != id || s.heard.1 != now.source {
+            s.heard = (id.to_string(), now.source.clone());
+            s.sync_here(now);
+        }
+    });
 }
 
 /// Открыть страницу поверх волны или плеера: album:ID, artist:ID, playlists.
