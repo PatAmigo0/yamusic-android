@@ -110,7 +110,7 @@ impl Default for Config {
             discord_app_id: String::new(),
             donate_hidden: String::new(),
             theme: "system".into(),
-            quality: 0,
+            quality: crate::api::adaptive::AUTO,
             eq_on: false,
             eq_preset: 1,
             eq_preamp: 1.0,

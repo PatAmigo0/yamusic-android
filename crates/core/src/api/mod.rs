@@ -1,5 +1,6 @@
 //! Неофициальный API Яндекс Музыки.
 
+pub mod adaptive;
 pub mod auth;
 pub mod catalog;
 pub mod client;

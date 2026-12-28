@@ -3,7 +3,7 @@
 use std::thread;
 use std::time::Instant;
 
-use crate::api::{Api, Res, StreamUrl, Track};
+use crate::api::{adaptive, Api, Res, StreamUrl, Track};
 use crate::audio::decode::Decoded;
 use crate::audio::stream::Buf;
 use crate::config::log;
@@ -13,6 +13,7 @@ use super::output::NO_OUTPUT;
 use super::Engine;
 
 pub(super) fn load_track(api: &Api, t: &Track, quality: u8) -> Res<Audio> {
+    let quality = adaptive::resolve(quality);
     let link = api.stream_url(&t.id, quality)?;
     if !link.expects_flac() {
         return open_track(api, t, link);

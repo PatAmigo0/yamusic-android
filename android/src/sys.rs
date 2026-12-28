@@ -28,6 +28,18 @@ pub fn cache_base() -> PathBuf {
     files.parent().map(|p| p.join("cache")).unwrap_or(files)
 }
 
+/// Лимитная ли сеть: мобильная или раздача с телефона.
+pub fn is_metered() -> bool {
+    with_env(|env, activity| {
+        let service = env.new_string("connectivity")?;
+        let manager = env
+            .call_method(activity, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[JValue::Object(&service)])?
+            .l()?;
+        env.call_method(&manager, "isActiveNetworkMetered", "()Z", &[])?.z()
+    })
+    .unwrap_or(false)
+}
+
 /// Частота, на которой микширует выход телефона (`PROPERTY_OUTPUT_SAMPLE_RATE`).
 /// На большинстве аппаратов это 48 кГц, не 44,1.
 pub fn output_sample_rate() -> Option<u32> {

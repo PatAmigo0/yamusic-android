@@ -86,6 +86,7 @@ fn android_main(app: slint::android::AndroidApp) {
         }
     };
     yamusic_core::audio::output::set_device_rate(rate);
+    api::adaptive::set_metered_check(sys::is_metered);
     if let Err(e) = slint::android::init_with_event_listener(app, on_lifecycle) {
         log(format!("slint: {e}"));
         return;

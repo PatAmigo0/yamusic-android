@@ -35,7 +35,7 @@ const DESKTOP_VERSION_FALLBACK: &str = "5.126.1";
 pub const STOPPED: &str = "остановлено";
 const STREAM_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Качество звука из настроек: 0 превосходное, 1 оптимальное, 2 экономичное.
+/// Качество звука из настроек: 0 превосходное, 1 оптимальное, 2 экономичное, 3 автоматическое.
 pub static QUALITY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 /// Включён классический интерфейс: «Моя музыка» грузится целиком, у исполнителя десять популярных треков.

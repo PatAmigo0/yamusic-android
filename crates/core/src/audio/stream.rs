@@ -4,9 +4,11 @@
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reqwest::blocking::Response;
+
+use crate::api::adaptive::SPEED;
 
 /// Сколько ждать следующих байтов, прежде чем считать загрузку оборвавшейся. Дольше, чем
 /// загрузчик тратит на все попытки переподключиться.
@@ -17,6 +19,8 @@ const RETRIES: u32 = 4;
 
 /// Сколько качать заранее для трека, который, может быть, и не включат: секунды звука.
 const HEAD: u64 = 512 * 1024;
+/// По скольким байтам считать скорость сети.
+const SPEED_WINDOW: u64 = 256 * 1024;
 /// Как часто придержанная загрузка проверяет, нужен ли ещё трек.
 const HOLD_CHECK: Duration = Duration::from_secs(5);
 
@@ -60,6 +64,31 @@ struct State {
     held: bool,
 }
 
+/// Скорость одной загрузки для «Автоматического» качества.
+#[derive(Default)]
+struct Meter {
+    bytes: u64,
+    took: Duration,
+    stopped: bool,
+}
+
+impl Meter {
+    /// Пока загрузку держали, байты копились в сокете: их скорость уже не говорит о сети.
+    fn stop(&mut self) {
+        self.stopped = true;
+    }
+
+    fn add(&mut self, bytes: u64, took: Duration, broken: bool) {
+        self.bytes += bytes;
+        self.took += took;
+        if self.stopped || (self.bytes < SPEED_WINDOW && !broken) {
+            return;
+        }
+        SPEED.sample(self.bytes, self.took);
+        (self.bytes, self.took) = (0, Duration::ZERO);
+    }
+}
+
 pub struct Buf {
     file: File,
     state: Mutex<State>,
@@ -86,14 +115,20 @@ impl Buf {
         std::thread::spawn(move || {
             let mut chunk = vec![0u8; 64 * 1024];
             let mut failures = 0;
+            let mut meter = Meter::default();
             loop {
-                b.wait_while_held();
+                if b.wait_while_held() {
+                    meter.stop();
+                }
                 if Arc::strong_count(&b) == 1 {
                     return;
                 }
                 let have = b.state.lock().unwrap().have;
                 let mut next_segment = false;
-                let read = resp.read(&mut chunk).and_then(|n| {
+                let started = Instant::now();
+                let read = resp.read(&mut chunk);
+                meter.add(read.as_ref().map_or(0, |&n| n as u64), started.elapsed(), read.is_err());
+                let read = read.and_then(|n| {
                     if n == 0 && segment.total.is_some_and(|len| have < len) {
                         next_segment = segment.end == Some(have);
                         Err(io::Error::new(io::ErrorKind::UnexpectedEof, "трек получен не полностью"))
@@ -200,11 +235,15 @@ impl Buf {
         self.cv.notify_all();
     }
 
-    fn wait_while_held(self: &Arc<Self>) {
+    /// Возвращает, пришлось ли ждать.
+    fn wait_while_held(self: &Arc<Self>) -> bool {
         let mut st = self.state.lock().unwrap();
+        let mut waited = false;
         while st.held && st.have >= HEAD && Arc::strong_count(self) > 1 {
             st = self.cv.wait_timeout(st, HOLD_CHECK).unwrap().0;
+            waited = true;
         }
+        waited
     }
 
     /// Загрузка закончилась, успешно или нет.
