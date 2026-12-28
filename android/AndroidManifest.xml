@@ -26,11 +26,12 @@
         android:requestLegacyExternalStorage="true"
         android:extractNativeLibs="true"
         android:theme="@style/App">
+        <!-- Пересозданное окно Slint не поднимет: всё, что меняет система на ходу, остаётся в том же. -->
         <activity
             android:name="android.app.NativeActivity"
             android:exported="true"
             android:launchMode="singleTask"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|uiMode|density">
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|touchscreen|uiMode|density|fontScale|fontWeightAdjustment|colorMode|assetsPaths|locale|layoutDirection|mcc|mnc">
             <meta-data android:name="android.app.lib_name" android:value="yamusic" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

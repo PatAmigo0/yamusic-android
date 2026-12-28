@@ -14,7 +14,7 @@
 
 ## Сборка
 
-Нужны Rust, JDK 17, Android SDK 35 и NDK 30.0.16248370.
+Нужны Rust, JDK 17, Android SDK 36 и NDK 30.0.16248370.
 
 ```sh
 rustup target add aarch64-linux-android

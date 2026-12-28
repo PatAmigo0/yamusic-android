@@ -16,9 +16,9 @@ NDK_VERSION=30.0.16248370
 NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
 [ -d "$NDK" ] || { echo "Нет NDK $NDK_VERSION: sdkmanager \"ndk;$NDK_VERSION\"" >&2; exit 1; }
 BT=$(latest "$ANDROID_HOME/build-tools")
-# Как targetSdkVersion в манифесте: у раннера самая новая платформа бывает предварительной.
-PLATFORM="$ANDROID_HOME/platforms/android-35"
-[ -d "$PLATFORM" ] || PLATFORM=$(ls -d "$ANDROID_HOME"/platforms/android-*/ | sed 's:/$::' | sort -t- -k2 -n | tail -1)
+# Старше targetSdkVersion: `assetsPaths` в configChanges появился только здесь.
+PLATFORM="$ANDROID_HOME/platforms/android-36"
+[ -d "$PLATFORM" ] || { echo "Нет платформы 36: sdkmanager \"platforms;android-36\"" >&2; exit 1; }
 
 # Свой id: форк встаёт рядом с Яндекс Музыка RS, а не вместо неё.
 APP_ID=io.github.patamigo0.yamusic
