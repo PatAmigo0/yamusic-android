@@ -1,14 +1,14 @@
-//! Какую часть файла прислал сервер.
+//! Какую часть файла прислал сервер. Нужно и плееру, и скачиванию.
 
 use reqwest::blocking::Response;
 
-pub(super) struct Segment {
-    pub(super) total: Option<u64>,
-    pub(super) end: Option<u64>,
+pub(crate) struct Segment {
+    pub(crate) total: Option<u64>,
+    pub(crate) end: Option<u64>,
 }
 
 impl Segment {
-    pub(super) fn from_response(resp: &Response, from: u64, known_total: Option<u64>) -> Result<Self, String> {
+    pub(crate) fn from_response(resp: &Response, from: u64, known_total: Option<u64>) -> Result<Self, String> {
         let length = resp.content_length();
         if from == 0 && resp.status() == reqwest::StatusCode::OK {
             return Ok(Self { total: length, end: length });

@@ -17,7 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use engine::Engine;
-use wave_session::{BatchRequest, Resume};
+use wave_session::Resume;
 
 #[derive(Clone, PartialEq, Default, Debug)]
 pub enum Status {
@@ -197,8 +197,7 @@ enum Msg {
     Likes(String, Res<Vec<String>>),
     Dislikes(String, Res<Vec<String>>),
     ReactionFinished { uid: String, id: String, seq: u64, kind: Reaction, remove: bool, result: Res<()> },
-    /// `unsent`: запрос, который не дошёл, его события уйдут со следующим.
-    Batch { res: Res<Batch>, replace: bool, gen: u64, unsent: Option<BatchRequest> },
+    Batch { res: Res<Batch>, replace: bool, gen: u64 },
     Audio { gen: u64, res: Res<Audio> },
     Prefetch { request: u64, key: PrefetchKey, res: Res<Audio> },
     Resume(u64, Res<Option<Resume>>),

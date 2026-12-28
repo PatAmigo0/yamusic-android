@@ -70,6 +70,7 @@ impl State {
     /// Большие картинки, текст песни, исполнители и похожие треки.
     fn load_details(&mut self) {
         let Some((ui, t)) = self.ui.upgrade().zip(self.track.clone()) else { return };
+        let session = Session::now();
         let first = t.artist_list.first();
         self.track_image(&ui, &t, t.cover.as_ref(), 355.0, Pic::CoverBig);
         self.track_image(&ui, &t, first.and_then(|a| a.cover.as_ref()), 52.0, Pic::Avatar);
@@ -79,7 +80,7 @@ impl State {
             let (api, id) = (self.api.clone(), t.id.clone());
             std::thread::spawn(move || {
                 let res = api.lyrics(&id);
-                deliver(id, res, "текст песни", |s, ui, l| {
+                deliver(session, id, res, "текст песни", |s, ui, l| {
                     let lines: Vec<slint::SharedString> = if l.synced.is_empty() {
                         l.text.iter().map(|x| x.as_str().into()).collect()
                     } else {
@@ -102,14 +103,14 @@ impl State {
                     asked.into_iter().filter_map(|a| a.join().ok().flatten()).collect()
                 });
                 let res: api::Res<Vec<_>> = Ok(found);
-                deliver(id, res, "исполнители трека", |s, ui, list| s.set_artists(ui, list));
+                deliver(session, id, res, "исполнители трека", |s, ui, list| s.set_artists(ui, list));
             });
         }
 
         let (api, id) = (self.api.clone(), t.id);
         std::thread::spawn(move || {
             let res = api.similar_tracks(&id);
-            deliver(id, res, "похожие треки", |s, ui, list| s.set_similar(ui, list));
+            deliver(session, id, res, "похожие треки", |s, ui, list| s.set_similar(ui, list));
         });
     }
 }
@@ -135,9 +136,10 @@ pub fn track_row(t: &Track) -> Row {
 /// Фото исполнителя тает книзу, к плашке трека, как у оригинала. Считаем в фоне: в нём миллион пикселей.
 fn fade_later(id: String, img: &Image) {
     let Some(mut photo) = img.to_rgba8() else { return };
+    let session = Session::now();
     std::thread::spawn(move || {
         fade_bottom(&mut photo);
-        deliver(id, Ok(photo), "фото исполнителя", |_, ui, photo| set_pic(&ui.global::<Now>(), Pic::Cutout, Image::from_rgba8(photo)));
+        deliver(session, id, Ok(photo), "фото исполнителя", |_, ui, photo| set_pic(&ui.global::<Now>(), Pic::Cutout, Image::from_rgba8(photo)));
     });
 }
 

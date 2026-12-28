@@ -59,6 +59,11 @@ fn full_title(t: &Track) -> String {
     if t.version.is_empty() { t.title.clone() } else { format!("{} ({})", t.title, t.version) }
 }
 
+/// Имя, которое файлу давали раньше. Версии в нём не было, поэтому ремикс по нему не узнать.
+fn old_stem(t: &Track) -> Option<String> {
+    t.version.is_empty().then(|| file_name_max(&format!("{} — {}", t.artists, t.title), 120))
+}
+
 pub fn track_file_stem(t: &Track, naming: Naming) -> String {
     let name = format!("{} - {}", t.artists, full_title(t));
     match (naming, t.position) {
@@ -78,8 +83,7 @@ pub fn list_dir(album_artist: Option<&str>, title: &str) -> (std::path::PathBuf,
 /// Уже скачанный трек: готовый файл (не `.part`) с ненулевым размером.
 pub fn saved_file(dir: &std::path::Path, t: &Track, naming: Naming) -> Option<std::path::PathBuf> {
     // Загрузки со старым именем через длинное тире второй раз не качаем.
-    let old = file_name_max(&format!("{} — {}", t.artists, t.title), 120);
-    [track_file_stem(t, naming), old].iter().find_map(|stem| {
+    [Some(track_file_stem(t, naming)), old_stem(t)].iter().flatten().find_map(|stem| {
         ["mp3", "m4a", "aac", "flac"]
             .iter()
             .map(|e| dir.join(format!("{stem}.{e}")))
@@ -111,7 +115,7 @@ pub fn is_saved_in(stems: &std::collections::HashSet<String>, t: &Track, naming:
         return false;
     }
     stems.contains(&track_file_stem(t, naming).to_lowercase())
-        || stems.contains(&file_name_max(&format!("{} — {}", t.artists, t.title), 120).to_lowercase())
+        || old_stem(t).is_some_and(|stem| stems.contains(&stem.to_lowercase()))
 }
 
 /// Файл, который ещё не готов: не дошёл до своего имени, значит, удаляется.

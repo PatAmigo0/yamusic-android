@@ -108,17 +108,22 @@ impl Decoded {
         // Заготовка до первого пакета: у SampleBuffer каналов не может быть ноль.
         let spec = SignalSpec::new(44100, Channels::FRONT_LEFT | Channels::FRONT_RIGHT);
         let mut d = Decoded { format, decoder, track, spec, buffer: SampleBuffer::new(0, spec), at: 0, total, interrupt: None };
-        if !d.decode_next() {
+        if !d.decode_next().map_err(|e| e.to_string())? {
             return Err("в треке нет звука".into());
         }
         Ok(d)
     }
 
-    /// Следующий пакет своей дорожки в буфер. `false` — трек кончился или оборвался.
-    fn decode_next(&mut self) -> bool {
+    /// Следующий пакет своей дорожки в буфер. `false`: трек кончился; ошибка: чтение сорвалось.
+    fn decode_next(&mut self) -> std::io::Result<bool> {
         let mut errors = 0;
         loop {
-            let Ok(packet) = self.format.next_packet() else { return false };
+            let packet = match self.format.next_packet() {
+                Ok(packet) => packet,
+                // Конец файла symphonia тоже отдаёт ошибкой чтения.
+                Err(Error::IoError(e)) if e.kind() != std::io::ErrorKind::UnexpectedEof => return Err(e),
+                Err(_) => return Ok(false),
+            };
             if packet.track_id() != self.track {
                 continue;
             }
@@ -130,10 +135,10 @@ impl Decoded {
                     }
                     self.buffer.copy_interleaved_ref(decoded);
                     self.at = 0;
-                    return true;
+                    return Ok(true);
                 }
                 Err(Error::DecodeError(_)) if errors < MAX_DECODE_RETRIES => errors += 1,
-                Err(_) => return false,
+                Err(_) => return Ok(false),
             }
         }
     }
@@ -143,7 +148,7 @@ impl Iterator for Decoded {
     type Item = f32;
 
     fn next(&mut self) -> Option<f32> {
-        if self.at >= self.buffer.len() && !self.decode_next() {
+        if self.at >= self.buffer.len() && !self.decode_next().unwrap_or(false) {
             return None;
         }
         let x = *self.buffer.samples().get(self.at)?;
@@ -180,7 +185,8 @@ impl Source for Decoded {
         // пропускаются.
         let mut skip = seeked.required_ts.saturating_sub(seeked.actual_ts);
         loop {
-            if !self.decode_next() {
+            let more = self.decode_next().map_err(|_| SeekError::NotSupported { underlying_source: "decode::Decoded" })?;
+            if !more {
                 self.buffer.clear();
                 self.at = 0;
                 return Ok(());

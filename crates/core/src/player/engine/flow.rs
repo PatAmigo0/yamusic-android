@@ -1,5 +1,7 @@
 //! Очередь и волна: переходы между треками, подгрузка волны, позиция в Ynison и продолжение.
 
+use std::sync::Arc;
+
 use crate::api::Batch;
 use crate::player::wave_session::Resume;
 use crate::player::{After, Cmd, Msg, PrefetchKey, Reaction, Source, Status};
@@ -33,13 +35,14 @@ impl Engine {
         self.wave.retry.cancel();
         let replace = replace | std::mem::take(&mut self.wave.retry_replaces);
         let request = self.wave.next_batch_request(&station, &self.uid, replace, &self.q.history, self.q.current.as_ref());
+        let request = Arc::new(request);
+        self.wave.in_flight = Some((request.clone(), replace));
         let tx = self.tx.clone();
         let gen = self.wave.batch_gen;
         // Не в общей очереди фоновых задач: застрявший там лайк оставил бы волну без треков.
         std::thread::spawn(move || {
             let res = api.wave_session(&station, &request.session, &request.queue, &request.feedbacks);
-            let unsent = res.is_err().then_some(request);
-            let _ = tx.send(Msg::Batch { res, replace, gen, unsent });
+            let _ = tx.send(Msg::Batch { res, replace, gen });
         });
     }
 

@@ -374,6 +374,7 @@ pub struct TrackInfo {
 }
 
 /// Откуда брать следующий пакет волны.
+#[derive(Clone)]
 pub enum WaveSession {
     New,
     /// Новая «Моя волна» с этими настройками (seeds `setting…`).

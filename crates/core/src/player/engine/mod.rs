@@ -23,7 +23,7 @@ use crate::audio::eq::EqParams;
 use crate::audio::ahead::Gap;
 use crate::audio::fade::FadeOut;
 use crate::audio::output::Output;
-use crate::audio::stream::Buf;
+use crate::audio::stream::{Buf, SEEK_MARGIN};
 use crate::config::log;
 
 use super::queue::QueueState;
@@ -51,6 +51,16 @@ const SESSION_TRIES: u32 = 3;
 const STEP: Duration = Duration::from_millis(200);
 /// Шаг проверок на паузе: всё срочное приходит командой или имеет свой срок.
 const IDLE_STEP: Duration = Duration::from_secs(30);
+
+/// Перемотка на `sec`, которой не хватает скачанного.
+#[derive(Clone, Copy)]
+struct SeekWait {
+    sec: f32,
+    /// Откуда мотали: сюда вернёмся, если не выйдет совсем.
+    from: f32,
+    /// Раньше, чем придёт столько байтов, пробовать снова незачем.
+    enough: u64,
+}
 
 enum End {
     Finished,
@@ -92,7 +102,7 @@ pub(super) struct Engine {
     current_buf: Option<Arc<Buf>>,
     resume_at: Option<(String, f32)>,
     /// Перемотка в место, которое ещё не скачано: выполнится, когда докачается.
-    seek_wait: Option<f32>,
+    seek_wait: Option<SeekWait>,
     /// Трек молчит, потому что сеть не успевает.
     starving: bool,
     /// Места в выпусках, записанные за этот запуск: свежее, чем `streamProgress` в треках.
@@ -534,11 +544,12 @@ impl Engine {
                     self.finish_reaction(&id, seq, kind, remove, result);
                 }
             }
-            Msg::Batch { res, replace, gen, unsent } => {
+            Msg::Batch { res, replace, gen } => {
                 if gen != self.wave.batch_gen {
                     return;
                 }
                 self.wave.fetching = false;
+                let sent = self.wave.in_flight.take();
                 match res {
                     Ok(b) => self.on_batch(b, replace),
                     Err(e) if crate::api::is_auth_error(&e) => self.fail_auth(e),
@@ -550,10 +561,7 @@ impl Engine {
                         } else if first {
                             self.error(format!("Не удалось получить треки волны: {e}"));
                         }
-                        if let Some(request) = unsent {
-                            self.wave.take_back(request);
-                        }
-                        self.wave.retry_replaces |= replace;
+                        self.wave.take_back(sent);
                         let awaited = !self.paused && self.q.queue.is_empty();
                         self.wave.retry.schedule(|tries| batch_pause(tries, awaited));
                         if !offline && self.wave.retry.tries() >= SESSION_TRIES {
@@ -616,7 +624,9 @@ impl Engine {
         if !self.loaded || !sec.is_finite() {
             return false;
         }
-        let sec = sec.max(0.0);
+        // Самый конец в файле бывает раньше, чем в описании трека.
+        let duration = self.sh().duration;
+        let sec = if duration > 1.0 { sec.min(duration - 0.5) } else { sec }.max(0.0);
         if let Some(l) = &mut self.wave.listen {
             l.seek = true;
         }
@@ -639,22 +649,51 @@ impl Engine {
 
     /// Перемотать сразу или замолчать, пока не докачается нужное место.
     pub(super) fn seek_or_wait(&mut self, sec: f32) {
-        let ready = self.is_downloaded(sec);
-        let paused = self.paused;
+        let from = self.seek_wait.map_or_else(|| self.pos(), |wait| wait.from);
+        let (ready, paused) = (self.is_downloaded(sec), self.paused);
         let Some(sink) = self.sink() else { return };
-        let done = ready && sink.try_seek(Duration::from_secs_f32(sec)).inspect_err(|e| log(format!("перемотка: {e:?}"))).is_ok();
-        if done && !paused {
-            sink.play();
-        } else if !done {
+        let mut enough = 0;
+        if ready {
+            match sink.try_seek(Duration::from_secs_f32(sec)) {
+                Ok(()) => {
+                    if !paused {
+                        sink.play();
+                    }
+                    self.seek_wait = None;
+                    return;
+                }
+                Err(e) => log(format!("перемотка на {sec:.1} с: {e:?}")),
+            }
+            // Битрейт гуляет, и места в файле ещё нет. Скачан весь файл, значит, его нет совсем.
+            match self.current_buf.as_ref().filter(|buf| !buf.done()) {
+                Some(buf) => enough = buf.have() + SEEK_MARGIN,
+                None => return self.undo_seek(from),
+            }
+        }
+        if let Some(sink) = self.sink() {
             sink.pause();
         }
-        self.seek_wait = (!done).then_some(sec);
+        self.seek_wait = Some(SeekWait { sec, from, enough });
+    }
+
+    /// После сорвавшейся перемотки источник стоит неизвестно где: открываем файл заново.
+    fn undo_seek(&mut self, from: f32) {
+        self.seek_wait = None;
+        let reopened = self.replay();
+        if reopened && from > 0.0 && self.sink().is_some_and(|s| s.try_seek(Duration::from_secs_f32(from)).is_err()) {
+            self.replay();
+        }
+        if let Some(sink) = self.sink().filter(|_| self.paused) {
+            sink.pause();
+        }
     }
 
     /// Докачалось ли место перемотки, и не молчит ли трек из-за сети.
     fn check_network(&mut self) {
-        if let Some(sec) = self.seek_wait.filter(|&sec| self.loaded && self.is_downloaded(sec)) {
-            self.seek_or_wait(sec);
+        if let Some(wait) = self.seek_wait.filter(|wait| self.loaded && self.is_downloaded(wait.sec)) {
+            if self.current_buf.as_ref().is_none_or(|buf| buf.done() || buf.have() >= wait.enough) {
+                self.seek_or_wait(wait.sec);
+            }
         }
         let starving = self.loaded && !self.paused && (self.seek_wait.is_some() || self.gap.is_open());
         if starving == self.starving {
@@ -717,6 +756,8 @@ impl Engine {
                 // Ответы на запросы со старым токеном больше не нужны: их отказ остановил бы плеер.
                 let fetching = std::mem::take(&mut self.wave.fetching);
                 self.wave.batch_gen += 1;
+                let sent = self.wave.in_flight.take();
+                self.wave.take_back(sent);
                 if self.q.is_wave() && (fetching || self.q.current.is_none()) {
                     self.fetch_batch();
                 }

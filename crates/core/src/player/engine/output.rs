@@ -208,8 +208,8 @@ impl Engine {
     }
 
     pub(super) fn pos(&self) -> f32 {
-        if let Some(sec) = self.seek_wait {
-            return sec;
+        if let Some(wait) = self.seek_wait {
+            return wait.sec;
         }
         match self.sink() {
             Some(s) => s.get_pos().saturating_sub(self.gap.length()).as_secs_f32(),

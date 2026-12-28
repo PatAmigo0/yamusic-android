@@ -58,8 +58,8 @@ pub(super) fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
 }
 
 /// Ответ из фонового потока: применить, только если трек всё ещё тот же.
-pub(super) fn deliver<T: Send + 'static>(id: String, res: api::Res<T>, what: &'static str, f: impl FnOnce(&mut State, &App, T) + Send + 'static) {
-    Session::now().post(move || {
+pub(super) fn deliver<T: Send + 'static>(session: Session, id: String, res: api::Res<T>, what: &'static str, f: impl FnOnce(&mut State, &App, T) + Send + 'static) {
+    session.post(move || {
         with(|s| match res {
             Ok(v) if s.track.as_ref().is_some_and(|t| t.id == id) => {
                 if let Some(ui) = s.ui.upgrade() {

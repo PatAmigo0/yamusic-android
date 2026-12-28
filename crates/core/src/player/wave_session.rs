@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::mpsc::Sender;
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::api::{Api, Res, Track, WaveSession, WAVE};
@@ -309,9 +310,12 @@ pub(super) struct WaveTracker {
     pub retry: Retry,
     /// Неудавшийся запрос должен был заменить очередь.
     pub retry_replaces: bool,
+    /// Запрос в пути и заменит ли он очередь.
+    pub in_flight: Option<(Arc<BatchRequest>, bool)>,
 }
 
 /// Запрос треков волны; не дошедший возвращается через [`WaveTracker::take_back`].
+#[derive(Clone)]
 pub(super) struct BatchRequest {
     pub session: WaveSession,
     pub queue: Vec<String>,
@@ -539,6 +543,7 @@ impl WaveTracker {
         self.batch_gen += 1;
         self.retry.reset();
         self.retry_replaces = false;
+        self.in_flight = None;
         self.batch_id.clear();
         self.seeds.clear();
         self.session.clear();
@@ -686,10 +691,13 @@ impl WaveTracker {
         BatchRequest { session, queue, feedbacks: std::mem::take(&mut self.deferred) }
     }
 
-    pub fn take_back(&mut self, request: BatchRequest) {
-        self.deferred.splice(0..0, request.feedbacks);
-        if let WaveSession::Tuned(settings) = request.session {
-            self.tune.get_or_insert(settings);
+    /// Запрос не дошёл: его события и настройки уйдут со следующим.
+    pub fn take_back(&mut self, sent: Option<(Arc<BatchRequest>, bool)>) {
+        let Some((request, replaces)) = sent else { return };
+        self.retry_replaces |= replaces;
+        self.deferred.splice(0..0, request.feedbacks.iter().cloned());
+        if let WaveSession::Tuned(settings) = &request.session {
+            self.tune.get_or_insert_with(|| settings.clone());
         }
     }
 }

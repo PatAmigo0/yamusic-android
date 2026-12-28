@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use reqwest::blocking::Response;
 
 use meter::Meter;
-use range::Segment;
+pub(crate) use range::Segment;
 
 /// Сколько раз подряд переподключаться, если байты после этого так и не пошли: вместе с паузами
 /// около десяти минут. Всё это время скачанное остаётся на месте.
@@ -23,7 +23,7 @@ const FIRST_PAUSE: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 
 /// Дольше этого между попытками не ждём.
 const PAUSE: Duration = Duration::from_secs(10);
 /// Запас при оценке, докачано ли место перемотки: битрейт внутри трека гуляет.
-const SEEK_MARGIN: u64 = 256 * 1024;
+pub(crate) const SEEK_MARGIN: u64 = 256 * 1024;
 
 /// Сколько качать заранее для трека, который, может быть, и не включат: секунды звука.
 const HEAD: u64 = 512 * 1024;
@@ -228,6 +228,11 @@ impl Buf {
 
     pub fn reader(self: &Arc<Self>) -> Reader {
         Reader { buf: self.clone(), pos: 0, gate: Arc::default() }
+    }
+
+    /// Сколько байтов уже пришло.
+    pub(crate) fn have(&self) -> u64 {
+        self.state.lock().unwrap().have
     }
 
     /// Докачано ли место на доле `at` от начала трека.

@@ -682,7 +682,7 @@ fn renewed_token_drops_answers_to_the_old_one() {
     e.cmd(Cmd::UpdateToken("fresh".into()));
     let refused = || "нет доступа (HTTP 401)".to_string();
     e.handle(Msg::Audio { gen, res: Err(refused()) });
-    e.handle(Msg::Batch { res: Err(refused()), replace: false, gen: batch_gen, unsent: None });
+    e.handle(Msg::Batch { res: Err(refused()), replace: false, gen: batch_gen });
     assert!(!e.paused && !matches!(e.sh().status, Status::Failed(_)));
 }
 
@@ -698,15 +698,24 @@ fn stop_position_belongs_to_one_track() {
 
 #[test]
 fn failed_wave_request_keeps_its_events() {
-    let mut e = engine_with(&[1]);
-    e.wave.session = "s".into();
-    e.wave.deferred = vec!["skip".into()];
-    let request = e.wave.next_batch_request("artist:1", "u", false, &[], None);
-    e.wave.deferred.push("later".into());
-    let gen = e.wave.batch_gen;
-    e.handle(Msg::Batch { res: Err("сеть: обрыв".into()), replace: true, gen, unsent: Some(request) });
-    assert_eq!(e.wave.deferred, ["skip", "later"]);
-    assert!(e.wave.retry.due().is_some() && e.wave.retry_replaces && !e.wave.session.is_empty());
+    for renewed in [false, true] {
+        let mut e = engine_with(&[1]);
+        e.uid = "u".into();
+        e.wave.deferred = vec!["skip".into()];
+        e.wave.tune = Some(vec!["setting".into()]);
+        let request = e.wave.next_batch_request("artist:1", "u", true, &[], None);
+        e.wave.in_flight = Some((Arc::new(request), true));
+        e.wave.deferred.push("later".into());
+        let gen = e.wave.batch_gen;
+        if renewed {
+            e.cmd(Cmd::UpdateToken("fresh".into()));
+        } else {
+            e.handle(Msg::Batch { res: Err("сеть: обрыв".into()), replace: true, gen });
+            assert!(e.wave.retry.due().is_some());
+        }
+        assert_eq!(e.wave.deferred, ["skip", "later"]);
+        assert!(e.wave.retry_replaces && e.wave.tune.is_some());
+    }
 }
 
 #[test]
@@ -732,7 +741,7 @@ fn seek_past_the_download_waits_instead_of_blocking() {
     let since = Instant::now();
     e.cmd(Cmd::Seek(50.0));
     assert!(since.elapsed() < Duration::from_millis(200));
-    assert_eq!((e.seek_wait, e.pos()), (Some(50.0), 50.0));
+    assert_eq!((e.seek_wait.map(|w| w.sec), e.pos()), (Some(50.0), 50.0));
     e.check_network();
     assert!(e.sh().loading);
 }

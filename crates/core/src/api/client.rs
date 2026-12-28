@@ -1,5 +1,6 @@
 //! HTTP-клиент API Яндекс Музыки: заголовки, подписи запросов, потоки скачивания.
 
+use crate::audio::stream::Segment;
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
 use md5::{Digest, Md5};
@@ -278,11 +279,6 @@ pub(super) fn optional(reply: Res<Value>) -> Res<Value> {
 pub struct Partial {
     have: u64,
     total: Option<u64>,
-}
-
-/// Длина всего файла из `Content-Range`.
-fn whole_length(resp: &reqwest::blocking::Response) -> Option<u64> {
-    resp.headers().get(reqwest::header::CONTENT_RANGE)?.to_str().ok()?.rsplit_once('/')?.1.trim().parse().ok()
 }
 
 /// Откуда берутся ответы.
@@ -641,7 +637,7 @@ impl Api {
     /// Скачать файл потоком на диск, продолжая с места прошлой попытки; поднятый `stop` прерывает
     /// загрузку на следующем куске.
     pub fn download_to(&self, url: &str, path: &std::path::Path, part: &mut Partial, stop: &std::sync::atomic::AtomicBool) -> Res<u64> {
-        use std::io::{Read as _, Write as _};
+        use std::io::{Read as _, Seek as _, Write as _};
         let mut resp = match self.open_from(url, part.have) {
             // Середину не отдали: начинаем сначала.
             Err(e) if part.have > 0 && !is_network_error(&e) => {
@@ -650,18 +646,18 @@ impl Api {
             }
             resp => resp?,
         };
-        if part.have > 0 && whole_length(&resp) != part.total {
-            // По новой ссылке лежит другой файл: склеивать их нельзя.
+        // По новой ссылке лежит другой файл, или прислали не ту часть: склеивать их нельзя.
+        let fits = |r: &reqwest::blocking::Response| Segment::from_response(r, part.have, part.total).is_ok_and(|s| s.total == part.total);
+        if part.have > 0 && !fits(&resp) {
             *part = Partial::default();
             resp = self.open_from(url, 0)?;
         }
-        let mut file = if part.have > 0 {
-            std::fs::File::options().append(true).open(path)
-        } else {
+        if part.have == 0 {
             part.total = resp.content_length();
-            std::fs::File::create(path)
         }
-        .map_err(|e| format!("файл: {e}"))?;
+        let mut file = std::fs::File::options().write(true).create(true).truncate(false).open(path).map_err(|e| format!("файл: {e}"))?;
+        // Оборвавшаяся запись могла оставить лишнее после последнего учтённого байта.
+        file.set_len(part.have).and_then(|()| file.seek(std::io::SeekFrom::Start(part.have))).map_err(|e| format!("файл: {e}"))?;
         let mut buf = vec![0u8; 64 * 1024];
         loop {
             if stop.load(std::sync::atomic::Ordering::Relaxed) {
