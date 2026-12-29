@@ -22,11 +22,11 @@ pub(super) fn bind_player(ui: &App, player: &Player, sleep: &Rc<RefCell<SleepTim
     });
     let p = player.clone();
     now.on_dislike(move || p.send(Cmd::Dislike(None)));
-    let p = player.clone();
+    let (weak, p) = (ui.as_weak(), player.clone());
     now.on_seek(move |f| {
-        let s = p.state();
-        if s.duration > 0.0 {
-            p.send(Cmd::Seek(f * s.duration));
+        // Без обновления бегунок до следующего опроса стоял бы на прежнем месте.
+        if let Some(ui) = weak.upgrade().filter(|_| p.seek(f * p.state().duration).is_some()) {
+            ui.invoke_refresh();
         }
     });
     let p = player.clone();
@@ -266,6 +266,7 @@ pub(super) fn sync(ui: &App, player: &Player, s: &Shared, wave: &Rc<RefCell<Opti
     now.set_track_id(s.track.as_ref().map(|t| t.id.as_str()).unwrap_or("").into());
     now.set_playing(s.playing);
     now.set_loading(s.loading);
+    now.set_can_seek(s.can_seek);
     if s.playing && ui.get_logged_in() {
         ui.set_started(true);
         warn_no_plus(s);

@@ -377,6 +377,7 @@ fn seek_keeps_latest_position_until_audio_acknowledges_it() {
     e.held_pos = Some(10.0);
     e.sh().track = crate::api::parse_track(&serde_json::json!({"id": 1, "title": "seek"}));
     e.sh().duration = 100.0;
+    e.sync();
 
     for seconds in [80.0, 20.0] {
         assert_eq!(player.seek(seconds), Some(seconds));
@@ -400,6 +401,27 @@ fn seek_keeps_latest_position_until_audio_acknowledges_it() {
     e.handle(rx.recv().unwrap());
     e.sync();
     assert_eq!(player.state().position, 0.0);
+}
+
+#[test]
+fn seek_is_refused_until_the_track_is_loaded_but_not_while_a_place_downloads() {
+    let (tx, rx) = mpsc::channel();
+    let mut e = Engine::new(tx.clone(), Default::default(), Default::default(), Arc::new(|| {}), Default::default());
+    let player = Player { tx, shared: e.shared.clone(), likes: e.likes.clone(), dislikes: e.dislikes.clone(), eq: e.eq.clone() };
+    e.sh().track = crate::api::parse_track(&serde_json::json!({"id": 1, "title": "seek"}));
+    e.sh().duration = 100.0;
+    e.sh().loading = true;
+    e.sync();
+    assert_eq!(player.seek(50.0), None);
+    assert_eq!(player.state().position, 0.0);
+    assert!(rx.try_recv().is_err());
+
+    // Загружен, но музыка молчит: ждёт, пока докачается прошлое место.
+    e.loaded = true;
+    e.seek_wait = Some(SeekWait { sec: 90.0, from: 0.0, enough: 0 });
+    e.sync();
+    assert!(e.sh().loading);
+    assert_eq!(player.seek(50.0), Some(50.0));
 }
 
 #[test]

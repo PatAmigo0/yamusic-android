@@ -88,6 +88,8 @@ pub struct Shared {
     /// Текущий трек в «Не нравится».
     pub disliked: bool,
     pub loading: bool,
+    /// Трек загружен, и его можно мотать, в том числе туда, куда он ещё не докачан.
+    pub can_seek: bool,
     /// Что-то качается: этот трек или следующий.
     pub downloading: bool,
     pub position: f32,
@@ -274,7 +276,7 @@ impl Player {
     /// Сразу запоминаем выбранное время, иначе бегунок на миг вернётся к старой позиции.
     pub fn seek(&self, seconds: f32) -> Option<f32> {
         let mut s = self.shared.lock().unwrap();
-        if !seconds.is_finite() || s.loading || s.track.is_none() || s.duration <= 0.0 {
+        if !seconds.is_finite() || !s.can_seek || s.track.is_none() || s.duration <= 0.0 {
             return None;
         }
         let seconds = seconds.clamp(0.0, s.duration);

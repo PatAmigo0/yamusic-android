@@ -322,7 +322,7 @@ extern "system" fn on_action(_env: JNIEnv, _class: JClass, code: jint) {
 
 extern "system" fn on_seek(_env: JNIEnv, _class: JClass, ms: jlong) {
     if let Some(p) = PLAYER.get() {
-        p.send(Cmd::Seek(ms as f32 / 1000.0));
+        p.seek(ms as f32 / 1000.0);
     }
 }
 

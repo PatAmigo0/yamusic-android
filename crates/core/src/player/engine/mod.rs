@@ -375,6 +375,7 @@ impl Engine {
         let downloading = self.is_downloading();
         let mut s = self.shared.lock().unwrap();
         s.playing = playing;
+        s.can_seek = self.loaded;
         s.paused = self.paused;
         s.downloading = downloading;
         if s.seek_request == self.handled_seek || s.track.is_none() {
