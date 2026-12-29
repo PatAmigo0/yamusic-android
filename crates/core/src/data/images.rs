@@ -120,6 +120,44 @@ fn halve_row_rgb(top: &[u8], bottom: &[u8], out: &mut [u8]) {
     }
 }
 
+#[cfg(target_arch = "aarch64")]
+#[inline]
+fn halve_row_rgba(top: &[u8], bottom: &[u8], out: &mut [u8]) {
+    use std::arch::aarch64::*;
+    let vec_chunks = (out.len() / 4) / 8;
+    assert!(top.len() >= vec_chunks * 64 && bottom.len() >= vec_chunks * 64);
+    // SAFETY: AArch64 baseline guarantees NEON; `top`, `bottom` have at least `vec_chunks * 64`
+    // bytes and `out` has at least `vec_chunks * 32` bytes.
+    unsafe {
+        let avg = |tc: uint8x16_t, bc: uint8x16_t| -> uint8x8_t {
+            let sum = vaddq_u16(vpaddlq_u8(tc), vpaddlq_u8(bc));
+            vrshrn_n_u16::<2>(sum)
+        };
+        let (tp, bp, op) = (top.as_ptr(), bottom.as_ptr(), out.as_mut_ptr());
+        for i in 0..vec_chunks {
+            let t4 = vld4q_u8(tp.add(i * 64));
+            let b4 = vld4q_u8(bp.add(i * 64));
+            let rgba = uint8x8x4_t(
+                avg(t4.0, b4.0),
+                avg(t4.1, b4.1),
+                avg(t4.2, b4.2),
+                avg(t4.3, b4.3),
+            );
+            vst4_u8(op.add(i * 32), rgba);
+        }
+    }
+    let done = vec_chunks * 8;
+    for ((o, a), b) in out[done * 4..]
+        .chunks_exact_mut(4)
+        .zip(top[done * 8..].chunks_exact(8))
+        .zip(bottom[done * 8..].chunks_exact(8))
+    {
+        for c in 0..4 {
+            o[c] = ((a[c] as u16 + a[c + 4] as u16 + b[c] as u16 + b[c + 4] as u16 + 2) / 4) as u8;
+        }
+    }
+}
+
 fn halve<const C: usize>(src: &[u8], w: usize, h: usize) -> Vec<u8> {
     let (nw, nh) = (w / 2, h / 2);
     let mut out = vec![0u8; nw * nh * C];
@@ -128,6 +166,12 @@ fn halve<const C: usize>(src: &[u8], w: usize, h: usize) -> Vec<u8> {
         for (dst, rows) in out.chunks_exact_mut(nw * 3).zip(src.chunks_exact(w * 6)) {
             let (top, bottom) = rows.split_at(w * 3);
             halve_row_rgb(top, bottom, dst);
+        }
+        return out;
+    } else if C == 4 {
+        for (dst, rows) in out.chunks_exact_mut(nw * 4).zip(src.chunks_exact(w * 8)) {
+            let (top, bottom) = rows.split_at(w * 4);
+            halve_row_rgba(top, bottom, dst);
         }
         return out;
     }
@@ -239,8 +283,40 @@ fn fitted(w: u32, h: u32, px: u32) -> Option<(usize, usize)> {
     (w.max(h) > px && w.min(h) > 1).then(|| (side(w), side(h)))
 }
 
+/// Декодировать JPEG напрямую через вендорный `zune-jpeg`, без копии сжатого файла и повторного
+/// разбора заголовков, которые делает обёртка `image::ImageReader`.
+fn decode_jpeg(bytes: &[u8], px: u32) -> Option<RgbaImage> {
+    use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
+    let opts = DecoderOptions::default()
+        .jpeg_set_out_colorspace(ColorSpace::RGB)
+        .set_max_width(MAX_SIDE as usize)
+        .set_max_height(MAX_SIDE as usize)
+        .set_strict_mode(false);
+    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), opts);
+    decoder.decode_headers().ok()?;
+    let (w, h) = decoder.dimensions()?;
+    let (w32, h32) = (u32::try_from(w).ok()?, u32::try_from(h).ok()?);
+    if w32 == 0 || h32 == 0 || w32 > MAX_SIDE || h32 > MAX_SIDE {
+        return None;
+    }
+    let mut rgb = vec![0u8; decoder.output_buffer_size()?];
+    decoder.decode_into(&mut rgb).ok()?;
+    if let Some(to) = fitted(w32, h32, px) {
+        let pixels = shrink::<3>(rgb, (w, h), to);
+        return Some(RgbaImage { pixels, width: to.0 as u32, height: to.1 as u32 });
+    }
+    let mut pixels = Vec::with_capacity(w * h * 4);
+    for c in rgb.chunks_exact(3) {
+        pixels.extend_from_slice(&[c[0], c[1], c[2], 255]);
+    }
+    Some(RgbaImage { pixels, width: w32, height: h32 })
+}
+
 /// Декодировать картинку и уменьшить так, чтобы большая сторона не превышала `px`.
 pub fn decode(bytes: &[u8], px: u32) -> Option<RgbaImage> {
+    if bytes.starts_with(&[0xFF, 0xD8]) {
+        return decode_jpeg(bytes, px);
+    }
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_SIDE);
@@ -435,6 +511,46 @@ mod tests {
         }
         let order: Vec<_> = std::iter::from_fn(|| jobs.next()).map(|job| job.key).collect();
         assert_eq!(order, ["b1", "b2", "a1", "a2", "a3"]);
+    }
+
+    #[test]
+    fn direct_jpeg_decode_matches_image_crate_for_multiple_and_non_multiple_of_16_widths() {
+        // Проверяет оба пути `color_convert_ycbcr` (width % 16 == 0 и != 0), shrink и no-shrink.
+        for (w, h, px) in [(400u32, 400u32, 400u32), (400, 400, 160), (700, 350, 200), (19, 13, 100)] {
+            let src = RgbImage::from_fn(w, h, |x, y| {
+                image::Rgb([((x * 13 + y * 5) & 0xff) as u8, ((x * 3 + y * 17) & 0xff) as u8, ((x ^ y) & 0xff) as u8])
+            });
+            let bytes = encoded(src.into(), ImageFormat::Jpeg);
+            let got = decode(&bytes, px).expect("direct jpeg decode");
+            let img = image::load_from_memory_with_format(&bytes, ImageFormat::Jpeg).unwrap();
+            let expected = if let Some(to) = fitted(w, h, px) {
+                shrink::<3>(img.into_rgb8().into_raw(), (w as usize, h as usize), to)
+            } else {
+                img.into_rgba8().into_raw()
+            };
+            assert_eq!(got.pixels, expected, "mismatch for {w}x{h} -> {px}");
+        }
+    }
+
+    #[test]
+    fn halve_rgba_matches_scalar_on_odd_widths() {
+        let (w, h) = (35usize, 27usize);
+        let src: Vec<u8> = (0..w * h * 4).map(|i| ((i * 73 + 19) & 0xff) as u8).collect();
+        let got = halve::<4>(&src, w, h);
+        let (nw, nh) = (w / 2, h / 2);
+        let mut expected = vec![0u8; nw * nh * 4];
+        for y in 0..nh {
+            for x in 0..nw {
+                for c in 0..4 {
+                    let a = src[(2 * y * w + 2 * x) * 4 + c] as u16;
+                    let b = src[(2 * y * w + 2 * x + 1) * 4 + c] as u16;
+                    let d = src[((2 * y + 1) * w + 2 * x) * 4 + c] as u16;
+                    let e = src[((2 * y + 1) * w + 2 * x + 1) * 4 + c] as u16;
+                    expected[(y * nw + x) * 4 + c] = ((a + b + d + e + 2) / 4) as u8;
+                }
+            }
+        }
+        assert_eq!(got, expected);
     }
 
     #[test]

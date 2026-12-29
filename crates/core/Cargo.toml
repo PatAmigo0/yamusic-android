@@ -20,9 +20,13 @@ md-5 = "0.10"
 hmac = "0.12"
 sha2 = "0.10"
 base64 = "0.22"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+image = { version = "0.25", default-features = false, features = ["png", "webp"] }
+zune-jpeg = "0.5.15"
 miniz_oxide = "0.8"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

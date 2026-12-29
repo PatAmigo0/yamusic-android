@@ -244,8 +244,10 @@ impl Eq {
             state: vec![[[0.0; 4]; 10]; usize::from(channels.max(1))],
         };
         eq.refresh();
-        // Новый трек начинает с уже установленного значения, без рампы.
-        eq.preamp = Ramp::new(f32::from_bits(eq.params.preamp.load(Ordering::Relaxed)));
+        // Новый трек начинает с уже установленного значения, с якорем на кадр 0, чтобы
+        // первая правка предусиления ехала плавно, как и полосы.
+        let preamp = f32::from_bits(eq.params.preamp.load(Ordering::Relaxed));
+        eq.preamp = Ramp { from: (Some(eq.frame), preamp), to: VecDeque::new() };
         eq.snap_bands();
         eq
     }
@@ -398,10 +400,16 @@ mod tests {
     fn new_track_starts_at_current_preamp() {
         let params = Arc::new(EqParams::default());
         params.set(true, 0.5, &[0.0; 10]);
-        let mut eq = Eq::new(params, 2, 44_100);
+        let mut eq = Eq::new(params.clone(), 2, 44_100);
         assert_eq!(eq.preamp.at(eq.frame), 0.5);
         assert!(eq.preamp.to.is_empty());
         eq.apply(&mut [0.1; 64]);
+        // Первая правка после старта трека идёт рампой от кадра 0, а не скачком.
+        eq.frame = 4_410;
+        params.set(true, 1.5, &[0.0; 10]);
+        eq.refresh();
+        let mid = eq.preamp.at(4_410);
+        assert!(mid > 0.5 && mid < 1.0, "expected smooth ramp, got {mid}");
     }
 
     #[test]

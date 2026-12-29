@@ -345,31 +345,23 @@ fn color_convert_ycbcr(
                 &mut 0
             );
         }
-        //we have more pixels in the end that can't be handled by the main loop.
-        //move pointer back a little bit to get last 16 bytes,
-        //color convert, and overwrite
-        //This means some values will be color converted twice.
-        for ((y, cb), cr) in y_width[width - 16..]
-            .chunks_exact(16)
-            .zip(cb_width[width - 16..].chunks_exact(16))
-            .zip(cr_width[width - 16..].chunks_exact(16))
-            .take(1)
-        {
+        // Only convert the trailing 16-pixel window when width is not a multiple of 16,
+        // and write only the remaining tail pixels into `out`.
+        let rem_px = width % 16;
+        if rem_px != 0 {
+            let start = width - 16;
             (color_convert_16)(
-                y.try_into().unwrap(),
-                cb.try_into().unwrap(),
-                cr.try_into().unwrap(),
+                y_width[start..start + 16].try_into().unwrap(),
+                cb_width[start..start + 16].try_into().unwrap(),
+                cr_width[start..start + 16].try_into().unwrap(),
                 &mut temp,
                 &mut 0
             );
+            let skip = (16 - rem_px) * num_components;
+            let dst_start = (width - rem_px) * num_components;
+            let copy_len = rem_px * num_components;
+            out[dst_start..dst_start + copy_len].copy_from_slice(&temp[skip..skip + copy_len]);
         }
-
-        let rem = out[(width - 16) * num_components..]
-            .chunks_exact_mut(16 * num_components)
-            .next()
-            .unwrap();
-
-        rem.copy_from_slice(&temp[0..rem.len()]);
     }
 }
 pub(crate) fn upsample(

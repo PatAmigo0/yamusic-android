@@ -538,14 +538,21 @@ pub fn parse_credits(v: Json) -> Vec<(String, String)> {
 pub fn plain_text(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
+    let mut has_gt = true;
     while let Some(i) = rest.find(['<', '&']) {
         out.push_str(&rest[..i]);
         let tail = &rest[i..];
         if tail.starts_with('<') {
+            if !has_gt {
+                out.push('<');
+                rest = &tail[1..];
+                continue;
+            }
             let Some(j) = tail.find('>') else {
-                out.push_str(tail);
-                rest = "";
-                break;
+                has_gt = false;
+                out.push('<');
+                rest = &tail[1..];
+                continue;
             };
             let inside = tail[1..j].trim_start_matches('/');
             let name_len = inside.find(|c: char| c.is_whitespace() || c == '/').unwrap_or(inside.len());
@@ -612,10 +619,6 @@ pub(super) fn hex_color(v: Option<Json>) -> Option<[u8; 3]> {
     }
     let n = u32::from_str_radix(h, 16).ok()?;
     Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
-}
-
-fn artists_of(v: Json) -> Vec<Named> {
-    v.get("artists").and_then(|a| a.as_array()).map(|a| a.iter().filter_map(named).collect()).unwrap_or_default()
 }
 
 fn named(x: Json) -> Option<Named> {
@@ -895,6 +898,15 @@ fn parse_rfc3339_fast(b: &[u8]) -> Option<chrono::DateTime<chrono::FixedOffset>>
             let secs = (oh * 3600 + om * 60) as i32;
             if sign == b'-' { -secs } else { secs }
         }
+        // `chrono::DateTime::parse_from_rfc3339` принимает и юникодный минус U+2212 (`\u{2212}`).
+        0xE2 if b[at..].starts_with("\u{2212}".as_bytes()) && at + 8 == b.len() && b[at + 5] == b':' => {
+            let oh = digit2(&b[at + 3..at + 5])?;
+            let om = digit2(&b[at + 6..at + 8])?;
+            if oh > 23 || om > 59 {
+                return None;
+            }
+            -((oh * 3600 + om * 60) as i32)
+        }
         _ => return None,
     };
     let time = if sec == 60 {
@@ -910,8 +922,10 @@ fn parse_rfc3339_fast(b: &[u8]) -> Option<chrono::DateTime<chrono::FixedOffset>>
 #[inline(never)]
 fn local_day(iso: &str) -> Option<chrono::NaiveDate> {
     let bytes = iso.as_bytes();
-    if let Some(dt) = parse_rfc3339_fast(bytes) {
-        return Some(dt.with_timezone(&chrono::Local).date_naive());
+    if bytes.len() >= 20 {
+        if let Some(dt) = parse_rfc3339_fast(bytes) {
+            return Some(dt.with_timezone(&chrono::Local).date_naive());
+        }
     }
     if bytes.len() >= 10 && iso.is_char_boundary(10) {
         parse_ymd(&bytes[..10])
@@ -974,44 +988,110 @@ pub(super) fn radio_list(v: Json) -> Vec<RadioStation> {
 }
 
 pub(super) fn parse_album(v: Json) -> Option<Album> {
-    let artist_list = artists_of(v);
+    let obj = v.as_object()?;
+    let mut id_node = None;
+    let mut title_node = None;
+    let mut artists_node = None;
+    let mut year_node = None;
+    let mut release_date_node = None;
+    let mut type_node = None;
+    let mut album_type_node = None;
+    let mut cover_uri_node = None;
+    let mut cover_node = None;
+    let mut likes_node = None;
+    let mut labels_node = None;
+    let mut description_node = None;
+    let mut content_warning_node = None;
+    let mut duration_sec_node = None;
+
+    for (key, val) in obj {
+        match key {
+            "id" => id_node = Some(val),
+            "title" => title_node = Some(val),
+            "artists" => artists_node = Some(val),
+            "year" => year_node = Some(val),
+            "releaseDate" => release_date_node = Some(val),
+            "type" => type_node = Some(val),
+            "albumType" => album_type_node = Some(val),
+            "coverUri" => cover_uri_node = Some(val),
+            "cover" => cover_node = Some(val),
+            "likesCount" => likes_node = Some(val),
+            "labels" => labels_node = Some(val),
+            "description" => description_node = Some(val),
+            "contentWarning" => content_warning_node = Some(val),
+            "durationSec" => duration_sec_node = Some(val),
+            _ => {}
+        }
+    }
+
+    let id = s(id_node)?;
+    let title = title_node?.as_str()?.to_string();
+    let artists_node = artists_node.or_else(|| v.beside_get("artists"));
+    let artists_arr = artists_node.and_then(Json::as_array);
+    let artist_list: Vec<Named> =
+        artists_arr.map(|a| a.iter().filter_map(named).collect()).unwrap_or_default();
+    let artist_cover = artists_arr
+        .and_then(|a| a.first())
+        .and_then(|a| a.get("cover"))
+        .and_then(|c| c.get("uri"))
+        .and_then(|u| u.as_str())
+        .map(String::from);
+
+    let year = year_node
+        .and_then(Json::as_u64)
+        .and_then(|y| u32::try_from(y).ok())
+        .or_else(|| {
+            release_date_node
+                .or_else(|| v.beside_get("releaseDate"))
+                .and_then(Json::as_str)
+                .and_then(|d| d.get(..4))
+                .and_then(|y| y.parse().ok())
+        });
+    let type_text = s(type_node);
+    let kind = type_text.clone().or_else(|| s(album_type_node)).unwrap_or_default();
+    let cover = cover_uri_node
+        .or_else(|| cover_node.and_then(|c| c.get("uri")))
+        .and_then(Json::as_str)
+        .map(String::from);
+    let likes = likes_node
+        .or_else(|| v.beside_get("likesCount"))
+        .and_then(Json::as_u64)
+        .unwrap_or(0);
+
+    let labels_arr = labels_node.and_then(Json::as_array);
+    let first_label = labels_arr.and_then(|a| a.first());
+    let label = first_label.and_then(|l| l.get("name")).and_then(Json::as_str).unwrap_or("").to_string();
+    let label_id_val = first_label.and_then(|l| l.get("id")).and_then(label_id);
+
+    let about = matches!(type_text.as_deref(), Some("podcast" | "audiobook" | "fairy-tale")).then(|| {
+        Box::new(AlbumAbout {
+            description: plain_text(&s(description_node).unwrap_or_default()),
+            explicit: s(content_warning_node).as_deref() == Some("explicit"),
+            duration_sec: duration_sec_node.and_then(Json::as_u64).unwrap_or(0),
+            labels: labels_arr
+                .into_iter()
+                .flatten()
+                .filter_map(|l| match l.as_str() {
+                    Some(name) => Some((None, name.to_string())),
+                    None => Some((l.get("id").and_then(label_id), l.get("name")?.as_str()?.to_string())),
+                })
+                .collect(),
+        })
+    });
+
     Some(Album {
-        id: s(v.get("id"))?,
-        title: v.get("title")?.as_str()?.to_string(),
+        id,
+        title,
         artists: join_names(&artist_list),
         artist_list,
-        year: v
-            .get("year")
-            .and_then(|y| y.as_u64())
-            .and_then(|y| u32::try_from(y).ok())
-            .or_else(|| v.get("releaseDate").and_then(|d| d.as_str()).and_then(|d| d.get(..4)).and_then(|y| y.parse().ok())),
-        kind: s(v.get("type")).or_else(|| s(v.get("albumType"))).unwrap_or_default(),
-        cover: v
-            .get("coverUri")
-            .or_else(|| v.pointer("/cover/uri"))
-            .and_then(|c| c.as_str())
-            .map(String::from),
-        likes: v.get("likesCount").and_then(|c| c.as_u64()).unwrap_or(0),
-        label: v.pointer("/labels/0/name").and_then(|l| l.as_str()).unwrap_or("").to_string(),
-        label_id: v.pointer("/labels/0/id").and_then(label_id),
-        artist_cover: v.pointer("/artists/0/cover/uri").and_then(|u| u.as_str()).map(String::from),
-        about: matches!(str_of(v, "type").as_str(), "podcast" | "audiobook" | "fairy-tale").then(|| {
-            Box::new(AlbumAbout {
-                description: plain_text(&str_of(v, "description")),
-                explicit: str_of(v, "contentWarning") == "explicit",
-                duration_sec: v.get("durationSec").and_then(Json::as_u64).unwrap_or(0),
-                labels: v
-                    .get("labels")
-                    .and_then(Json::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|l| match l.as_str() {
-                        Some(name) => Some((None, name.to_string())),
-                        None => Some((l.get("id").and_then(label_id), l.get("name")?.as_str()?.to_string())),
-                    })
-                    .collect(),
-            })
-        }),
+        year,
+        kind,
+        cover,
+        likes,
+        label,
+        label_id: label_id_val,
+        artist_cover,
+        about,
     })
 }
 
@@ -1023,40 +1103,85 @@ fn label_id(id: Json) -> Option<NonZeroU64> {
 }
 
 pub(super) fn parse_playlist(v: Json) -> Option<Playlist> {
-    let cover = v.get("cover");
+    let obj = v.as_object()?;
+    let mut cover_node = None;
+    let mut og_image_node = None;
+    let mut owner_node = None;
+    let mut uid_node = None;
+    let mut kind_node = None;
+    let mut title_node = None;
+    let mut description_node = None;
+    let mut modified_node = None;
+    let mut derived_colors_node = None;
+    let mut likes_node = None;
+    let mut track_count_node = None;
+    let mut generated_node = None;
+    let mut visibility_node = None;
+
+    for (key, val) in obj {
+        match key {
+            "cover" => cover_node = Some(val),
+            "ogImage" => og_image_node = Some(val),
+            "owner" => owner_node = Some(val),
+            "uid" => uid_node = Some(val),
+            "kind" => kind_node = Some(val),
+            "title" => title_node = Some(val),
+            "description" => description_node = Some(val),
+            "modified" => modified_node = Some(val),
+            "derivedColors" => derived_colors_node = Some(val),
+            "likesCount" => likes_node = Some(val),
+            "trackCount" => track_count_node = Some(val),
+            "generatedPlaylistType" => generated_node = Some(val),
+            "visibility" => visibility_node = Some(val),
+            _ => {}
+        }
+    }
+
     let mut covers: Vec<String> = Vec::new();
-    if let Some(c) = cover {
-        if let Some(u) = c.get("uri").and_then(|u| u.as_str()) {
+    if let Some(c) = cover_node {
+        if let Some(u) = c.get("uri").and_then(Json::as_str) {
             covers.push(u.to_string());
-        } else if let Some(items) = c.get("itemsUri").and_then(|i| i.as_array()) {
-            covers.extend(items.iter().filter_map(|i| i.as_str()).take(4).map(String::from));
+        } else if let Some(items) = c.get("itemsUri").and_then(Json::as_array) {
+            covers.extend(items.iter().filter_map(Json::as_str).take(4).map(String::from));
         }
     }
     if covers.is_empty() {
-        if let Some(og) = v.get("ogImage").and_then(|o| o.as_str()) {
+        if let Some(og) = og_image_node.and_then(Json::as_str) {
             covers.push(og.to_string());
         }
     }
-    let owner = v.get("owner");
+
+    let (mut owner_uid, mut owner_name, mut owner_login) = (None, None, None);
+    if let Some(o_obj) = owner_node.and_then(Json::as_object) {
+        for (key, val) in o_obj {
+            match key {
+                "uid" => owner_uid = Some(val),
+                "name" => owner_name = Some(val),
+                "login" => owner_login = Some(val),
+                _ => {}
+            }
+        }
+    }
+    let uid = s(uid_node).or_else(|| s(owner_uid))?;
+    let kind = s(kind_node)?;
+    let login = s(owner_login).unwrap_or_default();
+    let owner = s(owner_name).filter(|n| !n.is_empty()).unwrap_or_else(|| login.clone());
+    let generated = generated_node.is_some_and(|t| !t.is_null()) || login.starts_with("yamusic-");
+
     Some(Playlist {
-        uid: s(v.get("uid")).or_else(|| s(owner?.get("uid")))?,
-        kind: s(v.get("kind"))?,
-        title: str_of(v, "title"),
-        owner: owner
-            .map(|o| str_of(o, "name"))
-            .filter(|n| !n.is_empty())
-            .or_else(|| owner.map(|o| str_of(o, "login")))
-            .unwrap_or_default(),
+        uid,
+        kind,
+        title: s(title_node).unwrap_or_default(),
+        owner,
         covers,
-        description: str_of(v, "description"),
-        modified: str_of(v, "modified"),
-        color: hex_color(v.pointer("/derivedColors/average")),
-        likes: v.get("likesCount").and_then(|c| c.as_u64()).unwrap_or(0),
-        login: owner.map(|o| str_of(o, "login")).unwrap_or_default(),
-        track_count: v.get("trackCount").and_then(|c| c.as_u64()).unwrap_or(0),
-        generated: v.get("generatedPlaylistType").is_some_and(|t| !t.is_null())
-            || owner.is_some_and(|o| str_of(o, "login").starts_with("yamusic-")),
-        private: v.get("visibility").and_then(|x| x.as_str()) == Some("private"),
+        description: s(description_node).unwrap_or_default(),
+        modified: s(modified_node).unwrap_or_default(),
+        color: hex_color(derived_colors_node.and_then(|c| c.get("average"))),
+        likes: likes_node.or_else(|| v.beside_get("likesCount")).and_then(Json::as_u64).unwrap_or(0),
+        login,
+        track_count: track_count_node.or_else(|| v.beside_get("trackCount")).and_then(Json::as_u64).unwrap_or(0),
+        generated,
+        private: visibility_node.and_then(Json::as_str) == Some("private"),
     })
 }
 
@@ -1226,9 +1351,17 @@ fn track_card(t: &Track) -> Card {
 }
 
 pub fn parse_card(it: Json) -> Option<Card> {
-    let d = it.get("data")?;
+    let (mut data_node, mut kind_node) = (None, None);
+    for (k, v) in it.as_object()? {
+        match k {
+            "data" => data_node = Some(v),
+            "type" => kind_node = Some(v),
+            _ => {}
+        }
+    }
+    let d = data_node?;
     let explicit = |v: Json| v.get("contentWarning").and_then(|c| c.as_str()) == Some("explicit");
-    Some(match it.get("type")?.as_str()? {
+    Some(match kind_node?.as_str()? {
         "album_item" | "non_music_album_item" => {
             let v = d.or_beside("album")?;
             let a = parse_album(v)?;
@@ -1606,6 +1739,8 @@ mod tests {
             "  <p>Привет &amp;lt;мир&amp;gt; &mdash; &ndash; &quot;тест&quot; &#39;x&#39;</p>  ",
             "A &nbsp; <BR class='x'>B  \r\n<div>C &unknown; &</div><li>D</li>",
             "&lt;br&gt; не перенос <unclosed",
+            "1 < 2 &amp; 3 &mdash; ok",
+            "a < b < c &laquo;x&raquo;",
         ] {
             assert_eq!(plain_text(sample), ref_plain(sample), "{sample:?}");
         }
@@ -1619,6 +1754,7 @@ mod tests {
             "2026-11-24T00:00:00Z",
             "2026-11-24t23:59:59.123456789+03:00",
             "2026-01-01T00:30:00-05:00",
+            "2026-11-24T23:30:00\u{2212}03:00",
             "2026-12-31 23:30:00z",
             "2026-11-24 extra",
             "2026-02-30",

@@ -179,11 +179,62 @@ impl BitStream {
     where
         T: ZByteReaderTrait
     {
-        /// Macro version of a single byte refill.
-        /// Arguments
-        /// buffer-> our io buffer, because rust macros cannot get values from
-        /// the surrounding environment bits_left-> number of bits left
-        /// to full refill
+        // 32 bits is enough for a decode(16 bits) and receive_extend(max 16 bits)
+        if self.bits_left < 32 {
+            if self.marker.is_some() || self.seen_eoi {
+                // found a marker, or we are in EOI
+                // also we are in over-reading mode, where we fill it with zeroes
+
+                // fill with zeroes
+                self.buffer <<= 32;
+                self.bits_left += 32;
+                self.aligned_buffer = self.buffer << (64 - self.bits_left);
+                return Ok(true);
+            }
+
+            if self.overread_by > 0 {
+                if self.bits_left == 0 {
+                    return Err(DecodeErrors::ExhaustedData);
+                }
+                // We already hit EOF while refilling. Continue consuming the buffered bits
+                // but don't synthesize additional bytes from zero-fill.
+                return Ok(true);
+            }
+
+            // we optimize for the case where we don't have 255 in the stream and have 4 bytes left
+            // as it is the common case
+            //
+            // so we always read 4 bytes, if read_fixed_bytes errors out, the cursor is
+            // guaranteed not to advance in case of failure (is this true), so
+            // we revert the read later on (if we have 255), if this fails, we use the normal
+            // byte at a time read
+
+            if let Ok(bytes) = reader.read_fixed_bytes_or_error::<4>() {
+                // we have 4 bytes to spare, read the 4 bytes into a temporary buffer
+                // create buffer
+                let msb_buf = u32::from_be_bytes(bytes);
+                // check if we have 0xff
+                if !has_byte(msb_buf, 255) {
+                    self.bits_left += 32;
+                    self.buffer <<= 32;
+                    self.buffer |= u64::from(msb_buf);
+                    self.aligned_buffer = self.buffer << (64 - self.bits_left);
+                    return Ok(true);
+                }
+
+                reader.rewind(4)?;
+            }
+            return self.refill_slow(reader);
+        }
+        return Ok(true);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn refill_slow<T>(&mut self, reader: &mut ZReader<T>) -> Result<bool, DecodeErrors>
+    where
+        T: ZByteReaderTrait
+    {
         macro_rules! refill {
             ($buffer:expr,$byte:expr,$bits_left:expr) => {
                 // read a byte from the stream
@@ -236,65 +287,16 @@ impl BitStream {
             };
         }
 
-        // 32 bits is enough for a decode(16 bits) and receive_extend(max 16 bits)
-        if self.bits_left < 32 {
-            if self.marker.is_some() || self.seen_eoi {
-                // found a marker, or we are in EOI
-                // also we are in over-reading mode, where we fill it with zeroes
-
-                // fill with zeroes
-                self.buffer <<= 32;
-                self.bits_left += 32;
-                self.aligned_buffer = self.buffer << (64 - self.bits_left);
-                return Ok(true);
-            }
-
-            if self.overread_by > 0 {
-                if self.bits_left == 0 {
-                    return Err(DecodeErrors::ExhaustedData);
-                }
-                // We already hit EOF while refilling. Continue consuming the buffered bits
-                // but don't synthesize additional bytes from zero-fill.
-                return Ok(true);
-            }
-
-            // we optimize for the case where we don't have 255 in the stream and have 4 bytes left
-            // as it is the common case
-            //
-            // so we always read 4 bytes, if read_fixed_bytes errors out, the cursor is
-            // guaranteed not to advance in case of failure (is this true), so
-            // we revert the read later on (if we have 255), if this fails, we use the normal
-            // byte at a time read
-
-            if let Ok(bytes) = reader.read_fixed_bytes_or_error::<4>() {
-                // we have 4 bytes to spare, read the 4 bytes into a temporary buffer
-                // create buffer
-                let msb_buf = u32::from_be_bytes(bytes);
-                // check if we have 0xff
-                if !has_byte(msb_buf, 255) {
-                    self.bits_left += 32;
-                    self.buffer <<= 32;
-                    self.buffer |= u64::from(msb_buf);
-                    self.aligned_buffer = self.buffer << (64 - self.bits_left);
-                    return Ok(true);
-                }
-
-                reader.rewind(4)?;
-            }
-            // This serves two reasons,
-            // 1: Make clippy shut up
-            // 2: Favour register reuse
-            let mut byte;
-            // 4 refills, if all succeed the stream should contain enough bits to decode a
-            // value
-            refill!(self.buffer, byte, self.bits_left);
-            refill!(self.buffer, byte, self.bits_left);
-            refill!(self.buffer, byte, self.bits_left);
-            refill!(self.buffer, byte, self.bits_left);
-            // Construct an MSB buffer whose top bits are the bitstream we are currently holding.
-            self.aligned_buffer = self.buffer << (64 - self.bits_left);
-        }
-        return Ok(true);
+        let mut byte;
+        // 4 refills, if all succeed the stream should contain enough bits to decode a
+        // value
+        refill!(self.buffer, byte, self.bits_left);
+        refill!(self.buffer, byte, self.bits_left);
+        refill!(self.buffer, byte, self.bits_left);
+        refill!(self.buffer, byte, self.bits_left);
+        // Construct an MSB buffer whose top bits are the bitstream we are currently holding.
+        self.aligned_buffer = self.buffer << (64 - self.bits_left);
+        Ok(true)
     }
     /// Decode the DC coefficient in a MCU block.
     ///

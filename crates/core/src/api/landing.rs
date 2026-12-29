@@ -347,7 +347,15 @@ pub fn parse_block(kind: &str, v: Json) -> LBlock {
     let items = |key: &str| v.get(key).and_then(|i| i.as_array()).unwrap_or_default();
     match kind {
         "LIKES_AND_HISTORY" => {
-            if let Some(f) = v.get("favorites") {
+            let (mut fav_node, mut hist_node) = (None, None);
+            for (k, val) in v.as_object().into_iter().flatten() {
+                match k {
+                    "favorites" => fav_node = Some(val),
+                    "history" => hist_node = Some(val),
+                    _ => {}
+                }
+            }
+            if let Some(f) = fav_node {
                 let count = f.get("count").and_then(|c| c.as_u64()).unwrap_or(0);
                 let mut covers: Vec<String> = uri(f, "/cover/uri").into_iter().collect();
                 covers.extend(f.get("trackCovers").and_then(|c| c.as_array()).into_iter().flatten().filter_map(|c| uri(c, "/uri")));
@@ -359,7 +367,7 @@ pub fn parse_block(kind: &str, v: Json) -> LBlock {
                     ..Default::default()
                 });
             }
-            if let Some(h) = v.get("history") {
+            if let Some(h) = hist_node {
                 let sub: Vec<String> =
                     h.get("subtitleElements").and_then(|s| s.as_array()).into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
                 let mut covers = vec![String::new()];
@@ -380,17 +388,31 @@ pub fn parse_block(kind: &str, v: Json) -> LBlock {
             }
         }
         "SPECIAL" => {
-            let theme = v.get("lightTheme").unwrap_or(v);
+            let (mut theme_node, mut title_node, mut sub_node, mut btn_node, mut img_node, mut action_node, mut adv_node) =
+                (None, None, None, None, None, None, None);
+            for (k, val) in v.as_object().into_iter().flatten() {
+                match k {
+                    "lightTheme" => theme_node = Some(val),
+                    "title" => title_node = Some(val),
+                    "subtitle" => sub_node = Some(val),
+                    "buttonTitle" => btn_node = Some(val),
+                    "imageUrl" => img_node = Some(val),
+                    "action" => action_node = Some(val),
+                    "advDisclaimer" => adv_node = Some(val),
+                    _ => {}
+                }
+            }
+            let theme = theme_node.unwrap_or(v);
             b.banner = Some(Banner {
-                title: str_of(v, "title"),
-                subtitle: str_of(v, "subtitle"),
-                button: str_of(v, "buttonTitle"),
-                image: uri(theme, "/imageUrl").or_else(|| uri(v, "/imageUrl")),
+                title: title_node.and_then(Json::as_text).unwrap_or_default(),
+                subtitle: sub_node.and_then(Json::as_text).unwrap_or_default(),
+                button: btn_node.and_then(Json::as_text).unwrap_or_default(),
+                image: uri(theme, "/imageUrl").or_else(|| img_node.and_then(Json::as_str).map(String::from)),
                 button_bg: hex_color(theme.get("buttonColor")),
                 button_fg: hex_color(theme.get("buttonTextColor")),
                 text: hex_color(theme.get("textColor")),
-                url: v.pointer("/action/weblink").and_then(|w| w.as_str()).map(webview_url).unwrap_or_default(),
-                ad: v.get("advDisclaimer").and_then(|a| a.as_str()).is_some_and(|a| !a.is_empty()),
+                url: action_node.and_then(|a| a.get("weblink")).and_then(Json::as_str).map(webview_url).unwrap_or_default(),
+                ad: adv_node.and_then(Json::as_str).is_some_and(|a| !a.is_empty()),
             });
         }
         "SETS_BY_WAVES" | "WAVES" => {
@@ -421,9 +443,22 @@ pub fn parse_block(kind: &str, v: Json) -> LBlock {
             }
         }
         "SMART_OPEN_PLAYLIST" | "OPEN_PLAYLIST" | "NON_MUSIC_OPEN_PLAYLIST" => {
-            b.tracks = tracks_of(v.get("tracks").unwrap_or(Json::NULL));
-            b.cover = uri(v, "/cover/uri").or_else(|| uri(v, "/playlist/cover/uri"));
-            if let Some(p) = v.get("playlist").and_then(parse_playlist) {
+            let (mut tracks_node, mut cover_node, mut pl_node) = (None, None, None);
+            for (k, val) in v.as_object().into_iter().flatten() {
+                match k {
+                    "tracks" => tracks_node = Some(val),
+                    "cover" => cover_node = Some(val),
+                    "playlist" => pl_node = Some(val),
+                    _ => {}
+                }
+            }
+            b.tracks = tracks_of(tracks_node.unwrap_or(Json::NULL));
+            b.cover = cover_node
+                .and_then(|c| c.get("uri"))
+                .or_else(|| pl_node.and_then(|p| p.get("cover")).and_then(|c| c.get("uri")))
+                .and_then(Json::as_str)
+                .map(String::from);
+            if let Some(p) = pl_node.and_then(parse_playlist) {
                 b.target = Some(target::playlist(&p.uid, &p.kind));
             }
         }
@@ -489,7 +524,16 @@ pub fn parse_block(kind: &str, v: Json) -> LBlock {
             }
         }
         "CONTINUE_LISTEN" => {
-            if let Some(lp) = v.pointer("/lastPlayed/data") {
+            let (mut last_played, mut bookshelf, mut new_episodes) = (None, None, None);
+            for (k, val) in v.as_object().into_iter().flatten() {
+                match k {
+                    "lastPlayed" => last_played = Some(val),
+                    "bookshelf" => bookshelf = Some(val),
+                    "newEpisodes" => new_episodes = Some(val),
+                    _ => {}
+                }
+            }
+            if let Some(lp) = last_played.and_then(|x| x.get("data")) {
                 let al = lp.get("album");
                 let t = lp.get("track").and_then(parse_track);
                 let left = lp.get("durationLeft").and_then(|x| x.as_u64()).unwrap_or(0);
@@ -503,8 +547,8 @@ pub fn parse_block(kind: &str, v: Json) -> LBlock {
                     ..Default::default()
                 });
             }
-            for (key, bg) in [("bookshelf", [0x60, 0x35, 0x7e]), ("newEpisodes", [0x91, 0x20, 0x61])] {
-                let Some(x) = v.get(key) else { continue };
+            for (node, bg) in [(bookshelf, [0x60, 0x35, 0x7e]), (new_episodes, [0x91, 0x20, 0x61])] {
+                let Some(x) = node else { continue };
                 b.cards.push(LCard {
                     title: str_of(x, "title").split_whitespace().collect::<Vec<_>>().join(" "),
                     covers: x.get("covers").and_then(|c| c.as_array()).into_iter().flatten().filter_map(|c| uri(c, "/uri")).collect(),
