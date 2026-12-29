@@ -249,15 +249,16 @@ pub fn render_item_children(
     index: isize,
     window_adapter: &WindowAdapterRc,
 ) {
+    let mut last = None;
     let mut actual_visitor =
         |component: &ItemTreeRc, index: u32, item: Pin<ItemRef>| -> VisitChildrenResult {
             if !renderer.draws_subtree(item) {
                 return VisitChildrenResult::CONTINUE;
             }
             renderer.save_state();
-            let item_rc = ItemRc::new(component.clone(), index);
+            let item_rc = ItemRc::reuse(&mut last, component, index);
 
-            let (do_draw, item_origin, item_size) = renderer.filter_item(&item_rc, window_adapter);
+            let (do_draw, item_origin, item_size) = renderer.filter_item(item_rc, window_adapter);
 
             renderer.translate(item_origin.to_vector());
 
@@ -278,7 +279,7 @@ pub fn render_item_children(
                 let size = item_size.unwrap_or_else(|| {
                     crate::properties::evaluate_no_tracking(|| item_rc.geometry()).size
                 });
-                item.as_ref().render(&mut (renderer as &mut dyn ItemRenderer), &item_rc, size)
+                item.as_ref().render(&mut (renderer as &mut dyn ItemRenderer), item_rc, size)
             } else {
                 RenderingResult::ContinueRenderingChildren
             };

@@ -1086,6 +1086,7 @@ impl SkiaRenderer {
                     }
                 }
 
+                partial_renderer.actual_renderer.canvas_was_clipped();
                 item_renderer = &mut partial_renderer;
             } else {
                 self.was_whole.set(true);

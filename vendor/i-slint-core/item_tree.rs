@@ -386,6 +386,16 @@ impl ItemRc {
         self.is_root() && VRc::ptr_eq(&self.item_tree, item_tree)
     }
 
+    /// The item `index` of `item_tree`, in place of the one that `last` holds. Siblings share the
+    /// tree, and counting references to it is atomic.
+    pub(crate) fn reuse<'a>(last: &'a mut Option<Self>, item_tree: &ItemTreeRc, index: u32) -> &'a Self {
+        match last {
+            Some(last) if vtable::VRc::ptr_eq(&last.item_tree, item_tree) => last.index = index,
+            _ => *last = Some(Self::new(item_tree.clone(), index)),
+        }
+        last.as_ref().unwrap()
+    }
+
     /// Return a `Pin<ItemRef<'a>>`
     pub fn borrow<'a>(&'a self) -> Pin<ItemRef<'a>> {
         #![allow(unsafe_code)]
@@ -1520,8 +1530,8 @@ fn visit_child_at_index(
 ) -> VisitChildrenResult {
     match &item_tree_array[idx as usize] {
         ItemTreeNode::Item { .. } => {
-            let item = crate::items::ItemRc::new(item_tree.clone(), idx);
-            visitor.visit_item(item_tree, idx, item.borrow())
+            let item_tree_ref = vtable::VRc::borrow_pin(item_tree);
+            visitor.visit_item(item_tree, idx, item_tree_ref.as_ref().get_item_ref(idx))
         }
         ItemTreeNode::DynamicTree { index, .. } => {
             if let Some(sub_idx) =

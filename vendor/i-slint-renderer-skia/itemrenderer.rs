@@ -32,7 +32,8 @@ struct RenderState {
     transform: i_slint_core::lengths::ItemTransform,
     /// The clip in the coordinates of the current item, once somebody asked: every item does, and
     /// Skia inverts the canvas matrix for each answer.
-    clip: Option<LogicalRect>,
+    /// In the coordinates of the item. Asking Skia for it costs more than moving it along.
+    clip: LogicalRect,
 }
 
 /// The corners a rounded clip cuts off, as they were before its content was drawn.
@@ -102,8 +103,17 @@ pub struct SkiaItemRenderer<'a> {
 }
 
 impl<'a> SkiaItemRenderer<'a> {
+    fn clip_of(canvas: &skia_safe::Canvas, scale_factor: ScaleFactor) -> LogicalRect {
+        from_skia_rect(&canvas.local_clip_bounds().unwrap_or_default()) / scale_factor
+    }
+
+    /// The clip of the canvas was changed past the renderer.
+    pub fn canvas_was_clipped(&mut self) {
+        self.current_state.clip = self.clip_from_canvas();
+    }
+
     fn clip_from_canvas(&self) -> LogicalRect {
-        from_skia_rect(&self.canvas.local_clip_bounds().unwrap_or_default()) / self.scale_factor
+        Self::clip_of(self.canvas, self.scale_factor)
     }
 
     /// Moves the pixels to the GPU once. The texture of a raster image is looked up on every draw.
@@ -134,16 +144,17 @@ impl<'a> SkiaItemRenderer<'a> {
         text_layout_cache: &'a sharedparley::TextLayoutCache,
         box_shadow_cache: &'a SkiaBoxShadowCache,
     ) -> Self {
+        let scale_factor = ScaleFactor::new(window.scale_factor());
         Self {
             canvas,
-            scale_factor: ScaleFactor::new(window.scale_factor()),
+            scale_factor,
             window,
             surface,
             state_stack: Vec::new(),
             current_state: RenderState {
                 alpha: 1.0,
                 transform: i_slint_core::lengths::ItemTransform::identity(),
-                clip: None,
+                clip: Self::clip_of(canvas, scale_factor),
             },
             cut_corners: Vec::new(),
             image_cache,
@@ -1127,17 +1138,33 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
     }
 
     fn combine_clip(&mut self, rect: LogicalRect, radius: LogicalBorderRadius) -> bool {
-        self.current_state.clip = None;
         let rounded_rect =
             to_skia_rrect(&(rect * self.scale_factor), &(radius * self.scale_factor));
         if !self.clip_with_corners(&rounded_rect) && !self.clip_to_pixels(&rounded_rect) {
             self.canvas.clip_rrect(rounded_rect, None, true);
         }
-        self.canvas.local_clip_bounds().is_some()
+        let bounds = self.canvas.local_clip_bounds();
+        self.current_state.clip = from_skia_rect(&bounds.unwrap_or_default()) / self.scale_factor;
+        bounds.is_some()
     }
 
     fn get_current_clip(&self) -> LogicalRect {
-        self.current_state.clip.unwrap_or_else(|| self.clip_from_canvas())
+        #[cfg(debug_assertions)]
+        {
+            let (kept, real) = (self.current_state.clip, self.clip_from_canvas());
+            // Text and images are moved to the nearest pixel past the state.
+            let pixel = 1.01 / self.scale_factor.get();
+            let near = |a: f32, b: f32| (a - b).abs() <= pixel;
+            assert!(
+                (kept.is_empty() && real.is_empty())
+                    || (near(kept.min_x(), real.min_x())
+                        && near(kept.min_y(), real.min_y())
+                        && near(kept.max_x(), real.max_x())
+                        && near(kept.max_y(), real.max_y())),
+                "the canvas clips to {real:?} and not to {kept:?}"
+            );
+        }
+        self.current_state.clip
     }
 
     fn filter_item(
@@ -1147,7 +1174,6 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
     ) -> (bool, LogicalPoint, Option<LogicalSize>) {
         let geometry = item.geometry();
         let clip = self.get_current_clip();
-        self.current_state.clip = Some(clip);
         // The properties behind the bounding rect are tracked when the item renders.
         let bounds = i_slint_core::properties::evaluate_no_tracking(|| {
             item.bounding_rect(&geometry, window_adapter)
@@ -1157,7 +1183,7 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
 
     fn translate(&mut self, distance: LogicalVector) {
         self.current_state.transform = self.current_state.transform.pre_translate(distance.cast());
-        self.current_state.clip = self.current_state.clip.map(|clip| clip.translate(-distance));
+        self.current_state.clip = self.current_state.clip.translate(-distance);
         let distance = distance * self.scale_factor;
         self.canvas.translate(skia_safe::Vector::from((distance.x, distance.y)));
     }
@@ -1169,14 +1195,14 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
     fn rotate(&mut self, angle_in_degrees: f32) {
         self.current_state.transform =
             self.current_state.transform.pre_rotate(euclid::Angle::degrees(angle_in_degrees));
-        self.current_state.clip = None;
         self.canvas.rotate(angle_in_degrees, None);
+        self.current_state.clip = self.clip_from_canvas();
     }
 
     fn scale(&mut self, x_factor: f32, y_factor: f32) {
         self.current_state.transform = self.current_state.transform.pre_scale(x_factor, y_factor);
-        self.current_state.clip = None;
         self.canvas.scale((x_factor, y_factor));
+        self.current_state.clip = self.clip_from_canvas();
     }
 
     fn apply_opacity(&mut self, opacity: f32) {
@@ -1301,6 +1327,8 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
             };
             // `restore_state` closes the layer after the children.
             self.canvas.save_layer(&layer.paint(&paint));
+            // Empty when Skia finds that nothing of the layer can be seen.
+            self.current_state.clip = self.clip_from_canvas();
             self.current_state.alpha = 1.0;
         } else {
             self.apply_opacity(opacity);

@@ -149,7 +149,9 @@ pub(crate) fn image_buffer_to_skia_image(buffer: &SharedImageBuffer) -> Option<s
     // order of magnitude slower than writes. The scan happens once per image;
     // the resulting skia_safe::Image is cached.
     fn opaque_or(rgba_bytes: &[u8], alpha_type: skia_safe::AlphaType) -> skia_safe::AlphaType {
-        if rgba_bytes.as_chunks::<4>().0.iter().all(|px| px[3] == 255) {
+        // Row by row and without a way out inside of a row: that compiles to vectors.
+        let is_opaque = |row: &[[u8; 4]]| row.iter().fold(255, |all, px| all & px[3]) == 255;
+        if rgba_bytes.as_chunks::<4>().0.chunks(1024).all(is_opaque) {
             skia_safe::AlphaType::Opaque
         } else {
             alpha_type

@@ -600,8 +600,10 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
         state: &ComputeDirtyRegionState,
     ) -> LogicalRect {
         let mut covered = LogicalRect::default();
+        let mut last = None;
         let mut visitor = |component: &ItemTreeRc, index: u32, item: Pin<ItemRef>| {
-            covered = covered.union(&self.visit_item(pass, component, item, index, state));
+            let item_rc = ItemRc::reuse(&mut last, component, index);
+            covered = covered.union(&self.visit_item(pass, component, item, item_rc, state));
             VisitChildrenResult::CONTINUE
         };
         vtable::new_vref!(let mut visitor : VRefMut<ItemVisitorVTable> for ItemVisitor = &mut visitor);
@@ -620,10 +622,11 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
         pass: &mut Pass,
         component: &ItemTreeRc,
         item: Pin<ItemRef>,
-        index: u32,
+        item_rc: &ItemRc,
         state: &ComputeDirtyRegionState,
     ) -> LogicalRect {
-        let (own, children_state) = self.compare_item(pass, component, item, index, state);
+        let index = item_rc.index();
+        let (own, children_state) = self.compare_item(pass, component, item, item_rc, state);
         let has_children = matches!(
             vtable::VRc::borrow_pin(component).as_ref().get_item_tree().get(index as usize),
             Some(ItemTreeNode::Item { children_count: 1.., .. })
@@ -667,11 +670,11 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
         pass: &mut Pass,
         component: &ItemTreeRc,
         item: Pin<ItemRef>,
-        index: u32,
+        item_rc: &ItemRc,
         state: &ComputeDirtyRegionState,
     ) -> (LogicalRect, Option<ComputeDirtyRegionState>) {
         let mut new_state = *state;
-        let item_rc = ItemRc::new(component.clone(), index);
+        let index = item_rc.index();
 
         let my_sibling_index = {
             let depth = state.depth;
@@ -687,7 +690,7 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
         new_state.depth = state.depth + 1;
 
         let new_geom = CachedItemBoundingBoxAndTransform::new::<T>(
-            &item_rc,
+            item_rc,
             &self.window_adapter,
             my_sibling_index,
         );
