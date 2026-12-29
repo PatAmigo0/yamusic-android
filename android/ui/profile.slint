@@ -45,6 +45,50 @@ export global Prof {
     }
 }
 
+// Портрет в шапке: вход в профиль. Точка на нём: вышла новая версия.
+export component AccountButton inherits Rectangle {
+    in property <color> tint;
+    property <bool> has-face: Prof.avatar.width > 0;
+    width: 48px;
+    height: 48px;
+    accessible-role: button;
+    accessible-label: "Профиль " + Prof.name;
+    accessible-action-default => { Prof.screen = 1; }
+    // Нарисован здесь, а не взят из значков: без них выйти из аккаунта было бы негде.
+    if !root.has-face: Path {
+        width: 24px;
+        height: 24px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.tint;
+        stroke-width: 2px;
+        commands: "M12 11.5a4 4 0 1 0 0-8a4 4 0 0 0 0 8z M4 20.5c0-3.6 3.4-5.7 8-5.7s8 2.1 8 5.7";
+    }
+    if root.has-face: Rectangle {
+        width: 32px;
+        height: 32px;
+        border-radius: self.width / 2;
+        clip: true;
+        Image {
+            width: parent.width;
+            height: parent.height;
+            source: Prof.avatar;
+            image-fit: cover;
+        }
+    }
+    if Prof.update != "": Rectangle {
+        x: 32px;
+        y: 6px;
+        width: 10px;
+        height: 10px;
+        border-radius: 5px;
+        background: T.c.primary;
+    }
+    TouchArea {
+        clicked => { Prof.screen = 1; }
+    }
+}
+
 component BackArrow inherits Rectangle {
     callback clicked();
     width: 48px;
@@ -370,16 +414,10 @@ component ProfilePage inherits Rectangle {
         vertical-alignment: center;
     }
     ToolIcon {
-        x: root.width - 96px;
+        x: root.width - 52px;
         y: T.bar + 4px;
         icon: root.icons.sound;
         clicked => { Prof.screen = 2; }
-    }
-    ToolIcon {
-        x: root.width - 48px;
-        y: T.bar + 4px;
-        icon: root.icons.logout;
-        clicked => { Prof.logout-open = true; }
     }
     profile-scroll := Flickable {
         x: (root.width - self.width) / 2;
@@ -387,7 +425,7 @@ component ProfilePage inherits Rectangle {
         width: min(root.width, 680px);
         height: max(0px, root.height - self.y - root.bottom);
         content-width: self.width;
-        content-height: 372px;
+        content-height: 444px;
         Rectangle {
             x: 16px;
             y: 0px;
@@ -424,7 +462,8 @@ component ProfilePage inherits Rectangle {
                 x: 102px;
                 y: 34px;
                 width: profile-scroll.width - 150px;
-                text: Prof.name;
+                // Имя приходит с сервера, а логин известен и без него.
+                text: Prof.name != "" ? Prof.name : "Аккаунт Яндекса";
                 color: #fff;
                 font-size: 22px;
                 font-weight: 700;
@@ -470,6 +509,31 @@ component ProfilePage inherits Rectangle {
                     last: true;
                     clicked => { Prof.link("account"); }
                 }
+            }
+        }
+        Rectangle {
+            x: 16px;
+            y: 128px + 4 * 56px + 12px;
+            width: profile-scroll.width - 32px;
+            height: 56px;
+            border-radius: T.round-card;
+            clip: true;
+            background: T.card;
+            Image {
+                x: 16px;
+                width: 24px;
+                height: 24px;
+                source: root.icons.logout;
+                colorize: T.fg;
+            }
+            Text {
+                x: 52px;
+                text: "Выйти из аккаунта";
+                color: T.fg;
+                font-size: 17px;
+            }
+            TouchArea {
+                clicked => { Prof.logout-open = true; }
             }
         }
     }

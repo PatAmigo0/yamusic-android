@@ -3,7 +3,7 @@
 import { Icons, WheelCard, Row, ArtistCard, DeviceRow, Now, Cover, T, Palette, Press, TextButton, FillButton } from "common.slint";
 import { Player } from "player.slint";
 import { MenuSheet, QualitySheet, DevicesSheet, TimerSheet, TrackSheet, PickSheet, ArtistsSheet, AboutSheet, SortSheet } from "sheets.slint";
-import { Prof, ProfileScreens, AboutPage, LogoutSheet } from "profile.slint";
+import { Prof, ProfileScreens, AboutPage, LogoutSheet, AccountButton } from "profile.slint";
 import { Pages, PageView, PCard, PRow, PBlock, PPage } from "pages.slint";
 import { MiniPlayer } from "mini.slint";
 
@@ -188,15 +188,17 @@ export component App inherits EdgeSwipeGuard {
     property <bool> wide-wave: root.width >= 540px && root.width > root.height;
     // Лёжа на планшете заголовок волны в левой колонке, и пятно встаёт над ним, а не посреди экрана.
     // Пятно движется только на экране волны: под страницами и плеером его не видно.
-    out property <bool> wave-moving: Prof.wave-motion && root.logged-in && !Pages.shown && !player.open;
-    out property <bool> wave-visible: !root.logged-in || (!Pages.shown && !player.open);
+    out property <bool> wave-moving: Prof.wave-motion && root.logged-in && !root.on-page && !player.open;
+    out property <bool> wave-visible: !root.logged-in || (!root.on-page && !player.open);
+    // Экран светлый и непрозрачный: страница или профиль, открытый прямо с волны.
+    property <bool> on-page: Pages.shown || Prof.screen > 0;
     out property <bool> player-open: player.open;
     // Ползунку в плеере нужен частый опрос.
     changed player-open => { root.refresh(); }
     // Плеер непрозрачный и стоит во весь экран: под ним рисовать нечего.
     property <bool> player-covers: player.open && player.y == 0px;
     // Светлый фон под системными панелями только у страниц: волна, плеер и вход тёмные.
-    out property <bool> light-bars: !T.dark && root.logged-in && Pages.shown && !player.open && !Pages.viewer-open && (!Pages.over-photo || Prof.screen > 0);
+    out property <bool> light-bars: !T.dark && root.logged-in && root.on-page && !player.open && !Pages.viewer-open && (!Pages.over-photo || Prof.screen > 0);
     callback light-bars-changed(bool);
     changed light-bars => { root.light-bars-changed(self.light-bars); }
     property <length> bottom-inset: root.safe-area-insets.bottom;
@@ -249,7 +251,7 @@ export component App inherits EdgeSwipeGuard {
         y: 0;
         width: root.width - self.x;
         height: root.height - root.nav-height;
-        visible: !Pages.shown && !root.player-covers;
+        visible: !root.on-page && !root.player-covers;
         // Нижние карточки колеса не заходят на вкладки (#120).
         clip: true;
 
@@ -536,6 +538,12 @@ export component App inherits EdgeSwipeGuard {
             }
         }
 
+        AccountButton {
+            x: 4px;
+            y: wave.header-y - 1.5px;
+            tint: #ffffffe6;
+        }
+
         // Колесо волн: карточки стоят на дуге, средняя выше и крупнее.
         wheel-flick := Flickable {
             x: root.wide-wave ? min(600px, wave.width * 0.52) : 0px;
@@ -656,7 +664,7 @@ export component App inherits EdgeSwipeGuard {
         go-back => { root.go-back(); }
     }
 
-    if root.logged-in && Pages.shown && Prof.screen > 0: ProfileScreens {
+    if root.logged-in && Prof.screen > 0: ProfileScreens {
         x: root.rail-width;
         width: root.width - self.x;
         height: root.height;
@@ -664,7 +672,7 @@ export component App inherits EdgeSwipeGuard {
         bottom: root.page-bottom;
     }
 
-    if root.logged-in && Pages.shown && Now.has-track && !Pages.viewer-open: MiniPlayer {
+    if root.logged-in && root.on-page && Now.has-track && !Pages.viewer-open: MiniPlayer {
         visible: !root.player-covers;
         x: root.rail-width + (root.width - root.rail-width - self.width) / 2;
         y: root.height - root.nav-height - self.height - 8px;
@@ -678,11 +686,11 @@ export component App inherits EdgeSwipeGuard {
         y: root.height - self.height;
         width: root.rail ? root.rail-width : root.width;
         height: root.rail ? root.height : root.nav-height;
-        background: Pages.shown ? T.card : (root.rail ? #00000052 : transparent);
+        background: root.on-page ? T.card : (root.rail ? #00000052 : transparent);
         if root.rail: Rectangle {
             x: parent.width - 1px;
             width: 1px;
-            background: Pages.shown ? T.line : #ffffff1a;
+            background: root.on-page ? T.line : #ffffff1a;
         }
         // Полоса жестов под вкладками только забирает касание, вкладку не переключает.
         if !root.rail: TouchArea {
@@ -704,8 +712,8 @@ export component App inherits EdgeSwipeGuard {
             label: item.label;
             rail: root.rail;
             selected: root.tab == i;
-            tint: Pages.shown ? (self.selected ? T.c.on-second : T.fg.with-alpha(0.65)) : (self.selected ? #fff : #ffffffa6);
-            pill: Pages.shown ? T.c.second : #ffffff2e;
+            tint: root.on-page ? (self.selected ? T.c.on-second : T.fg.with-alpha(0.65)) : (self.selected ? #fff : #ffffffa6);
+            pill: root.on-page ? T.c.second : #ffffff2e;
             clicked => {
                 Prof.screen = 0;
                 root.tab-clicked(i);

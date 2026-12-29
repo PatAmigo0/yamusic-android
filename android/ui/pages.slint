@@ -2,7 +2,7 @@
 
 import { ListView } from "std-widgets.slint";
 import { Icons, Now, Cover, T, Press, TextButton, FillButton } from "common.slint";
-import { Prof } from "profile.slint";
+import { Prof, AccountButton } from "profile.slint";
 
 export struct PCard {
     title: string,
@@ -1801,7 +1801,7 @@ export component PageView inherits Rectangle {
     if !root.page.search: Text {
         x: root.page.root ? 16px : 64px;
         y: root.bar-y;
-        width: root.width - self.x - 64px;
+        width: root.width - self.x - (root.page.root ? 112px : 64px);
         height: root.bar-h;
         text: root.page.title;
         visible: root.solid;
@@ -1831,20 +1831,10 @@ export component PageView inherits Rectangle {
             clicked => { Pages.back(); }
         }
     }
-    if root.page.root && root.page.title == "Коллекция": Rectangle {
-        x: root.width - 100px;
+    if root.page.root: AccountButton {
+        x: root.width - 104px;
         y: root.bar-y + 4px;
-        width: 48px;
-        height: 48px;
-        Image {
-            width: 24px;
-            height: 24px;
-            source: root.icons.profile;
-            colorize: T.fg;
-        }
-        TouchArea {
-            clicked => { Prof.screen = 1; }
-        }
+        tint: T.fg;
     }
     if root.page.has-sort && !root.page.search: Rectangle {
         x: root.width - (root.page.has-search ? 104px : 56px);
