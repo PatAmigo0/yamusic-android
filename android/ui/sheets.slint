@@ -1,6 +1,6 @@
 // Шторки плеера на светлом фоне: меню трека, настройки звука, таймер сна.
 
-import { Now, Sheet, Cover, QualityList, DeviceIcon, T, FillButton, Press, Toggle, TextButton } from "common.slint";
+import { Icons, Now, Sheet, Cover, QualityList, DeviceIcon, T, FillButton, Press, Toggle, TextButton } from "common.slint";
 import { Pages } from "pages.slint";
 
 component MenuItem inherits Rectangle {
@@ -129,7 +129,7 @@ export component TrackSheet inherits Sheet {
                 y: 4px;
                 width: 20px;
                 height: 20px;
-                source: Now.icons.play-small;
+                source: Icons.play-small;
                 colorize: T.c.on-box;
             }
             Text {
@@ -152,7 +152,7 @@ export component TrackSheet inherits Sheet {
     RoundItem {
         x: parent.width / 2 - 144px;
         y: 232px;
-        icon: Pages.menu-liked ? Now.icons.liked : Now.icons.like;
+        icon: Pages.menu-liked ? Icons.liked : Icons.like;
         on: Pages.menu-liked;
         text: "Нравится";
         clicked => { Pages.menu-action(1); }
@@ -160,7 +160,7 @@ export component TrackSheet inherits Sheet {
     RoundItem {
         x: parent.width / 2 - 48px;
         y: 232px;
-        icon: Now.icons.play-small;
+        icon: Icons.play-small;
         text: "Следующим";
         clicked => {
             root.open = false;
@@ -170,7 +170,7 @@ export component TrackSheet inherits Sheet {
     RoundItem {
         x: parent.width / 2 + 48px;
         y: 232px;
-        icon: Now.icons.queue;
+        icon: Icons.queue;
         text: "В очередь";
         clicked => {
             root.open = false;
@@ -179,7 +179,7 @@ export component TrackSheet inherits Sheet {
     }
     MenuItem {
         y: 352px;
-        icon: Now.icons.share;
+        icon: Icons.share;
         text: "Поделиться";
         clicked => {
             root.open = false;
@@ -188,7 +188,7 @@ export component TrackSheet inherits Sheet {
     }
     MenuItem {
         y: 400px;
-        icon: Now.icons.download;
+        icon: Icons.download;
         text: "Скачать";
         clicked => {
             root.open = false;
@@ -197,7 +197,7 @@ export component TrackSheet inherits Sheet {
     }
     MenuItem {
         y: 448px;
-        icon: Now.icons.add;
+        icon: Icons.add;
         text: "Добавить в плейлист";
         clicked => {
             root.open = false;
@@ -206,7 +206,7 @@ export component TrackSheet inherits Sheet {
     }
     MenuItem {
         y: 496px;
-        icon: Now.icons.album;
+        icon: Icons.album;
         text: "Перейти к альбому";
         clicked => {
             root.open = false;
@@ -215,7 +215,7 @@ export component TrackSheet inherits Sheet {
     }
     MenuItem {
         y: 544px;
-        icon: Now.icons.listeners;
+        icon: Icons.listeners;
         text: "Перейти к исполнителю";
         clicked => {
             root.open = false;
@@ -224,7 +224,7 @@ export component TrackSheet inherits Sheet {
     }
     MenuItem {
         y: 592px;
-        icon: Now.icons.info;
+        icon: Icons.info;
         text: "О треке";
         clicked => {
             root.open = false;
@@ -240,7 +240,7 @@ export component TrackSheet inherits Sheet {
     }
     MenuItem {
         y: 660px;
-        icon: Now.icons.dislike;
+        icon: Icons.dislike;
         text: Pages.menu-disliked ? "Убрать из «Не нравится»" : "Не нравится";
         grey: !Pages.menu-disliked;
         clicked => {
@@ -491,7 +491,7 @@ export component MenuSheet inherits Sheet {
                 y: 4px;
                 width: 20px;
                 height: 20px;
-                source: Now.icons.play-small;
+                source: Icons.play-small;
                 colorize: T.c.on-box;
             }
             Text {
@@ -514,7 +514,7 @@ export component MenuSheet inherits Sheet {
     RoundItem {
         x: parent.width / 2 - 96px;
         y: 307.4px;
-        icon: Now.liked ? Now.icons.liked : Now.icons.like;
+        icon: Now.liked ? Icons.liked : Icons.like;
         on: Now.liked;
         text: "Нравится";
         clicked => { Now.like(); }
@@ -522,7 +522,7 @@ export component MenuSheet inherits Sheet {
     RoundItem {
         x: parent.width / 2;
         y: 307.4px;
-        icon: Now.icons.trailer;
+        icon: Icons.trailer;
         text: "Трейлер";
         clicked => {
             root.open = false;
@@ -531,7 +531,7 @@ export component MenuSheet inherits Sheet {
     }
     MenuItem {
         y: 411.4px;
-        icon: Now.icons.share;
+        icon: Icons.share;
         text: "Поделиться";
         clicked => {
             root.open = false;
@@ -540,7 +540,7 @@ export component MenuSheet inherits Sheet {
     }
     MenuItem {
         y: 459.4px;
-        icon: Now.icons.download;
+        icon: Icons.download;
         text: "Скачать";
         clicked => {
             root.open = false;
@@ -549,7 +549,7 @@ export component MenuSheet inherits Sheet {
     }
     MenuItem {
         y: 507.4px;
-        icon: Now.icons.add;
+        icon: Icons.add;
         text: "Добавить в плейлист";
         clicked => {
             root.open = false;
@@ -558,7 +558,7 @@ export component MenuSheet inherits Sheet {
     }
     if Now.has-lyrics: MenuItem {
         y: 555.4px;
-        icon: Now.icons.text;
+        icon: Icons.text;
         text: "Показать текст песни";
         clicked => {
             root.open = false;
@@ -567,7 +567,7 @@ export component MenuSheet inherits Sheet {
     }
     MenuItem {
         y: Now.has-lyrics ? 603.4px : 555.4px;
-        icon: Now.icons.info;
+        icon: Icons.info;
         text: "О треке";
         clicked => {
             root.open = false;
@@ -583,7 +583,7 @@ export component MenuSheet inherits Sheet {
     }
     MenuItem {
         y: 675.5px;
-        icon: Now.icons.dislike;
+        icon: Icons.dislike;
         text: "Не нравится";
         grey: true;
         clicked => {
@@ -608,7 +608,7 @@ component SortItem inherits Rectangle {
         x: parent.width - 40px;
         width: 24px;
         height: 24px;
-        source: Now.icons.check;
+        source: Icons.check;
         colorize: T.fg;
     }
     TouchArea {
@@ -705,7 +705,7 @@ component DeviceItem inherits Rectangle {
         y: 20px;
         width: 24px;
         height: 24px;
-        source: Now.icons.check;
+        source: Icons.check;
         colorize: T.fg;
     }
     TouchArea {

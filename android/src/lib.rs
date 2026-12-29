@@ -205,7 +205,7 @@ fn run() -> Result<(), slint::PlatformError> {
             original::register_fonts(&mut apk);
             // В другой версии оригинала иконку могут переименовать: тогда берём её из веб-версии.
             let mut sprite = None;
-            set_icons(&ui, load_icons(|name| {
+            set_icons(&ui, |name| {
                 apk.icon(name).and_then(|svg| slint::Image::load_from_svg_data(svg.as_bytes()).ok()).or_else(|| {
                     log(format!("иконки {name} нет в оригинале, берём с music.yandex.ru"));
                     // Только с диска: окно ещё не показано, ждать сеть нельзя.
@@ -218,7 +218,7 @@ fn run() -> Result<(), slint::PlatformError> {
                     });
                     web_icon(sprite.as_ref()?, name)
                 })
-            }));
+            });
             original::wave_shader(&mut apk).map(Scene::original)
         }
         None => {

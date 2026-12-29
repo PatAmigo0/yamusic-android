@@ -245,8 +245,8 @@ impl Wave {
     }
 
     /// Что изменится под интерфейсом в кадре. `moves`: пора сдвинуть пятно.
-    fn changes(&self, place: (u32, u32, i32), moves: bool, scale: f32) -> Underlay {
-        if self.unfinished(Instant::now()) || self.place != place {
+    fn changes(&self, place: (u32, u32, i32), moves: bool, scale: f32, now: Instant) -> Underlay {
+        if self.unfinished(now) || self.place != place {
             return Underlay::Whole;
         }
         if !moves {
@@ -554,6 +554,8 @@ struct Motion {
     due: Cell<bool>,
     /// С каждым кадром экрана.
     each_frame: Cell<bool>,
+    /// Параметры окна и время, уже снятые в `underlay_query` в этом же кадре.
+    frame: Cell<Option<((u32, u32, i32), Instant)>>,
 }
 
 impl Motion {
@@ -568,6 +570,42 @@ impl Motion {
 fn place(ui: &crate::App) -> (u32, u32, i32) {
     let size = ui.window().size();
     (size.width, size.height, (ui.get_wave_shift() * ui.window().scale_factor()).round() as i32)
+}
+
+/// Вынесено из горячего колбэка: загрузка таблицы GL (`glow::Context`) держит ~18 КБ стека.
+#[cold]
+#[inline(never)]
+fn setup_wave(
+    api: &slint::GraphicsAPI<'_>,
+    scene: &Rc<Scene>,
+    wave: &RefCell<Option<Wave>>,
+    weak: &slint::Weak<crate::App>,
+) {
+    let slint::GraphicsAPI::NativeOpenGL { get_proc_address } = api else {
+        log("волна: рендерер не на OpenGL");
+        return;
+    };
+    // SAFETY: Slint вызывает колбэк с текущим контекстом GL своего окна.
+    let gl = unsafe { glow::Context::from_loader_function_cstr(|name| get_proc_address(name)) };
+    match unsafe { Wave::new(gl, scene.clone()) } {
+        Ok(w) => {
+            *wave.borrow_mut() = Some(w);
+            // На паузе плеер не опрашивают: цвета трека новой сцене надо передать самим.
+            let weak = weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_refresh();
+                }
+            });
+        }
+        Err(e) => log(format!("волна: {e}")),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn teardown_wave(wave: &RefCell<Option<Wave>>) {
+    *wave.borrow_mut() = None;
 }
 
 /// Волна рисуется под интерфейсом перед каждым кадром, пока её видно.
@@ -589,40 +627,31 @@ pub fn install_wave(ui: &crate::App, scene: Rc<Scene>, wave: Rc<RefCell<Option<W
 
     let (shown, below, moves) = (ui.as_weak(), wave.clone(), motion.clone());
     i_slint_renderer_skia::set_underlay_query(move || {
-        let Some(ui) = shown.upgrade().filter(|ui| ui.get_wave_visible()) else { return Underlay::None };
+        let Some(ui) = shown.upgrade().filter(|ui| ui.get_wave_visible()) else {
+            moves.frame.set(None);
+            return Underlay::None;
+        };
         let below = below.borrow();
-        below.as_ref().map_or(Underlay::None, |w| w.changes(place(&ui), moves.due.get(), ui.window().scale_factor()))
+        let Some(w) = below.as_ref() else {
+            moves.frame.set(None);
+            return Underlay::None;
+        };
+        let p = place(&ui);
+        let now = Instant::now();
+        moves.frame.set(Some((p, now)));
+        w.changes(p, moves.due.get(), ui.window().scale_factor(), now)
     });
 
     let weak = ui.as_weak();
     let res = ui.window().set_rendering_notifier(move |state, api| match state {
-        slint::RenderingState::RenderingSetup => {
-            let slint::GraphicsAPI::NativeOpenGL { get_proc_address } = api else {
-                log("волна: рендерер не на OpenGL");
-                return;
-            };
-            // SAFETY: Slint вызывает колбэк с текущим контекстом GL своего окна.
-            let gl = unsafe { glow::Context::from_loader_function_cstr(|name| get_proc_address(name)) };
-            match unsafe { Wave::new(gl, scene.clone()) } {
-                Ok(w) => {
-                    *wave.borrow_mut() = Some(w);
-                    // На паузе плеер не опрашивают: цвета трека новой сцене надо передать самим.
-                    let weak = weak.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ui) = weak.upgrade() {
-                            ui.invoke_refresh();
-                        }
-                    });
-                }
-                Err(e) => log(format!("волна: {e}")),
-            }
-        }
+        slint::RenderingState::RenderingSetup => setup_wave(&api, &scene, &wave, &weak),
         slint::RenderingState::BeforeRendering => {
             let Some(ui) = weak.upgrade() else { return };
             if let Some(w) = wave.borrow_mut().as_mut() {
-                let (region, now) = (i_slint_renderer_skia::underlay_region(), Instant::now());
+                let region = i_slint_renderer_skia::underlay_region();
+                let (p, now) = motion.frame.take().unwrap_or_else(|| (place(&ui), Instant::now()));
                 // SAFETY: в этом состоянии контекст GL окна текущий.
-                unsafe { w.draw(place(&ui), &region, motion.due.take(), now) };
+                unsafe { w.draw(p, &region, motion.due.take(), now) };
                 let each_frame = motion.each_frame.get();
                 motion.due.set(each_frame);
                 if w.unfinished(now) || each_frame {
@@ -630,7 +659,7 @@ pub fn install_wave(ui: &crate::App, scene: Rc<Scene>, wave: Rc<RefCell<Option<W
                 }
             }
         }
-        slint::RenderingState::RenderingTeardown => *wave.borrow_mut() = None,
+        slint::RenderingState::RenderingTeardown => teardown_wave(&wave),
         _ => {}
     });
     if let Err(e) = res {

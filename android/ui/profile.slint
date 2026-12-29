@@ -141,7 +141,6 @@ component Chevron inherits Path {
 // Справа: 0 стрелка, 1 переключатель, 2 внешняя ссылка.
 // Строки одной группы стоят почти вплотную, скруглены сильнее её верх и низ.
 component SetRow inherits Rectangle {
-    in property <Icons> icons;
     in property <string> title;
     in property <string> text;
     in property <int> kind;
@@ -196,7 +195,7 @@ component SetRow inherits Rectangle {
             x: parent.width - 42px;
             width: 24px;
             height: 24px;
-            source: root.icons.open;
+            source: Icons.open;
             colorize: T.fg.with-alpha(0.45);
         }
         ta := TouchArea {
@@ -286,7 +285,6 @@ component ThemeCard inherits Rectangle {
 }
 
 component MenuRow inherits Rectangle {
-    in property <Icons> icons;
     in property <string> title;
     in property <bool> last;
     callback clicked();
@@ -399,7 +397,6 @@ component Screen inherits Rectangle {
 }
 
 component ProfilePage inherits Rectangle {
-    in property <Icons> icons;
     in property <length> bottom;
     background: T.bg;
     TouchArea { }
@@ -421,7 +418,7 @@ component ProfilePage inherits Rectangle {
     ToolIcon {
         x: root.width - 52px;
         y: T.bar + 4px;
-        icon: root.icons.sound;
+        icon: Icons.sound;
         clicked => { Prof.screen = 2; }
     }
     profile-scroll := Flickable {
@@ -494,22 +491,18 @@ component ProfilePage inherits Rectangle {
             background: T.card;
             VerticalLayout {
                 MenuRow {
-                    icons: root.icons;
                     title: "Управлять подпиской";
                     clicked => { Prof.link("plus"); }
                 }
                 MenuRow {
-                    icons: root.icons;
                     title: "Написать в поддержку";
                     clicked => { Prof.link("support"); }
                 }
                 MenuRow {
-                    icons: root.icons;
                     title: "Настройки";
                     clicked => { Prof.screen = 2; }
                 }
                 MenuRow {
-                    icons: root.icons;
                     title: "Изменить портрет и имя";
                     last: true;
                     clicked => { Prof.link("account"); }
@@ -528,7 +521,7 @@ component ProfilePage inherits Rectangle {
                 x: 16px;
                 width: 24px;
                 height: 24px;
-                source: root.icons.logout;
+                source: Icons.logout;
                 colorize: T.fg;
             }
             Text {
@@ -545,7 +538,6 @@ component ProfilePage inherits Rectangle {
 }
 
 component SettingsPage inherits Screen {
-    in property <Icons> icons;
     title: "Настройки";
     init => { Prof.settings-opened(); }
     back => { Prof.back(); }
@@ -554,20 +546,17 @@ component SettingsPage inherits Screen {
         alignment: start;
         Section { text: "Звук и управление"; }
         SetRow {
-            icons: root.icons;
             title: "Качество звука";
             first: true;
             text: ["Автоматическое", "Превосходное", "Оптимальное", "Экономичное"][Now.quality];
             clicked => { Prof.screen = 3; }
         }
         SetRow {
-            icons: root.icons;
             title: "Эквалайзер";
             text: Prof.eq-on ? Prof.eq-presets[Prof.eq-preset] : "Выключен";
             clicked => { Prof.screen = 4; }
         }
         SetRow {
-            icons: root.icons;
             title: "Меньше ИИ";
             last: true;
             text: "В рекомендациях будет реже встречаться музыка, созданная с помощью ИИ";
@@ -580,7 +569,6 @@ component SettingsPage inherits Screen {
         }
         Section { text: "Детский контент"; }
         SetRow {
-            icons: root.icons;
             title: "Ограничить контент для детей";
             first: true;
             last: true;
@@ -634,7 +622,6 @@ component SettingsPage inherits Screen {
             }
         }
         SetRow {
-            icons: root.icons;
             title: "Цвета из обоев";
             first: true;
             last: true;
@@ -648,7 +635,6 @@ component SettingsPage inherits Screen {
         }
         Section { text: "Коллекция"; }
         SetRow {
-            icons: root.icons;
             title: "Добавлять треки в конец плейлиста";
             first: true;
             last: true;
@@ -661,7 +647,6 @@ component SettingsPage inherits Screen {
         }
         Section { text: "Воспроизведение"; }
         SetRow {
-            icons: root.icons;
             title: "Плавный переход между треками";
             first: true;
             last: true;
@@ -675,7 +660,6 @@ component SettingsPage inherits Screen {
         }
         Section { text: "Приложение"; }
         SetRow {
-            icons: root.icons;
             title: "Тонкая настройка";
             first: true;
             last: true;
@@ -684,7 +668,6 @@ component SettingsPage inherits Screen {
         }
         Section { text: "Помощь и обратная связь"; }
         SetRow {
-            icons: root.icons;
             title: "Сообщать о новинках";
             first: true;
             text: "Напомним, когда выйдет новая версия приложения";
@@ -696,19 +679,16 @@ component SettingsPage inherits Screen {
             }
         }
         SetRow {
-            icons: root.icons;
             title: "О приложении";
             text: Prof.update != "" ? "Доступна версия " + Prof.update : "Версия " + Prof.version;
             clicked => { Prof.about-open = true; }
         }
         SetRow {
-            icons: root.icons;
             title: "Поддержать проект";
             text: "RS бесплатный и без рекламы";
             clicked => { Prof.link("donate"); }
         }
         SetRow {
-            icons: root.icons;
             title: "Справка";
             last: true;
             kind: 2;
@@ -729,7 +709,6 @@ component QualityPage inherits Screen {
 }
 
 component TuningPage inherits Screen {
-    in property <Icons> icons;
     title: "Тонкая настройка";
     back => { Prof.back(); }
     content-height: col.preferred-height + 16px;
@@ -766,7 +745,6 @@ component TuningPage inherits Screen {
         }
         Section { text: "Отрисовка"; }
         SetRow {
-            icons: root.icons;
             title: "Рисовать экран целиком";
             first: true;
             last: true;
@@ -782,13 +760,11 @@ component TuningPage inherits Screen {
 }
 
 component EqPage inherits Screen {
-    in property <Icons> icons;
     title: "Эквалайзер";
     back => { Prof.back(); }
     content-height: 64px + 64px + 300px;
     SetRow {
         y: 0;
-        icons: root.icons;
         title: "Включить эквалайзер";
         first: true;
         last: true;
@@ -848,25 +824,20 @@ component EqPage inherits Screen {
 }
 
 export component ProfileScreens inherits Rectangle {
-    in property <Icons> icons;
     in property <length> bottom;
     if Prof.screen == 1: ProfilePage {
-        icons: root.icons;
         bottom: root.bottom;
     }
     if Prof.screen == 2: SettingsPage {
-        icons: root.icons;
         bottom: root.bottom;
     }
     if Prof.screen == 3: QualityPage {
         bottom: root.bottom;
     }
     if Prof.screen == 4: EqPage {
-        icons: root.icons;
         bottom: root.bottom;
     }
     if Prof.screen == 5: TuningPage {
-        icons: root.icons;
         bottom: root.bottom;
     }
 }

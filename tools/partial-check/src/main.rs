@@ -360,11 +360,14 @@ fn prepare(app: &App, pics: &[Image]) {
     look::draw_wave(app);
     look::run_wave(app);
     let icon = slint::Image::load_from_svg_data(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 4h16v16H4z M8 8l8 4-8 4z" fill="black" fill-rule="evenodd"/></svg>"#).unwrap();
-    let mut icons = app.get_icons();
-    (icons.play, icons.pause, icons.like, icons.liked, icons.tab_concerts, icons.download) = (icon.clone(), icon.clone(), icon.clone(), icon.clone(), icon.clone(), icon.clone());
-    app.set_icons(icons.clone());
+    let icons = app.global::<Icons>();
+    icons.set_play(icon.clone());
+    icons.set_pause(icon.clone());
+    icons.set_like(icon.clone());
+    icons.set_liked(icon.clone());
+    icons.set_tab_concerts(icon.clone());
+    icons.set_download(icon);
     let now = app.global::<Now>();
-    now.set_icons(icons);
     now.set_lyrics(model((0..12).map(|i| format!("Строка песни номер {i}").into()).collect()));
     now.set_artist_cards(model((0..2).map(|i| ArtistCard { name: "Группа".into(), listeners: "1 234 за месяц".into(), photo: pics[i].clone(), color: slint::Color::from_rgb_u8(80, 40, 90), liked: i == 0 }).collect()));
     app.set_wheel(model((0..8).map(|i| WheelCard { name: format!("Волна {i}").into(), description: "волна".into(), cover: pics[i % pics.len()].clone(), round: i % 2 == 0, blob: pics[i % pics.len()].clone() }).collect()));
@@ -798,11 +801,9 @@ fn dynamic_icon_source_and_snapshot_update_visible_pixels() {
     let svg_pause = Image::load_from_svg_data(
         br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="3" y="3" width="3" height="18" fill="black"/><rect x="18" y="3" width="3" height="18" fill="black"/></svg>"#,
     ).unwrap();
-    let mut icons = app.get_icons();
-    icons.play = svg_play;
-    icons.pause = svg_pause;
-    app.set_icons(icons.clone());
-    now.set_icons(icons);
+    let icons = app.global::<Icons>();
+    icons.set_play(svg_play);
+    icons.set_pause(svg_pause);
 
     let frame_play = render();
     assert!(

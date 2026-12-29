@@ -367,7 +367,7 @@ impl St {
     /// Свежая страница поверх прежней `old`: меняются только блоки, которые стали другими.
     fn refresh(&mut self, old: &PageData) {
         let Some(ui) = self.ui.upgrade() else { return };
-        let (icons, scale) = (ui.get_icons(), ui.window().scale_factor());
+        let (icons, scale) = (ui.global::<Icons>(), ui.window().scale_factor());
         let Some(e) = self.stack.last_mut() else { return };
         let Some(data) = e.data.clone() else { return };
         let (before, after) = (old.visible(), data.visible());
@@ -376,12 +376,12 @@ impl St {
         for (i, p) in e.parts.iter_mut().enumerate() {
             let block = after[p.block];
             let Some((was, old_block)) = was.get(i).and_then(|w| Some((w, *before.get(w.block)?))) else {
-                e.blocks.push(pblock(block, p.rows.clone(), &icons));
+                e.blocks.push(pblock(block, p.rows.clone(), Some(&icons)));
                 continue;
             };
             p.loaded = was.loaded;
             if was.rows != p.rows || !is_same_part(old_block, block, &p.rows) {
-                let mut fresh = pblock(block, p.rows.clone(), &icons);
+                let mut fresh = pblock(block, p.rows.clone(), Some(&icons));
                 if let Some(shown) = e.blocks.row_data(i) {
                     keep_images((old_block, &was.rows, &shown), (block, &p.rows, &mut fresh));
                 }
@@ -426,10 +426,10 @@ impl St {
         if let Some(d) = e.data.as_mut() {
             d.mark_artist();
         }
-        let icons = ui.get_icons();
+        let icons = ui.global::<Icons>();
         let visible = e.data.as_ref().map(|d| d.visible()).unwrap_or_default();
         e.parts = visible.iter().enumerate().flat_map(|(i, b)| parts_of(i, b)).collect();
-        let blocks: Vec<PBlock> = e.parts.iter().map(|p| pblock(visible[p.block], p.rows.clone(), &icons)).collect();
+        let blocks: Vec<PBlock> = e.parts.iter().map(|p| pblock(visible[p.block], p.rows.clone(), Some(&icons))).collect();
         e.blocks = Rc::new(VecModel::from(blocks));
         let scroll = e.scroll;
         self.set_page(&ui);
@@ -485,7 +485,7 @@ impl St {
     pub(super) fn load_part(&mut self, shown: usize) {
         let Some(ui) = self.ui.upgrade() else { return };
         let scale = ui.window().scale_factor();
-        let icons = ui.get_icons();
+        let icons = ui.global::<Icons>();
         let Some(e) = self.stack.last_mut() else { return };
         let Some(visible) = e.data.as_ref().map(|d| d.visible()) else { return };
         let Some(kind) = e.parts.get(shown).and_then(|p| visible.get(p.block)).map(|b| b.kind) else { return };
@@ -493,7 +493,7 @@ impl St {
         for (i, p) in e.parts.iter_mut().enumerate().filter(|(i, p)| p.loaded && i.abs_diff(shown) > keep_parts(kind)) {
             p.loaded = false;
             if let Some(block) = visible.get(p.block) {
-                e.blocks.set_row_data(i, pblock(block, p.rows.clone(), &icons));
+                e.blocks.set_row_data(i, pblock(block, p.rows.clone(), Some(&icons)));
             }
         }
         let Some(p) = e.parts.get_mut(shown) else { return };
@@ -569,13 +569,13 @@ impl St {
 
     pub(super) fn rebuild_block(&mut self, b: usize, prev_block: Option<&Block>) {
         let Some(ui) = self.ui.upgrade() else { return };
-        let icons = ui.get_icons();
+        let icons = ui.global::<Icons>();
         let scale = ui.window().scale_factor();
         let Some(e) = self.stack.last() else { return };
         let Some(block) = e.data.as_ref().and_then(|d| d.visible().get(b).copied()) else { return };
         let was = prev_block.unwrap_or(block);
         for (shown, p) in e.parts.iter().enumerate().filter(|(_, p)| p.block == b) {
-            let mut next = pblock(block, p.rows.clone(), &icons);
+            let mut next = pblock(block, p.rows.clone(), Some(&icons));
             if let Some(prev) = e.blocks.row_data(shown) {
                 keep_images((was, &p.rows, &prev), (block, &p.rows, &mut next));
             }

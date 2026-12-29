@@ -66,20 +66,21 @@ pub(super) fn color(c: Option<[u8; 3]>, fallback: Color) -> Color {
     c.map_or(fallback, |[r, g, b]| Color::from_rgb_u8(r, g, b))
 }
 
-pub(super) fn icon_for(name: &str, icons: &Icons) -> Image {
+pub(super) fn icon_for(name: &str, icons: Option<&Icons<'_>>) -> Image {
+    let Some(icons) = icons else { return Image::default() };
     match name {
-        "chart" => icons.chart.clone(),
-        "book" => icons.book.clone(),
-        "kids" => icons.kids.clone(),
-        "podcast" => icons.podcast.clone(),
-        "clip" => icons.clip.clone(),
-        "playlist" => icons.playlist.clone(),
-        "album" => icons.album.clone(),
+        "chart" => icons.get_chart(),
+        "book" => icons.get_book(),
+        "kids" => icons.get_kids(),
+        "podcast" => icons.get_podcast(),
+        "clip" => icons.get_clip(),
+        "playlist" => icons.get_playlist(),
+        "album" => icons.get_album(),
         _ => Image::default(),
     }
 }
 
-pub(super) fn pcard(c: &LCard, icons: &Icons) -> PCard {
+pub(super) fn pcard(c: &LCard, icons: Option<&Icons<'_>>) -> PCard {
     let (month, day, weekday) = c.date.clone().unwrap_or_default();
     let icon = c.extra.strip_prefix("icon:").map(|n| icon_for(n, icons));
     let plate = c.bg.filter(|_| c.covers.is_empty() && c.extra.is_empty());
@@ -113,7 +114,7 @@ pub(super) fn prow(t: &Track, pos: Option<&String>, best: bool) -> PRow {
 }
 
 /// Блок на экране с треками или карточками `rows`; у продолжения длинного списка нет заголовка.
-pub(super) fn pblock(b: &Block, rows: Range<usize>, icons: &Icons) -> PBlock {
+pub(super) fn pblock(b: &Block, rows: Range<usize>, icons: Option<&Icons<'_>>) -> PBlock {
     let first = rows.start;
     let (cards, rows) = if is_split_by_cards(b.kind) { (&b.shown_cards()[rows], 0..0) } else { (b.shown_cards(), rows) };
     let mut cards: Vec<PCard> = cards.iter().map(|c| pcard(c, icons)).collect();
@@ -306,9 +307,8 @@ mod tests {
 
     #[test]
     fn covers_follow_their_cards_to_the_fresh_page() {
-        let icons = Icons::default();
         let old = concerts(2);
-        let shown = pblock(&old, 0..2, &icons);
+        let shown = pblock(&old, 0..2, None);
         for i in 0..2 {
             let mut row = shown.cards.row_data(i).unwrap();
             row.cover = picture();
@@ -316,7 +316,7 @@ mod tests {
         }
         // Сервер поставил вперёд новый концерт.
         let new = Block { cards: vec![card("новый", "n"), old.cards[0].clone(), old.cards[1].clone()], ..old.clone() };
-        let mut fresh = pblock(&new, 0..3, &icons);
+        let mut fresh = pblock(&new, 0..3, None);
         keep_images((&old, &(0..2), &shown), (&new, &(0..3), &mut fresh));
         assert_eq!(fresh.cards.iter().map(|c| is_loaded(&c.cover)).collect::<Vec<_>>(), [false, true, true]);
     }

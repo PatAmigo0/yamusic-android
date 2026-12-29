@@ -5,51 +5,51 @@ export { T, Palette }
 import { Press, TextButton, FillButton, Toggle, WaveSeek } from "controls.slint";
 export { Press, TextButton, FillButton, Toggle, WaveSeek }
 
-export struct Icons {
-    logo: image,
-    search: image,
-    play: image,
-    pause: image,
-    like: image,
-    liked: image,
-    tab-wave: image,
-    tab-home: image,
-    tab-concerts: image,
-    tab-collection: image,
-    chevron-down: image,
-    queue: image,
-    share: image,
-    more: image,
-    dislike: image,
-    repeat: image,
-    repeat-one: image,
-    shuffle: image,
-    shuffle-on: image,
-    lyrics: image,
-    download: image,
-    timer: image,
-    sound: image,
-    listeners: image,
-    explicit: image,
-    info: image,
-    add: image,
-    fullscreen: image,
-    arrow-right: image,
-    check: image,
-    sort: image,
-    text: image,
-    trailer: image,
-    play-small: image,
-    chart: image,
-    book: image,
-    kids: image,
-    podcast: image,
-    clip: image,
-    best: image,
-    playlist: image,
-    album: image,
-    logout: image,
-    open: image,
+export global Icons {
+    in-out property <image> logo;
+    in-out property <image> search;
+    in-out property <image> play;
+    in-out property <image> pause;
+    in-out property <image> like;
+    in-out property <image> liked;
+    in-out property <image> tab-wave;
+    in-out property <image> tab-home;
+    in-out property <image> tab-concerts;
+    in-out property <image> tab-collection;
+    in-out property <image> chevron-down;
+    in-out property <image> queue;
+    in-out property <image> share;
+    in-out property <image> more;
+    in-out property <image> dislike;
+    in-out property <image> repeat;
+    in-out property <image> repeat-one;
+    in-out property <image> shuffle;
+    in-out property <image> shuffle-on;
+    in-out property <image> lyrics;
+    in-out property <image> download;
+    in-out property <image> timer;
+    in-out property <image> sound;
+    in-out property <image> listeners;
+    in-out property <image> explicit;
+    in-out property <image> info;
+    in-out property <image> add;
+    in-out property <image> fullscreen;
+    in-out property <image> arrow-right;
+    in-out property <image> check;
+    in-out property <image> sort;
+    in-out property <image> text;
+    in-out property <image> trailer;
+    in-out property <image> play-small;
+    in-out property <image> chart;
+    in-out property <image> book;
+    in-out property <image> kids;
+    in-out property <image> podcast;
+    in-out property <image> clip;
+    in-out property <image> best;
+    in-out property <image> playlist;
+    in-out property <image> album;
+    in-out property <image> logout;
+    in-out property <image> open;
 }
 
 export struct WheelCard {
@@ -86,7 +86,6 @@ export struct DeviceRow {
 
 /// Что играет и всё, что показывают плеер, шторки и экран волны.
 export global Now {
-    in property <Icons> icons;
     in property <bool> has-track;
     in property <string> track-id;
     in property <string> source: "Моя волна";
@@ -382,7 +381,7 @@ component Choice inherits Rectangle {
         x: root.width - 40px;
         width: 24px;
         height: 24px;
-        source: Now.icons.check;
+        source: Icons.check;
         colorize: T.c.on-second;
     }
     ta := TouchArea {

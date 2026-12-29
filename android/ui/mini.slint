@@ -1,6 +1,6 @@
 // Плашка играющего трека: внизу страниц и под плеером, когда его пролистали.
 
-import { Now, Cover, T, Press, FillButton } from "common.slint";
+import { Icons, Now, Cover, T, Press, FillButton } from "common.slint";
 
 export component MiniPlayer inherits Rectangle {
     in property <color> fill: T.c.high;
@@ -83,7 +83,7 @@ export component MiniPlayer inherits Rectangle {
         width: 44px;
         height: 44px;
         label: Now.liked ? "Убрать из «Мне нравится»" : "Нравится";
-        icon: Now.liked ? Now.icons.liked : Now.icons.like;
+        icon: Now.liked ? Icons.liked : Icons.like;
         fill: transparent;
         ink: Now.liked ? root.button : root.ink;
         clicked => { Now.like(); }
@@ -93,7 +93,7 @@ export component MiniPlayer inherits Rectangle {
         width: 44px;
         height: 44px;
         label: Now.playing ? "Пауза" : "Слушать";
-        icon: Now.playing ? Now.icons.pause : Now.icons.play;
+        icon: Now.playing ? Icons.pause : Icons.play;
         on: Now.playing;
         fill: root.button;
         ink: root.button-ink;

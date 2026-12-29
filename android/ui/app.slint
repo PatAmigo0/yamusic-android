@@ -180,8 +180,6 @@ component EdgeSwipeGuard inherits Window {
 export component App inherits EdgeSwipeGuard {
     background: transparent;
     default-font-family: "YS Text";
-
-    in property <Icons> icons;
     in property <bool> logged-in;
 
     property <bool> rail: root.width >= 600px && root.height >= 300px;
@@ -258,7 +256,7 @@ export component App inherits EdgeSwipeGuard {
         code: root.login-code;
         hint: root.login-hint;
         failed: root.login-failed;
-        logo: root.icons.logo;
+        logo: Icons.logo;
         open-login => { root.open-login(); }
         retry => { root.retry-login(); }
     }
@@ -288,7 +286,7 @@ export component App inherits EdgeSwipeGuard {
             height: wave.height;
             // Шапка: логотип по центру и поиск справа. Когда волна играет, вместо логотипа надпись.
             if !root.started: Image {
-                source: root.icons.logo;
+                source: Icons.logo;
                 x: (parent.width - self.width) / 2;
                 y: wave.header-y;
                 width: 187px;
@@ -368,7 +366,7 @@ export component App inherits EdgeSwipeGuard {
                 animate border-radius { duration: 200ms; easing: ease-out; }
                 background: #ff0;
                 Image {
-                    source: Now.playing ? root.icons.pause : root.icons.play;
+                    source: Now.playing ? Icons.pause : Icons.play;
                     width: 41.6px;
                     height: 41.6px;
                     colorize: #000000e6;
@@ -473,7 +471,7 @@ export component App inherits EdgeSwipeGuard {
                         y: (56px - 16px) / 2;
                         width: 16px;
                         height: 16px;
-                        source: root.icons.explicit;
+                        source: Icons.explicit;
                         colorize: #ffffff99;
                     }
                 }
@@ -502,7 +500,7 @@ export component App inherits EdgeSwipeGuard {
                     width: 56px;
                     height: 56px;
                     Image {
-                        source: Now.liked ? root.icons.liked : root.icons.like;
+                        source: Now.liked ? Icons.liked : Icons.like;
                         width: 24px;
                         height: 24px;
                         colorize: Now.liked ? #ff0 : #ffffffcc;
@@ -518,7 +516,7 @@ export component App inherits EdgeSwipeGuard {
                 width: 56px;
                 height: 56px;
                 label: Now.playing ? "Пауза" : "Слушать";
-                icon: Now.playing ? root.icons.pause : root.icons.play;
+                icon: Now.playing ? Icons.pause : Icons.play;
                 icon-size: 28px;
                 on: Now.playing;
                 fill: #ffffff24;
@@ -531,7 +529,7 @@ export component App inherits EdgeSwipeGuard {
                 width: 56px;
                 height: 56px;
                 label: Now.liked ? "Убрать из «Мне нравится»" : "Нравится";
-                icon: Now.liked ? root.icons.liked : root.icons.like;
+                icon: Now.liked ? Icons.liked : Icons.like;
                 on: Now.liked;
                 fill: #ffffff24;
                 ink: Now.liked ? #ff0 : #fff;
@@ -546,7 +544,7 @@ export component App inherits EdgeSwipeGuard {
             width: 48px;
             height: 48px;
             Image {
-                source: root.icons.search;
+                source: Icons.search;
                 width: 24px;
                 height: 24px;
                 colorize: #ffffffe6;
@@ -677,7 +675,6 @@ export component App inherits EdgeSwipeGuard {
         x: Pages.viewer-open ? 0px : root.rail-width;
         width: root.width - self.x;
         height: root.height;
-        icons: root.icons;
         bottom: root.page-bottom;
         go-back => { root.go-back(); }
     }
@@ -686,7 +683,6 @@ export component App inherits EdgeSwipeGuard {
         x: root.rail-width;
         width: root.width - self.x;
         height: root.height;
-        icons: root.icons;
         bottom: root.page-bottom;
     }
 
@@ -717,10 +713,10 @@ export component App inherits EdgeSwipeGuard {
             height: max(0px, parent.height - self.y);
         }
         for item[i] in [
-            { icon: root.icons.tab-wave, label: "Моя волна" },
-            { icon: root.icons.tab-home, label: "Обзор" },
-            { icon: root.icons.tab-concerts, label: "Концерты" },
-            { icon: root.icons.tab-collection, label: "Коллекция" }
+            { icon: Icons.tab-wave, label: "Моя волна" },
+            { icon: Icons.tab-home, label: "Обзор" },
+            { icon: Icons.tab-concerts, label: "Концерты" },
+            { icon: Icons.tab-collection, label: "Коллекция" }
         ]: TabIcon {
             x: root.rail ? (nav.width - self.width) / 2 : (nav.width / 4) * i;
             y: root.rail ? (nav.height - 4 * self.height) / 2 + i * self.height : 0px;

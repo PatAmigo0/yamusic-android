@@ -2,11 +2,6 @@
 
 use super::*;
 
-pub(super) fn set_icons(ui: &App, icons: Icons) {
-    ui.set_icons(icons.clone());
-    ui.global::<Now>().set_icons(icons);
-}
-
 /// После какой неудачной попытки показать те шрифты и иконки, что есть.
 pub(super) const ASSET_SHOW_AFTER: u64 = 3;
 /// При первом запуске шрифты и иконки едут в фоне, дальше лежат на диске.
@@ -49,7 +44,7 @@ pub(super) fn show_web_assets(ui: &App) {
         log("спрайт иконок music.yandex.ru не скачался");
         return;
     };
-    set_icons(ui, load_icons(|name| web_icon(&sprite, name)));
+    set_icons(ui, |name| web_icon(&sprite, name));
 }
 
 /// Зарегистрировать шрифты YS Text из веб-кэша в fontique через отображение с диска.
@@ -143,53 +138,52 @@ pub(super) const WEB_ICONS: &[(&str, &str)] = &[
     ("ui_kit_ic_open_new_24", "link_xxs"),
 ];
 
-pub(super) fn load_icons(mut icon: impl FnMut(&str) -> Option<slint::Image>) -> Icons {
+pub(super) fn set_icons(ui: &App, mut icon: impl FnMut(&str) -> Option<slint::Image>) {
     let mut icon = |name: &str| icon(name).unwrap_or_default();
     let attention = icon("ui_kit_ic_circle_attention_outline_16");
-    Icons {
-        logo: icon("ic_yandex_music_logo_ru"),
-        search: icon("ic_search_24"),
-        play: icon("ic_play_32"),
-        pause: icon("ic_pause_32"),
-        like: icon("ic_like_unactive_24"),
-        liked: icon("ic_like_active_24"),
-        tab_wave: icon("ic_android_my_wibe"),
-        tab_home: icon("ic_landing_default"),
-        tab_concerts: icon("ic_android_concerts_light_theme_default"),
-        tab_collection: icon("ic_android_my_music_test_default"),
-        chevron_down: icon("ic_arrow_mid_down_24"),
-        queue: icon("ui_kit_ic_list_24"),
-        share: icon("ic_share_new_24"),
-        more: icon("ic_more_24"),
-        dislike: icon("ic_dislike_24"),
-        repeat: icon("ic_repeat_default_40"),
-        repeat_one: icon("ic_repeat_active_1_40"),
-        shuffle: icon("ic_shuffle_default_40"),
-        shuffle_on: icon("ic_shuffle_active_40"),
-        lyrics: icon("ic_lyrics_default_40"),
-        download: icon("ui_kit_ic_download_24"),
-        timer: icon("ic_timer_24"),
-        sound: icon("ui_kit_ic_filter_24"),
-        listeners: icon("ic_listeners_16"),
-        explicit: attention.clone(),
-        info: attention,
-        add: icon("ui_kit_ic_add_24"),
-        fullscreen: icon("ui_kit_ic_full_screen_24"),
-        arrow_right: icon("ic_arrow_right_small"),
-        check: icon("ui_kit_ic_done_24"),
-        sort: icon("ic_sort_24"),
-        text: icon("ic_tracklyrics_24"),
-        trailer: icon("ic_trailer_24"),
-        play_small: icon("ui_kit_ic_play_24"),
-        chart: icon("ic_chart_crown_20"),
-        book: icon("ic_book_24"),
-        kids: icon("ui_kit_ic_kids_24"),
-        podcast: icon("ic_podcast_24"),
-        clip: icon("ic_clip_24"),
-        best: icon("ic_lightning_16"),
-        playlist: icon("ic_playlist_24"),
-        album: icon("ic_album_24"),
-        logout: icon("ic_logout_24"),
-        open: icon("ui_kit_ic_open_new_24"),
-    }
+    let g = ui.global::<Icons>();
+    g.set_logo(icon("ic_yandex_music_logo_ru"));
+    g.set_search(icon("ic_search_24"));
+    g.set_play(icon("ic_play_32"));
+    g.set_pause(icon("ic_pause_32"));
+    g.set_like(icon("ic_like_unactive_24"));
+    g.set_liked(icon("ic_like_active_24"));
+    g.set_tab_wave(icon("ic_android_my_wibe"));
+    g.set_tab_home(icon("ic_landing_default"));
+    g.set_tab_concerts(icon("ic_android_concerts_light_theme_default"));
+    g.set_tab_collection(icon("ic_android_my_music_test_default"));
+    g.set_chevron_down(icon("ic_arrow_mid_down_24"));
+    g.set_queue(icon("ui_kit_ic_list_24"));
+    g.set_share(icon("ic_share_new_24"));
+    g.set_more(icon("ic_more_24"));
+    g.set_dislike(icon("ic_dislike_24"));
+    g.set_repeat(icon("ic_repeat_default_40"));
+    g.set_repeat_one(icon("ic_repeat_active_1_40"));
+    g.set_shuffle(icon("ic_shuffle_default_40"));
+    g.set_shuffle_on(icon("ic_shuffle_active_40"));
+    g.set_lyrics(icon("ic_lyrics_default_40"));
+    g.set_download(icon("ui_kit_ic_download_24"));
+    g.set_timer(icon("ic_timer_24"));
+    g.set_sound(icon("ui_kit_ic_filter_24"));
+    g.set_listeners(icon("ic_listeners_16"));
+    g.set_explicit(attention.clone());
+    g.set_info(attention);
+    g.set_add(icon("ui_kit_ic_add_24"));
+    g.set_fullscreen(icon("ui_kit_ic_full_screen_24"));
+    g.set_arrow_right(icon("ic_arrow_right_small"));
+    g.set_check(icon("ui_kit_ic_done_24"));
+    g.set_sort(icon("ic_sort_24"));
+    g.set_text(icon("ic_tracklyrics_24"));
+    g.set_trailer(icon("ic_trailer_24"));
+    g.set_play_small(icon("ui_kit_ic_play_24"));
+    g.set_chart(icon("ic_chart_crown_20"));
+    g.set_book(icon("ic_book_24"));
+    g.set_kids(icon("ui_kit_ic_kids_24"));
+    g.set_podcast(icon("ic_podcast_24"));
+    g.set_clip(icon("ic_clip_24"));
+    g.set_best(icon("ic_lightning_16"));
+    g.set_playlist(icon("ic_playlist_24"));
+    g.set_album(icon("ic_album_24"));
+    g.set_logout(icon("ic_logout_24"));
+    g.set_open(icon("ui_kit_ic_open_new_24"));
 }
