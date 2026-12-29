@@ -514,9 +514,15 @@ pub fn update_animations(now: Instant) {
 }
 
 pub(crate) fn slow_down_factor() -> u32 {
+    // Asked several times a frame, and reading the environment takes a lock and a search.
     #[cfg(feature = "std")]
-    if let Ok(val) = std::env::var("SLINT_SLOW_ANIMATIONS") {
-        return val.parse().unwrap_or(2).max(1);
+    {
+        static FACTOR: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        *FACTOR.get_or_init(|| match std::env::var("SLINT_SLOW_ANIMATIONS") {
+            Ok(val) => val.parse().unwrap_or(2).max(1),
+            Err(_) => 1,
+        })
     }
+    #[cfg(not(feature = "std"))]
     1
 }
