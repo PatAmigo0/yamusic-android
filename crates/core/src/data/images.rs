@@ -85,8 +85,50 @@ const MAX_SIDE: u32 = 4096;
 const MAX_BYTES: u64 = 16 << 20;
 
 /// Вдвое меньше по каждой стороне: точка становится средним из четырёх.
+#[cfg(target_arch = "aarch64")]
+#[inline]
+fn halve_row_rgb(top: &[u8], bottom: &[u8], out: &mut [u8]) {
+    use std::arch::aarch64::*;
+    let vec_chunks = (out.len() / 3) / 8;
+    assert!(top.len() >= vec_chunks * 48 && bottom.len() >= vec_chunks * 48);
+    // SAFETY: AArch64 baseline guarantees NEON; `top`, `bottom` have at least `vec_chunks * 48`
+    // bytes and `out` has at least `vec_chunks * 24` bytes.
+    unsafe {
+        let avg = |tc: uint8x16_t, bc: uint8x16_t| -> uint8x8_t {
+            let sum = vaddq_u16(vpaddlq_u8(tc), vpaddlq_u8(bc));
+            vrshrn_n_u16::<2>(sum)
+        };
+        let (tp, bp, op) = (top.as_ptr(), bottom.as_ptr(), out.as_mut_ptr());
+        for i in 0..vec_chunks {
+            let t3 = vld3q_u8(tp.add(i * 48));
+            let b3 = vld3q_u8(bp.add(i * 48));
+            let rgb = uint8x8x3_t(avg(t3.0, b3.0), avg(t3.1, b3.1), avg(t3.2, b3.2));
+            vst3_u8(op.add(i * 24), rgb);
+        }
+    }
+    let done = vec_chunks * 8;
+    for ((o, a), b) in out[done * 3..]
+        .chunks_exact_mut(3)
+        .zip(top[done * 6..].chunks_exact(6))
+        .zip(bottom[done * 6..].chunks_exact(6))
+    {
+        for c in 0..3 {
+            o[c] = ((a[c] as u16 + a[c + 3] as u16 + b[c] as u16 + b[c + 3] as u16 + 2) / 4) as u8;
+        }
+    }
+}
+
 fn halve<const C: usize>(src: &[u8], w: usize, h: usize) -> Vec<u8> {
     let (nw, nh) = (w / 2, h / 2);
+    #[cfg(target_arch = "aarch64")]
+    if C == 3 {
+        let mut out = vec![0u8; nw * nh * 3];
+        for (dst, rows) in out.chunks_exact_mut(nw * 3).zip(src.chunks_exact(w * 6)) {
+            let (top, bottom) = rows.split_at(w * 3);
+            halve_row_rgb(top, bottom, dst);
+        }
+        return out;
+    }
     let mut out = Vec::with_capacity(nw * nh * C);
     for rows in src.chunks_exact(w * C * 2).take(nh) {
         let (top, bottom) = rows.split_at(w * C);
@@ -97,14 +139,16 @@ fn halve<const C: usize>(src: &[u8], w: usize, h: usize) -> Vec<u8> {
     out
 }
 
-/// Для каждой новой точки: левый из двух соседей и вес правого, от 0 до 256.
-fn neighbours(from: usize, to: usize) -> Vec<(usize, u16)> {
+/// Для каждой новой точки: левый из двух соседей (старшие 23 бита) и вес правого 0..=256 (9 бит).
+fn neighbours(from: usize, to: usize) -> Vec<u32> {
+    assert!((2..(1 << 23)).contains(&from));
     let step = from as f32 / to as f32;
     (0..to)
         .map(|i| {
             let at = ((i as f32 + 0.5) * step - 0.5).clamp(0.0, (from - 1) as f32);
             let left = (at as usize).min(from - 2);
-            (left, ((at - left as f32) * 256.0).round() as u16)
+            let k = ((at - left as f32) * 256.0).round() as u32;
+            ((left as u32) << 9) | k
         })
         .collect()
 }
@@ -116,11 +160,21 @@ fn shrink<const C: usize>(mut src: Vec<u8>, (mut w, mut h): (usize, usize), (nw,
         src = halve::<C>(&src, w, h);
         (w, h) = (w / 2, h / 2);
     }
+    assert!(w >= 2 && h >= 2 && src.len() >= w * h * C);
     let columns = neighbours(w, nw);
     let squeeze = |y: usize, row: &mut [u16]| {
         let line = &src[y * w * C..][..w * C];
-        for (o, &(left, k)) in row.chunks_exact_mut(C).zip(&columns) {
-            let (a, b) = line[left * C..][..C * 2].split_at(C);
+        let ptr = line.as_ptr();
+        for (o, &tap) in row.chunks_exact_mut(C).zip(&columns) {
+            let left = (tap >> 9) as usize;
+            let k = (tap & 0x1ff) as u16;
+            debug_assert!(left + 2 <= w);
+            // SAFETY: `neighbours(w, nw)` clamps `left <= w - 2` with `w >= 2`, so
+            // `[left * C .. (left + 2) * C]` stays within `line` (`w * C` bytes).
+            let (a, b) = unsafe {
+                let p = ptr.add(left * C);
+                (std::slice::from_raw_parts(p, C), std::slice::from_raw_parts(p.add(C), C))
+            };
             for ((o, a), b) in o.iter_mut().zip(a).zip(b) {
                 *o = *a as u16 * (256 - k) + *b as u16 * k;
             }
@@ -129,7 +183,8 @@ fn shrink<const C: usize>(mut src: Vec<u8>, (mut w, mut h): (usize, usize), (nw,
     let (mut top, mut bottom) = (vec![0u16; nw * C], vec![0u16; nw * C]);
     let (mut shown, mut line) = (None, vec![0u8; nw * C]);
     let mut out = vec![255u8; nw * nh * 4];
-    for (row, (y, k)) in out.chunks_exact_mut(nw * 4).zip(neighbours(h, nh)) {
+    for (row, tap) in out.chunks_exact_mut(nw * 4).zip(neighbours(h, nh)) {
+        let (y, k) = ((tap >> 9) as usize, tap & 0x1ff);
         if shown.is_some_and(|s| s + 1 == y) {
             std::mem::swap(&mut top, &mut bottom);
             squeeze(y + 1, &mut bottom);
@@ -138,7 +193,7 @@ fn shrink<const C: usize>(mut src: Vec<u8>, (mut w, mut h): (usize, usize), (nw,
             squeeze(y + 1, &mut bottom);
         }
         shown = Some(y);
-        let (a, b) = (256 - k as u32, k as u32);
+        let (a, b) = (256 - k, k);
         for ((o, t), d) in line.iter_mut().zip(&top).zip(&bottom) {
             *o = ((*t as u32 * a + *d as u32 * b + (1 << 15)) >> 16) as u8;
         }

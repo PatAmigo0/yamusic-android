@@ -284,7 +284,14 @@ impl Eq {
                     }
                 }
             }
-            part.iter_mut().for_each(|x| *x = hold(*x));
+            for chunk in part.chunks_mut(16) {
+                if chunk.iter().fold(true, |ok, &x| ok & (x.abs() <= LIMIT_KNEE)) {
+                    continue;
+                }
+                for x in chunk {
+                    *x = hold(*x);
+                }
+            }
             self.frame += (part.len() / channels) as u64;
         }
     }

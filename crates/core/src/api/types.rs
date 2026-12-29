@@ -604,7 +604,14 @@ fn named(x: Json) -> Option<Named> {
 }
 
 fn join_names(a: &[Named]) -> String {
-    a.iter().map(|n| n.name.as_str()).collect::<Vec<_>>().join(", ")
+    let mut out = String::new();
+    for (i, n) in a.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&n.name);
+    }
+    out
 }
 
 pub(super) fn playlist_entry_track(item: Json, mut track: Track, revision: Option<u64>, index: usize) -> Track {
@@ -677,7 +684,8 @@ pub fn parse_track(v: Json) -> Option<Track> {
     })
 }
 
-/// День по местному времени из даты ISO 8601 с поясом; без времени — как есть.
+/// День по местному времени из даты ISO 8601 с поясом; без времени как есть.
+#[inline(never)]
 fn local_day(iso: &str) -> Option<chrono::NaiveDate> {
     match chrono::DateTime::parse_from_rfc3339(iso) {
         Ok(t) => Some(t.with_timezone(&chrono::Local).date_naive()),

@@ -94,6 +94,7 @@ impl Reply {
         self.root().as_array()
     }
 
+    #[inline]
     fn end_of(&self, at: u32) -> u32 {
         match self.nodes[at as usize] {
             Node::Array { end, .. } | Node::Object { end, .. } => end,
@@ -101,13 +102,18 @@ impl Reply {
         }
     }
 
+    #[inline]
     fn string(&self, at: u32) -> Option<&str> {
         let (text, at, len) = match *self.nodes.get(at as usize)? {
             Node::Text { at, len } => (&self.text, at, len),
             Node::Unescaped { at, len } => (&self.unescaped, at, len),
             _ => return None,
         };
-        text.get(at as usize..(at + len) as usize)
+        let (start, end) = (at as usize, (at + len) as usize);
+        debug_assert!(text.is_char_boundary(start) && text.is_char_boundary(end));
+        // SAFETY: `Builder::borrowed` and `Builder::copied` only store byte ranges of valid `&str`
+        // slices inside `self.text` and `self.unescaped`, neither of which mutates after `parse`.
+        Some(unsafe { text.get_unchecked(start..end) })
     }
 }
 
@@ -126,10 +132,12 @@ const NOTHING: u32 = u32::MAX;
 impl<'a> Json<'a> {
     pub const NULL: Json<'static> = Json { reply: &Reply { text: String::new(), unescaped: String::new(), nodes: Vec::new(), root: 0 }, at: 0, beside: NOTHING };
 
+    #[inline]
     fn node(self) -> Node {
         self.reply.nodes.get(self.at as usize).copied().unwrap_or(Node::Null)
     }
 
+    #[inline]
     pub fn get(self, key: &str) -> Option<Json<'a>> {
         // У повторённого ключа, как и у `Value`, считается последнее значение.
         let own = self.as_object()?.filter(|(name, _)| *name == key).last();
@@ -153,6 +161,7 @@ impl<'a> Json<'a> {
         })
     }
 
+    #[inline]
     pub fn as_str(self) -> Option<&'a str> {
         self.reply.string(self.at)
     }
@@ -206,6 +215,7 @@ impl<'a> Json<'a> {
         }
     }
 
+    #[inline]
     pub fn as_array(self) -> Option<Array<'a>> {
         match self.node() {
             Node::Array { count, .. } => Some(Array { reply: self.reply, next: self.at + 1, left: count }),
@@ -213,6 +223,7 @@ impl<'a> Json<'a> {
         }
     }
 
+    #[inline]
     pub fn as_object(self) -> Option<Object<'a>> {
         match self.node() {
             Node::Object { count, .. } => Some(Object { reply: self.reply, next: self.at + 1, left: count }),
@@ -278,6 +289,7 @@ impl<'a> Array<'a> {
 impl<'a> Iterator for Array<'a> {
     type Item = Json<'a>;
 
+    #[inline]
     fn next(&mut self) -> Option<Json<'a>> {
         self.left = self.left.checked_sub(1)?;
         let item = Json { reply: self.reply, at: self.next, beside: NOTHING };
@@ -303,6 +315,7 @@ pub struct Object<'a> {
 impl<'a> Iterator for Object<'a> {
     type Item = (&'a str, Json<'a>);
 
+    #[inline]
     fn next(&mut self) -> Option<(&'a str, Json<'a>)> {
         self.left = self.left.checked_sub(1)?;
         let key = self.reply.string(self.next).unwrap_or_default();
@@ -324,8 +337,12 @@ impl Builder<'_> {
     }
 
     fn borrowed<E: Error>(&mut self, s: &str) -> Result<(), E> {
-        // `s` это кусок `text`: serde отдаёт такие строки без копии.
-        let at = Self::size(s.as_ptr() as usize - self.text.as_ptr() as usize)?;
+        // `s` обычно лежит прямо в `text`, но чужой указатель уходит в `copied`.
+        let base = self.text.as_ptr() as usize;
+        let Some(offset) = (s.as_ptr() as usize).checked_sub(base).filter(|&at| at + s.len() <= self.text.len()) else {
+            return self.copied(s);
+        };
+        let at = Self::size(offset)?;
         self.nodes.push(Node::Text { at, len: Self::size(s.len())? });
         Ok(())
     }
