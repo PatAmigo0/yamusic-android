@@ -715,7 +715,7 @@ component DeviceItem inherits Rectangle {
 
 /// Выбор активного устройства воспроизведения через Ynison.
 export component DevicesSheet inherits Sheet {
-    panel-height: Now.devices.length == 0 ? 236px : 176px + Now.devices.length * 65px;
+    panel-height: Now.devices.length == 0 ? max(236px, hint.y + hint.preferred-height + 24px) : 176px + Now.devices.length * 65px;
     Text {
         y: 30px;
         width: parent.width;
@@ -760,7 +760,8 @@ export component DevicesSheet inherits Sheet {
             }
         }
     }
-    if Now.devices.length == 0: Text {
+    hint := Text {
+        visible: Now.devices.length == 0;
         x: 20px;
         y: 158px;
         width: parent.width - 40px;
@@ -808,6 +809,8 @@ export component TimerSheet inherits Sheet {
     Text {
         x: 20.4px;
         y: 116.9px;
+        width: max(0px, parent.width - 100px);
+        overflow: elide;
         text: "Конец трека или выпуска";
         color: T.fg.with-alpha(0.90);
         font-size: 16px;

@@ -283,7 +283,7 @@ export component Player inherits Rectangle {
                     y: 51px;
                     width: controls.width - 92.2px - 111.8px;
                     text: Now.artists;
-                    color: #ffffff80;
+                    color: #ffffffcc;
                     font-size: 17px;
                     overflow: elide;
                 }
@@ -318,14 +318,14 @@ export component Player inherits Rectangle {
                     x: root.side;
                     y: 120px;
                     text: Now.position-text;
-                    color: #ffffff80;
+                    color: #ffffffcc;
                     font-size: 14px;
                 }
                 Text {
                     x: controls.width - root.side - self.width;
                     y: 120px;
                     text: Now.duration-text;
-                    color: #ffffff80;
+                    color: #ffffffcc;
                     font-size: 14px;
                 }
 
@@ -454,20 +454,12 @@ export component Player inherits Rectangle {
                 height: 64.8px;
                 border-radius: T.round-card;
                 clip: true;
-                background: @linear-gradient(170deg, #ffffff40 0%, #ffffff1f 45%, #ffffff47 100%);
-                Rectangle {
-                    x: parent.width * 0.55;
-                    y: 22px;
-                    width: parent.width * 0.6;
-                    height: 60px;
-                    border-radius: 30px;
-                    background: @radial-gradient(circle, #ffffff40 0%, #ffffff00 70%);
-                }
+                background: @linear-gradient(170deg, #ffffff24 0%, #ffffff14 45%, #ffffff33 100%);
                 Text {
                     y: 10px;
                     width: parent.width;
                     text: "Моя волна по треку";
-                    color: #ffffffb3;
+                    color: #ffffffcc;
                     font-size: 15px;
                     font-weight: 500;
                     horizontal-alignment: center;
@@ -528,8 +520,10 @@ export component Player inherits Rectangle {
                         }
                     }
                     Rectangle {
-                        y: parent.width * 0.4;
-                        height: parent.width * 0.6 + 1px;
+                        // Широкая карточка обрезает фото снизу.
+                        property <length> photo: min(parent.width, parent.height);
+                        y: self.photo * 0.4;
+                        height: self.photo * 0.6 + 1px;
                         background: @linear-gradient(180deg, card.color.transparentize(1) 0%, card.color 100%);
                     }
                     Text {
@@ -665,7 +659,7 @@ export component Player inherits Rectangle {
                     y: 43.1px;
                     width: max(0px, body.width - 120.4px - 72px);
                     text: item.subtitle;
-                    color: #ffffff80;
+                    color: #ffffffcc;
                     font-size: 14px;
                     overflow: elide;
                 }
@@ -814,7 +808,7 @@ export component Player inherits Rectangle {
                     y: 41px;
                     width: queue.width - 80.4px - 56px;
                     text: Now.artists;
-                    color: #ffffff80;
+                    color: #ffffffcc;
                     font-size: 14px;
                     overflow: elide;
                 }
@@ -844,7 +838,7 @@ export component Player inherits Rectangle {
                     y: 41px;
                     width: queue.width - 80.4px - 56px;
                     text: row.subtitle;
-                    color: #ffffff80;
+                    color: #ffffffcc;
                     font-size: 14px;
                     overflow: elide;
                 }

@@ -35,7 +35,7 @@ pub fn track_changed(track: Option<&Track>) {
         now.set_artists(t.artists.clone().into());
         now.set_artist(t.artist_list.first().map(|a| a.name.clone()).unwrap_or_default().into());
         now.set_explicit(t.explicit);
-        now.set_bg(crate::look::under_white(t.color.unwrap_or([0x1f; 3])));
+        now.set_bg(crate::look::under_text(t.color.unwrap_or([0x1f; 3])));
         now.set_duration_text(time(t.duration_ms as f32 / 1000.0).into());
         now.set_has_lyrics(t.lyrics);
         clear_details(&now);
@@ -74,15 +74,16 @@ pub fn online() {
 }
 
 impl State {
-    /// Подробности о треке `id` не пришли. Пустой экран текста открывать незачем.
+    /// Подробности о треке `id` не пришли. Пустой экран текста открывать незачем, а готовый текст остаётся.
     pub(super) fn details_missing(&mut self, id: &str, what: &str) {
         if self.track.as_ref().is_none_or(|t| t.id != id) {
             return;
         }
         self.details_failed = true;
         let Some(ui) = self.ui.upgrade() else { return };
-        if what == LYRICS {
-            ui.global::<Now>().set_has_lyrics(false);
+        let now = ui.global::<Now>();
+        if what == LYRICS && now.get_lyrics().row_count() == 0 {
+            now.set_has_lyrics(false);
         }
     }
 

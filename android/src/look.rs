@@ -83,9 +83,17 @@ fn luminance(rgb: [u8; 3]) -> f32 {
 
 /// Цвет обложки под белым текстом: светлые затемняются, пока текст не станет читаться.
 pub fn under_white(rgb: [u8; 3]) -> Color {
-    /// При такой яркости контраст с белым 4,5.
-    const LIMIT: f32 = 0.18;
-    let k = (LIMIT / luminance(rgb).max(LIMIT)).min(1.0);
+    dimmed(rgb, 0.18)
+}
+
+/// Фон плеера: на нём кроме белого есть и подписи в 80 % белого.
+pub fn under_text(rgb: [u8; 3]) -> Color {
+    dimmed(rgb, 0.12)
+}
+
+/// Тот же цвет не ярче `limit`. Контраст с белым при 0,18 выходит 4,5.
+fn dimmed(rgb: [u8; 3], limit: f32) -> Color {
+    let k = (limit / luminance(rgb).max(limit)).min(1.0);
     let [r, g, b] = rgb.map(|v| {
         let v = linear(v) * k;
         let v = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
@@ -145,6 +153,15 @@ mod tests {
             assert!(contrast(white, under_white(rgb)) >= 4.4, "{rgb:?}");
         }
         assert_eq!(under_white([0x55, 0x20, 0x10]), Color::from_rgb_u8(0x55, 0x20, 0x10));
+    }
+
+    #[test]
+    fn faded_labels_are_readable_over_any_cover() {
+        for rgb in [[255, 255, 255], [250, 240, 190], [255, 235, 0], [120, 220, 250], [90, 90, 90]] {
+            let bg = under_text(rgb);
+            let label = Color::from_rgb_u8(255, 255, 255).mix(&bg, 0.8);
+            assert!(contrast(label, bg) >= 4.5, "{rgb:?}: {}", contrast(label, bg));
+        }
     }
 
     #[test]
