@@ -198,7 +198,8 @@ fn liked_tracks_do_not_answer_for_the_wave() {
     let track = api::parse_track(&serde_json::json!({"id": 7, "title": "track"})).unwrap();
     let page = PageData::new("Мне нравится", vec![Block::tracks("", vec![track.clone()])]);
     let list = (ListKind::Likes, "likes".to_string(), page.title.clone());
-    let mut now = Shared { track: Some(track), ..Default::default() };
+    let mut now = Shared::default();
+    now.track = Some(track);
     assert!(!page.is_playing(&now, &list));
     now.source = Source::List { kind: ListKind::Likes, id: "likes".into(), title: page.title.clone() };
     assert!(page.is_playing(&now, &list));
