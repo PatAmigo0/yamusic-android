@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(super) fn str_at<'a>(v: &'a Value, p: &str) -> &'a str {
+pub(super) fn str_at<'a>(v: Json<'a>, p: &str) -> &'a str {
     v.pointer(p).and_then(|x| x.as_str()).unwrap_or("")
 }
 
@@ -96,7 +96,7 @@ pub(super) type SkeletonTabs = Vec<(String, Vec<landing::BlockDef>)>;
 /// Скелет мобильного клиента: блоки над вкладками и блоки каждой вкладки.
 pub(super) fn skeleton(api: &Api, id: &str) -> Result<(Vec<landing::BlockDef>, SkeletonTabs), String> {
     let v = api.get_raw(&format!("/landing/skeleton/{id}?showWizard=false"))?;
-    let sk = landing::parse_skeleton(&v, None);
+    let sk = landing::parse_skeleton(v.root(), None);
     Ok((sk.head, sk.tabs.into_iter().map(|t| (t.title, t.blocks)).collect()))
 }
 
@@ -171,9 +171,9 @@ fn load_blocks(api: &Api, defs: &[landing::BlockDef], gaps: &Gaps, on_part: &(dy
 fn load_block(api: &Api, d: &landing::BlockDef, gaps: &Gaps) -> Option<Block> {
     let uri = d.uri.as_deref()?;
     let v = gaps.fill(&d.kind, api.get_raw(uri).map(Some))?;
-    let b = landing_block(&d.kind, &d.title, d.more, uri, landing::parse_block(&d.kind, &v));
+    let b = landing_block(&d.kind, &d.title, d.more, uri, landing::parse_block(&d.kind, v.root()));
     if b.is_empty() {
-        log(format!("пустой блок {} {uri}: {}", d.kind, v.to_string().chars().take(1500).collect::<String>()));
+        log(format!("пустой блок {} {uri}: {}", d.kind, v.text().chars().take(1500).collect::<String>()));
     }
     Some(b)
 }
@@ -216,7 +216,7 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key, on_part: &(dyn Fn(PageData)
         }
         Key::Concerts => {
             let v = api.get_raw(FEED)?;
-            let b = landing::parse_block("CONCERTS_PERSONAL", &v);
+            let b = landing::parse_block("CONCERTS_PERSONAL", v.root());
             PageData { has_search: true, ..PageData::new("Концерты рядом", vec![Block::cards(CONCERTS, "Концерты для вас", b.cards)]) }
         }
         Key::Collection => collection(api, &gaps)?,
@@ -261,7 +261,7 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key, on_part: &(dyn Fn(PageData)
         }
         Key::ArtistPlaylists(id) => {
             let v = api.get_raw(&format!("/artists/{id}/blocks/artist-playlists"))?;
-            PageData::new("Плейлисты", vec![Block::cards(GRID, "", landing::parse_block("", &v).cards)])
+            PageData::new("Плейлисты", vec![Block::cards(GRID, "", landing::parse_block("", v.root()).cards)])
         }
         Key::Similar(id) => {
             let cards = api.similar_artists(id)?.iter().map(lcard_from).collect();
@@ -269,7 +269,7 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key, on_part: &(dyn Fn(PageData)
         }
         Key::About(id) => {
             let v = api.get_raw(&format!("/artists/{id}/brief-info"))?;
-            let text = str_at(&v, "/artist/description/text").to_string();
+            let text = str_at(v.root(), "/artist/description/text").to_string();
             let text = if text.is_empty() { "Описания пока нет.".to_string() } else { text };
             PageData::new("Об исполнителе", vec![Block { text, ..Block::new(TEXT, "") }])
         }
@@ -413,7 +413,7 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key, on_part: &(dyn Fn(PageData)
                 .filter(|b| !b.cards.is_empty());
             let b = match full {
                 Some(b) => b,
-                None => landing::parse_block(kind, &api.get_raw(uri)?),
+                None => landing::parse_block(kind, api.get_raw(uri)?.root()),
             };
             let block = if !b.tracks.is_empty() {
                 Block { pos: b.chart.iter().map(|(p, _)| p.to_string()).collect(), ..Block::tracks("", b.tracks) }
@@ -444,7 +444,7 @@ pub(super) fn disliked_tracks(api: &Api, uid: &str) -> Result<Vec<Track>, String
         .and_then(|t| t.as_array())
         .into_iter()
         .flatten()
-        .filter_map(|t| t.get("id").map(|id| id.as_str().map(String::from).unwrap_or_else(|| id.to_string())))
+        .filter_map(|t| t.get("id").map(|id| id.as_text().unwrap_or_default()))
         .take(300)
         .collect();
     if ids.is_empty() { Ok(Vec::new()) } else { api.tracks(&ids) }
@@ -539,7 +539,7 @@ fn artist(api: &Api, id: &str, gaps: &Gaps) -> Result<PageData, String> {
     let a = full?;
     gaps.note(a.unsure);
     let likes = brief.pointer("/artist/likesCount").and_then(|x| x.as_u64()).unwrap_or(0);
-    let about = str_at(&brief, "/artist/description/text").to_string();
+    let about = str_at(brief.root(), "/artist/description/text").to_string();
     let photo = a.cover.clone();
     let head = Block {
         subtitle: a.listeners.map(|n| format!("{} за месяц", fmt::group_digits(n))).unwrap_or_default(),

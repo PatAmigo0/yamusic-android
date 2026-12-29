@@ -6,6 +6,7 @@ pub mod catalog;
 pub mod client;
 pub mod collection;
 pub mod history;
+pub mod json;
 pub mod landing;
 pub mod links;
 pub mod target;

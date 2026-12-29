@@ -187,7 +187,7 @@ mod tests {
         ids.map(|id| {
             let track = serde_json::json!({"id": id, "title": "Песня", "version": "live", "durationMs": 200_000, "coverUri": "a/%%",
                 "artists": [{"id": 1, "name": "Группа"}], "albums": [{"id": 5, "title": "Альбом", "year": 2020}], "pubDate": "2026-12-01T00:00:00Z"});
-            crate::api::parse_track(&track).unwrap()
+            crate::api::parse_track(crate::api::json::tree(track.clone())).unwrap()
         })
         .collect()
     }

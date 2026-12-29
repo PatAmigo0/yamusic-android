@@ -1,7 +1,7 @@
 //! Каталог: альбомы, исполнители, чарт, поиск, лирика, сведения о треках и подкасты.
 
 use reqwest::Method;
-use serde_json::Value;
+use super::json::{Json, Reply};
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
@@ -27,25 +27,25 @@ pub fn genre_names(ids: &[String]) -> String {
     ids.iter().filter_map(|id| all.get(id).map(String::as_str)).collect::<Vec<_>>().join(", ")
 }
 
-fn collect_genres(list: &Value, out: &mut HashMap<String, String>) {
+fn collect_genres(list: Json, out: &mut HashMap<String, String>) {
     for g in list.as_array().into_iter().flatten() {
         let title = [str_of(g, "fullTitle"), str_of(g, "title")].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
         out.insert(str_of(g, "id"), title);
-        collect_genres(g.get("subGenres").unwrap_or(&Value::Null), out);
+        collect_genres(g.get("subGenres").unwrap_or(Json::NULL), out);
     }
 }
 
-fn collect_artist_tracks(mut fetch: impl FnMut(usize) -> Res<Value>) -> Res<Vec<Track>> {
+fn collect_artist_tracks(mut fetch: impl FnMut(usize) -> Res<Reply>) -> Res<Vec<Track>> {
     let mut tracks: Vec<Track> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut received = 0;
     for page in 0.. {
         let data = fetch(page)?;
-        let Some(items) = data.get("tracks").and_then(Value::as_array) else { break };
+        let Some(items) = data.get("tracks").and_then(Json::as_array) else { break };
         let before = tracks.len();
         tracks.extend(items.iter().filter_map(parse_track).filter(|t| seen.insert(t.id.clone())));
         received += items.len() as u64;
-        let total = data.pointer("/pager/total").and_then(Value::as_u64);
+        let total = data.pointer("/pager/total").and_then(Json::as_u64);
         // Промежуточная страница может повторить прошлую: верим общему числу, если оно есть.
         if items.is_empty() || total.map_or(items.len() < 100 || tracks.len() == before, |total| received >= total) {
             break;
@@ -58,7 +58,7 @@ impl Api {
     /// Трейлер исполнителя, альбома или плейлиста: заголовок и несколько треков.
     pub fn trailer(&self, path: &str) -> Res<(String, Vec<Track>)> {
         let v = self.get_raw(&format!("/{path}/trailer"))?;
-        let t = v.get("trailer").unwrap_or(&v);
+        let t = v.get("trailer").unwrap_or(v.root());
         let title = t.get("title").and_then(|x| x.as_str()).unwrap_or("Трейлер").to_string();
         let tracks: Vec<Track> = t
             .get("tracks")
@@ -94,9 +94,9 @@ impl Api {
                 .and_then(|i| i.as_array())
                 .map(|a| a.iter().filter_map(|x| x.get("query")?.as_str().map(String::from)).collect())
                 .unwrap_or_default(),
-            mixes: cards(&mixes?),
-            missed: cards(&missed?),
-            new_playlists: cards(&new_playlists?),
+            mixes: cards(mixes?.root()),
+            missed: cards(missed?.root()),
+            new_playlists: cards(new_playlists?.root()),
             chart: chart
                 .pointer("/chart/tracks")
                 .and_then(|t| t.as_array())
@@ -112,7 +112,7 @@ impl Api {
                         .collect()
                 })
                 .unwrap_or_default(),
-            history: search_history(&history?),
+            history: search_history(history?.root()),
         })
     }
 
@@ -129,14 +129,14 @@ impl Api {
     pub fn artist_full(&self, id: &str) -> Res<ArtistFull> {
         let page = Optional::default();
         let part = |path: &str| self.get_raw(&format!("/artists/{id}/{path}"));
-        let block = |name: &str| page.part(part(&format!("blocks/{name}"))).map(|v| cards(&v));
+        let block = |name: &str| page.part(part(&format!("blocks/{name}"))).map(|v| cards(v.root()));
         // Блоки друг от друга не зависят: страница ждёт самый долгий из них, а не все по очереди.
         let (info, tracks, fam, [studio, albums, playlists, compilations, similar], release) = std::thread::scope(|sc| {
             let tracks = sc.spawn(|| page.part(part("tracks")));
             let fam = sc.spawn(|| page.part(part("familiar-you/info?withWaveInfo=true&withCollectionInfo=true")));
             let blocks = ["artist-studio-albums", "artist-albums", "artist-playlists", "artist-compilations", "similar-artists"]
                 .map(|name| sc.spawn(move || block(name)));
-            let release = sc.spawn(|| page.part(part("blocks/artist-release")).map(|v| release_card(&v)));
+            let release = sc.spawn(|| page.part(part("blocks/artist-release")).map(|v| release_card(v.root())));
             (part("info"), joined(tracks), joined(fam), blocks.map(joined), joined(release))
         });
         let (info, tracks, fam, release) = (info?, tracks?, fam?, release?);
@@ -169,7 +169,7 @@ impl Api {
 
     /// Всё содержимое блока лендинга: первая страница, 100 карточек.
     pub fn block_entities(&self, id: &str) -> Res<Vec<Card>> {
-        Ok(cards(&self.get_raw(&format!("/landing/block/{id}/entities?page=0&pageSize=100"))?))
+        Ok(cards(self.get_raw(&format!("/landing/block/{id}/entities?page=0&pageSize=100"))?.root()))
     }
 
     /// Подкатегория подкастов (`/non-music/category/<id>/albums`): название и подкасты.
@@ -181,7 +181,7 @@ impl Api {
             let v = self.get("/albums", &[("album-ids", &chunk.join(","))])?;
             cards.extend(v.as_array().into_iter().flatten().filter_map(parse_album).map(|a| album_card(&a)));
         }
-        Ok((str_of(&v, "title"), cards))
+        Ok((str_of(v.root(), "title"), cards))
     }
 
     /// «Моя полка» (`/collection/shelf` оригинала): недавно прослушанное и отложенное.
@@ -198,7 +198,7 @@ impl Api {
                     .filter_map(|e| parse_album(e.get("album")?))
                     .map(|a| album_card(&a))
                     .collect();
-                Ok((str_of(&v, "title"), cards))
+                Ok((str_of(v.root(), "title"), cards))
             })
             .collect()
     }
@@ -215,7 +215,7 @@ impl Api {
             .flatten()
             .filter_map(|e| parse_track(e.get("track")?))
             .collect();
-        Ok((str_of(&v, "title"), tracks))
+        Ok((str_of(v.root(), "title"), tracks))
     }
 
     /// Подборка (`/tag/autumn`): название тега и его плейлисты.
@@ -246,10 +246,10 @@ impl Api {
     /// Пост (`/post/ID`, FeedPromoPage оригинала): заголовок, описание и его плейлисты, альбомы или исполнители.
     pub fn promotion(&self, id: &str) -> Res<(String, String, Vec<Card>)> {
         let v = self.get_raw(&format!("/feed/promotions/{id}"))?;
-        let kind = str_of(&v, "promotionType");
-        let items = v.get(&kind).and_then(Value::as_array).cloned().unwrap_or_default();
-        let cards = items.iter().filter_map(|item| promotion_card(&kind, item)).collect();
-        Ok((str_of(&v, "title"), str_of(&v, "description"), cards))
+        let kind = str_of(v.root(), "promotionType");
+        let items = v.get(&kind).and_then(Json::as_array);
+        let cards = items.into_iter().flatten().filter_map(|item| promotion_card(&kind, item)).collect();
+        Ok((str_of(v.root(), "title"), str_of(v.root(), "description"), cards))
     }
 
     /// Все альбомы исполнителя: discography-albums, direct-albums или also-albums.
@@ -262,13 +262,13 @@ impl Api {
         let page_size = limit.to_string();
         let sort = if by_popularity { "rating" } else { "year" };
         let v = self.get(&format!("/labels/{id}/albums"), &[("page", "0"), ("pageSize", &page_size), ("sortBy", sort), ("sortOrder", "desc")])?;
-        Ok(v.get("albums").and_then(Value::as_array).into_iter().flatten().filter_map(parse_album).map(|a| album_card(&a)).collect())
+        Ok(v.get("albums").and_then(Json::as_array).into_iter().flatten().filter_map(parse_album).map(|a| album_card(&a)).collect())
     }
 
     pub fn label_artists(&self, id: &str, limit: usize) -> Res<Vec<Card>> {
         let page_size = limit.to_string();
         let v = self.get(&format!("/labels/{id}/artists"), &[("page", "0"), ("pageSize", &page_size)])?;
-        Ok(v.get("artists").and_then(Value::as_array).into_iter().flatten().filter_map(parse_artist).map(|a| artist_card(&a)).collect())
+        Ok(v.get("artists").and_then(Json::as_array).into_iter().flatten().filter_map(parse_artist).map(|a| artist_card(&a)).collect())
     }
 
     pub fn similar_artists(&self, id: &str) -> Res<Vec<Card>> {
@@ -352,7 +352,7 @@ impl Api {
 
     pub fn search(&self, text: &str, kind: &str) -> Res<Search> {
         let v = self.get("/search", &[("text", text), ("type", kind), ("page", "0"), ("nocorrect", "false")])?;
-        Ok(parse_search(&v))
+        Ok(parse_search(v.root()))
     }
 
     /// Подсказки поиска: лучший результат и варианты запроса.
@@ -382,7 +382,7 @@ impl Api {
     }
 
     /// Страница классического интерфейса: десктопному клиенту блоки приходят урезанными.
-    pub fn classic_landing(&self, path: &str) -> Res<Value> {
+    pub fn classic_landing(&self, path: &str) -> Res<Reply> {
         self.get(path, &[])
     }
 
@@ -390,7 +390,7 @@ impl Api {
     pub fn load_genres(&self) -> Res<()> {
         if GENRES.get().is_none() {
             let mut out = HashMap::new();
-            collect_genres(&self.get("/genres", &[])?, &mut out);
+            collect_genres(self.get("/genres", &[])?.root(), &mut out);
             let _ = GENRES.set(out);
         }
         Ok(())
@@ -416,14 +416,14 @@ impl Api {
 
     pub fn album(&self, id: &str) -> Res<(Album, Vec<Track>)> {
         let v = self.get(&format!("/albums/{id}/with-tracks"), &[])?;
-        let album = parse_album(&v).ok_or("нет данных об альбоме")?;
-        Ok((album, album_tracks(&v)))
+        let album = parse_album(v.root()).ok_or("нет данных об альбоме")?;
+        Ok((album, album_tracks(v.root())))
     }
 
     /// Название альбома по id без загрузки списка треков.
     pub fn album_title(&self, id: &str) -> Option<String> {
         let v = self.get(&format!("/albums/{id}"), &[]).ok()?;
-        let title = str_of(&v, "title");
+        let title = str_of(v.root(), "title");
         (!title.is_empty()).then_some(title)
     }
 
@@ -471,7 +471,7 @@ impl Api {
 
     /// Участники записи для окна «О треке».
     pub fn track_credits(&self, id: &str) -> Res<Vec<(String, String)>> {
-        Ok(parse_credits(&self.get(&format!("/tracks/{id}/credits"), &[])?))
+        Ok(parse_credits(self.get(&format!("/tracks/{id}/credits"), &[])?.root()))
     }
 
     /// `tracks/{id}:{albumId}/full-info`: описание и альбом выпуска или главы.
@@ -481,7 +481,7 @@ impl Api {
             None => format!("/tracks/{id}/full-info"),
         };
         let v = self.get(&path, &[])?;
-        let t = v.get("track").unwrap_or(&v);
+        let t = v.get("track").unwrap_or(v.root());
         let album = t.pointer("/albums/0");
         Ok(TrackInfo {
             short_description: str_of(t, "shortDescription"),
@@ -493,12 +493,12 @@ impl Api {
     /// Описание выпуска (`tracks/{id}/supplement`), текстом.
     pub fn track_supplement(&self, id: &str) -> Res<String> {
         let v = self.get(&format!("/tracks/{id}/supplement"), &[])?;
-        Ok(plain_text(&str_of(&v, "description")))
+        Ok(plain_text(&str_of(v.root(), "description")))
     }
 }
 
 
-fn parse_search(v: &Value) -> Search {
+fn parse_search(v: Json) -> Search {
     Search {
         tracks: results(v, "tracks", parse_track),
         artists: results(v, "artists", parse_artist),
@@ -511,7 +511,7 @@ fn parse_search(v: &Value) -> Search {
 
 /// Карточка из списка поста: `{"playlist": …}`, `{"album": …}` или `{"artist": …}`.
 // Десктопному клиенту элементы приходят без обёртки `{"album": …}`, мобильному — с ней.
-fn promotion_card(kind: &str, item: &Value) -> Option<Card> {
+fn promotion_card(kind: &str, item: Json) -> Option<Card> {
     match kind {
         "playlists" => Some(playlist_card(&parse_playlist(item.get("playlist").unwrap_or(item))?)),
         "albums" => Some(album_card(&parse_album(item.get("album").unwrap_or(item))?)),
@@ -529,7 +529,7 @@ mod tests {
             let tracks: Vec<_> = (first..(first + 100).min(1002))
                 .map(|i| serde_json::json!({"id": 2000 - i, "title": "Track"}))
                 .collect();
-            Ok(serde_json::json!({"tracks": tracks, "pager": {"total": 1002}}))
+            Ok(serde_json::json!({"tracks": tracks, "pager": {"total": 1002}}).into())
         })
         .unwrap();
         assert_eq!(tracks.len(), 1002);
@@ -539,8 +539,8 @@ mod tests {
     #[test]
     fn promotion_items_with_and_without_wrapper() {
         let album = serde_json::json!({"id": 45032928, "title": "HYPNOTIZE", "artists": [{"id": 8735506, "name": "Fobos Hailey"}]});
-        let flat = promotion_card("albums", &album).unwrap();
-        let wrapped = promotion_card("albums", &serde_json::json!({"album": album})).unwrap();
+        let flat = promotion_card("albums", crate::api::json::tree(album.clone())).unwrap();
+        let wrapped = promotion_card("albums", crate::api::json::tree(serde_json::json!({"album": album}))).unwrap();
         assert_eq!((flat.title.as_str(), wrapped.title.as_str()), ("HYPNOTIZE", "HYPNOTIZE"));
     }
 
@@ -550,7 +550,7 @@ mod tests {
             "podcasts": {"results": [{"id": 10, "title": "Подкаст", "type": "podcast"}]},
             "podcast_episodes": {"results": [{"id": 20, "title": "Выпуск", "type": "podcast-episode", "albums": [{"id": 10, "title": "Подкаст"}]}]},
         });
-        let r = parse_search(&v);
+        let r = parse_search(crate::api::json::tree(v.clone()));
         assert_eq!(r.podcasts.len(), 1);
         assert_eq!((r.podcasts[0].id.as_str(), r.podcasts[0].kind.as_str()), ("10", "podcast"));
         assert_eq!(r.podcast_episodes.len(), 1);

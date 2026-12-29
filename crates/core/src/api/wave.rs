@@ -3,6 +3,8 @@
 use reqwest::Method;
 use serde_json::{json, Value};
 
+use super::json::{Json, Reply};
+
 use super::client::{iso_now, lang, now, short, Api};
 use super::types::{
     hex_color, parse_batch, pic, radio_list, s, str_of, Batch, RadioStation, Res, WaveSession, WaveSettingGroup, WaveSettingOption, WheelItem, WAVE,
@@ -42,7 +44,7 @@ pub fn wave_key(seeds: &[String]) -> String {
 }
 
 /// Ответ `collection/sync` → ключи волн из `likedWaves`.
-fn parse_liked_waves(v: &Value) -> Option<std::collections::HashSet<String>> {
+fn parse_liked_waves(v: Json) -> Option<std::collections::HashSet<String>> {
     let liked = v.pointer("/values/likedWaves/values/liked")?.as_array()?;
     Some(
         liked
@@ -88,7 +90,7 @@ fn session_gone(e: &str) -> bool {
 }
 
 impl Api {
-    fn session_req(&self, path: &str, body: &Value) -> Res<Value> {
+    fn session_req(&self, path: &str, body: &Value) -> Res<Reply> {
         let mut rb = self.desktop_req(Method::POST, path).json(body);
         if LESS_AI.load(std::sync::atomic::Ordering::Relaxed) {
             rb = rb.header("X-Yandex-Music-AI-Content-Rate", "reduced");
@@ -105,7 +107,7 @@ impl Api {
                     body["feedbacks"] = json!(feedbacks);
                 }
                 match self.session_req(&format!("/rotor/session/{id}/tracks"), &body) {
-                    Ok(v) => return parse_batch(&v, id.to_string()),
+                    Ok(v) => return parse_batch(v.root(), id.to_string()),
                     Err(e) if !session_gone(&e) => return Err(e),
                     Err(e) => crate::config::log(format!("сессия {id}: {e}, начинаем новую")),
                 }
@@ -122,8 +124,8 @@ impl Api {
                 }
                 match self.session_req(&format!("/rotor/session/{id}/clone"), &body) {
                     Ok(v) => {
-                        let id = str_of(&v, "radioSessionId");
-                        return parse_batch(&v, id);
+                        let id = str_of(v.root(), "radioSessionId");
+                        return parse_batch(v.root(), id);
                     }
                     Err(e) if !session_gone(&e) => return Err(e),
                     Err(e) => crate::config::log(format!("сессия {id}: {e}, начинаем новую")),
@@ -149,8 +151,8 @@ impl Api {
             body["allowExplicit"] = json!(false);
         }
         let v = self.session_req("/rotor/session/new", &body)?;
-        let id = str_of(&v, "radioSessionId");
-        Ok(Batch { seeds, ..parse_batch(&v, id)? })
+        let id = str_of(v.root(), "radioSessionId");
+        Ok(Batch { seeds, ..parse_batch(v.root(), id)? })
     }
 
     /// История прослушиваний: оригинал шлёт её при каждой смене трека.
@@ -221,9 +223,9 @@ impl Api {
                 return None;
             }
         };
-        let name = str_of(&v, "name");
+        let name = str_of(v.root(), "name");
         (v.pointer("/seeds/0").and_then(|s| s.as_str()) == Some(station) && !name.is_empty())
-            .then(|| (str_of(&v, "description"), name))
+            .then(|| (str_of(v.root(), "description"), name))
     }
 
     /// Станции, которые «Радио» предлагает пользователю.
@@ -234,7 +236,7 @@ impl Api {
 
     /// Все станции радио: жанры с поджанрами, занятия, настроения, эпохи.
     pub fn radio_stations(&self) -> Res<Vec<RadioStation>> {
-        self.get("/rotor/stations/list", &[("language", lang().as_str())]).map(|v| radio_list(&v))
+        self.get("/rotor/stations/list", &[("language", lang().as_str())]).map(|v| radio_list(v.root()))
     }
 
     /// Доступные группы настроек «Моей волны» с сервера.
@@ -309,12 +311,10 @@ impl Api {
     /// Колесо вайбов для играющей волны; пустые `seeds` — без контекста.
     pub fn wheel(&self, seeds: &[String]) -> Res<Vec<WheelItem>> {
         let body = if seeds.is_empty() { json!({}) } else { json!({ "context": { "type": "WAVE", "data": { "seeds": seeds } } }) };
-        let (status, text, v) = self.send_json(self.desktop_req(Method::POST, "/wheel/new").json(&body))?;
-        if !status.is_success() {
-            return Err(format!("HTTP {status}: {}", short(&text)));
-        }
-        let v = v.map_err(|_| format!("HTTP {status}: {}", short(&text)))?;
-        let v = v.get("result").cloned().unwrap_or(v);
+        let v = match self.send_json(self.desktop_req(Method::POST, "/wheel/new").json(&body))? {
+            (status, Ok(reply)) if status.is_success() => reply.into_result().unwrap_or_else(|whole| whole),
+            (status, reply) => return Err(format!("HTTP {status}: {}", short(reply.as_ref().map_or_else(|(text, _)| text.as_str(), |r| r.text())))),
+        };
         Ok(v.get("items")
             .and_then(|i| i.as_array())
             .map(|a| {
@@ -326,7 +326,7 @@ impl Api {
                             description: str_of(it, "description"),
                             cover: d.pointer("/agent/cover/uri").and_then(|u| u.as_str()).map(String::from),
                             round: d.pointer("/agent/entity/type").and_then(|t| t.as_str()) == Some("artist"),
-                            control_accent: it.get("style").and_then(Value::as_str) == Some("CONTROL_ACCENT"),
+                            control_accent: it.get("style").and_then(Json::as_str) == Some("CONTROL_ACCENT"),
                             color: hex_color(d.pointer("/agent/cover/color")),
                             seeds: d
                                 .pointer("/wave/seeds")
@@ -343,7 +343,7 @@ impl Api {
     /// Волны в Коллекции (ключи — `wave_key`): `collection/sync` только с `likedWaves`.
     pub fn liked_waves(&self) -> Res<std::collections::HashSet<String>> {
         let v = self.post_raw("/collection/sync", &json!({ "likedWaves": { "allValuesRequired": true } }))?;
-        parse_liked_waves(&v).ok_or_else(|| "в ответе нет likedWaves".into())
+        parse_liked_waves(v.root()).ok_or_else(|| "в ответе нет likedWaves".into())
     }
 
     /// «Нравится» у волны: `collection/v1/waves/like` или `unlike`.
@@ -387,11 +387,11 @@ mod tests {
             { "seeds": ["mood:calm", "activity:road-trip", "mood:calm"], "timestamp": "2026-11-02T00:00:00Z" },
             { "timestamp": "2026-11-03T00:00:00Z" }
         ] } } } });
-        let keys = parse_liked_waves(&v).unwrap();
+        let keys = parse_liked_waves(crate::api::json::tree(v.clone())).unwrap();
         assert_eq!(keys.len(), 2);
         assert!(keys.contains("genre:rock"));
         assert!(keys.contains("activity:road-trip,mood:calm"));
         assert_eq!(wave_key(&["mood:calm".into(), "activity:road-trip".into()]), "activity:road-trip,mood:calm");
-        assert!(parse_liked_waves(&json!({ "values": {} })).is_none());
+        assert!(parse_liked_waves(crate::api::json::tree(json!({ "values": {} }))).is_none());
     }
 }

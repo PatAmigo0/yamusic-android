@@ -11,6 +11,7 @@ use sha2::Sha256;
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use super::json::{Array, Json, Reply};
 use super::types::{s, str_of, Account, Res};
 use crate::data::replies::{ReplyKey, ReplyStore};
 
@@ -148,14 +149,6 @@ pub(super) fn joined<T>(thread: std::thread::ScopedJoinHandle<'_, T>) -> T {
     thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
-/// Поле `result` без копии: страница коллекции — это мегабайты дерева. Нет поля — ответ целиком.
-fn take_result(mut v: Value) -> Result<Value, Value> {
-    match v.get_mut("result") {
-        Some(result) => Ok(result.take()),
-        None => Err(v),
-    }
-}
-
 pub(super) fn short(s: &str) -> String {
     s.chars().take(200).collect()
 }
@@ -187,7 +180,7 @@ struct VariantKey {
     preview: bool,
 }
 
-fn variant_key(x: &Value) -> VariantKey {
+fn variant_key(x: Json) -> VariantKey {
     VariantKey {
         codec: x.get("codec").and_then(|c| c.as_str()).unwrap_or("mp3").to_string(),
         bitrate: x.get("bitrateInKbps").and_then(|b| b.as_u64()).unwrap_or(0),
@@ -195,21 +188,21 @@ fn variant_key(x: &Value) -> VariantKey {
     }
 }
 
-fn find_variant<'a>(arr: &'a [Value], key: &VariantKey) -> Option<&'a Value> {
-    arr.iter().find(|x| variant_key(x) == *key)
+fn find_variant<'a>(arr: Array<'a>, key: &VariantKey) -> Option<Json<'a>> {
+    arr.iter().find(|x| variant_key(*x) == *key)
 }
 
 /// Вариант под текущее качество: 0 — максимальный mp3, 1 — mp3 до 192, 2 — минимальный mp3.
-fn pick_variant(arr: &[Value], quality: u8) -> Option<&Value> {
-    let rank = |x: &&Value| {
+fn pick_variant(arr: Array, quality: u8) -> Option<Json> {
+    let rank = |x: &Json| {
         (
             !x.get("preview").and_then(|p| p.as_bool()).unwrap_or(false),
             x.get("bitrateInKbps").and_then(|b| b.as_u64()).unwrap_or(0),
         )
     };
     let mp3 = || arr.iter().filter(|x| x.get("codec").and_then(|c| c.as_str()) == Some("mp3"));
-    let full = |x: &&Value| !x.get("preview").and_then(|p| p.as_bool()).unwrap_or(false);
-    let bitrate = |x: &&Value| x.get("bitrateInKbps").and_then(|b| b.as_u64()).unwrap_or(0);
+    let full = |x: &Json| !x.get("preview").and_then(|p| p.as_bool()).unwrap_or(false);
+    let bitrate = |x: &Json| x.get("bitrateInKbps").and_then(|b| b.as_u64()).unwrap_or(0);
     match quality {
         2 => mp3().filter(full).min_by_key(bitrate),
         1 => mp3().filter(full).filter(|x| bitrate(x) <= 192).max_by_key(bitrate),
@@ -260,9 +253,9 @@ enum Again {
 }
 
 /// Ответ `account/experiments/details` → имена экспериментов с группой `on`.
-fn experiments_on(v: &Value) -> std::collections::HashSet<String> {
+fn experiments_on(v: Json) -> std::collections::HashSet<String> {
     v.as_object()
-        .map(|m| m.iter().filter(|(_, e)| e.get("group").and_then(|g| g.as_str()) == Some("on")).map(|(k, _)| k.clone()).collect())
+        .map(|m| m.filter(|(_, e)| e.get("group").and_then(|g| g.as_str()) == Some("on")).map(|(k, _)| k.to_owned()).collect())
         .unwrap_or_default()
 }
 
@@ -308,7 +301,7 @@ pub fn for_screen(err: &str) -> &str {
 pub(super) struct Optional(std::sync::atomic::AtomicBool);
 
 impl Optional {
-    pub(super) fn part(&self, reply: Res<Value>) -> Res<Value> {
+    pub(super) fn part(&self, reply: Res<Reply>) -> Res<Reply> {
         match reply {
             Err(e) if is_network_error(&e) => Err(e),
             Err(e) => {
@@ -316,7 +309,7 @@ impl Optional {
                     crate::config::log(format!("часть страницы: {e}"));
                     self.0.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
-                Ok(Value::default())
+                Ok(Reply::default())
             }
             reply => reply,
         }
@@ -478,35 +471,36 @@ impl Api {
     fn execute(&self, request: reqwest::blocking::Request) -> Res<(reqwest::StatusCode, String)> {
         let resp = self.http.execute(request).map_err(|e| network_error(&e))?;
         let status = resp.status();
-        let text = resp.text().map_err(|e| network_error(&e))?;
+        let bytes = resp.bytes().map_err(|e| network_error(&e))?;
+        // `Response::text` держал бы рядом две копии ответа.
+        let text = String::from_utf8(bytes.into()).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
         Ok((status, text))
     }
 
-    /// Ответ и его JSON. На диск ложится только то, что разобралось: публичный Wi-Fi вместо
+    /// Ответ, а если это не JSON, его текст. На диск ложится только то, что разобралось: публичный Wi-Fi вместо
     /// ответа присылает свою страницу входа, и тоже с кодом 200.
-    pub(super) fn send_json(&self, rb: RequestBuilder) -> Res<(reqwest::StatusCode, String, serde_json::Result<Value>)> {
+    pub(super) fn send_json(&self, rb: RequestBuilder) -> Res<(reqwest::StatusCode, Result<Reply, (String, serde_json::Error)>)> {
         let request = rb.build().map_err(|e| network_error(&e))?;
         let record = match &self.replies {
             Replies::Network => None,
             Replies::Record(store) => Some((store, ReplyKey::new(&self.token, &request))),
             Replies::Replay(store) => {
                 let text = store.read(&ReplyKey::new(&self.token, &request)).ok_or("ответа нет на диске")?;
-                let json = serde_json::from_str(&text);
-                return Ok((reqwest::StatusCode::OK, text, json));
+                return Ok((reqwest::StatusCode::OK, Reply::parse(text)));
             }
         };
         let (status, text) = self.execute(request)?;
-        let json = serde_json::from_str(&text);
-        if let Some((store, key)) = record.filter(|_| status.is_success() && json.is_ok()) {
-            store.write(&key, &text);
+        let reply = Reply::parse(text);
+        if let (Some((store, key)), Ok(reply)) = (record.filter(|_| status.is_success()), &reply) {
+            store.write(&key, reply.text());
         }
-        Ok((status, text, json))
+        Ok((status, reply))
     }
 
     /// Запрос к API, возвращает поле `result`.
-    pub(super) fn send(&self, rb: RequestBuilder) -> Res<Value> {
-        let (status, text, json) = self.send_json(rb)?;
-        let v = json.map_err(|_| format!("HTTP {status}: {}", short(&text)))?;
+    pub(super) fn send(&self, rb: RequestBuilder) -> Res<Reply> {
+        let (status, reply) = self.send_json(rb)?;
+        let v = reply.map_err(|(text, _)| format!("HTTP {status}: {}", short(&text)))?;
         if !status.is_success() {
             let msg = v
                 .pointer("/error/message")
@@ -521,46 +515,47 @@ impl Api {
             }
             return Err(format!("HTTP {status}: {msg}"));
         }
-        Ok(take_result(v).unwrap_or_default())
+        Ok(v.into_result().unwrap_or_default())
     }
 
-    pub(super) fn get(&self, path: &str, query: &[(&str, &str)]) -> Res<Value> {
+    pub(super) fn get(&self, path: &str, query: &[(&str, &str)]) -> Res<Reply> {
         self.send(self.req(Method::GET, path).query(query))
     }
 
     /// Блоки лендингов отвечают так же, как официальному приложению для Windows.
     #[cfg(not(target_os = "android"))]
-    pub fn get_raw(&self, path: &str) -> Res<Value> {
+    pub fn get_raw(&self, path: &str) -> Res<Reply> {
         self.send_raw(self.desktop_req(Method::GET, path))
     }
 
     /// На телефоне блоки как у мобильного клиента: сервер собирает страницы по его версии.
     #[cfg(target_os = "android")]
-    pub fn get_raw(&self, path: &str) -> Res<Value> {
+    pub fn get_raw(&self, path: &str) -> Res<Reply> {
         let rb = self
             .req_as(Method::GET, path, ANDROID_APP_CLIENT)
             .header("X-Yandex-Music-Device", mobile_device_header());
         self.send_raw(rb)
     }
 
-    pub fn post_raw(&self, path: &str, body: &Value) -> Res<Value> {
+    pub fn post_raw(&self, path: &str, body: &Value) -> Res<Reply> {
         self.send_raw(self.desktop_req(Method::POST, path).json(body))
     }
 
-    pub(super) fn send_raw(&self, rb: RequestBuilder) -> Res<Value> {
-        let (status, text, json) = self.send_json(rb)?;
+    pub(super) fn send_raw(&self, rb: RequestBuilder) -> Res<Reply> {
+        let (status, reply) = self.send_json(rb)?;
         if !status.is_success() {
+            let said = short(reply.as_ref().map_or_else(|(text, _)| text, Reply::text));
             if status.as_u16() == 401 {
-                return Err(format!("нет доступа (HTTP {status}) — токен не подошёл или истёк. {}", short(&text)));
+                return Err(format!("нет доступа (HTTP {status}) — токен не подошёл или истёк. {said}"));
             }
-            return Err(format!("HTTP {status}: {}", short(&text)));
+            return Err(format!("HTTP {status}: {said}"));
         }
-        let v = json.map_err(|e| e.to_string())?;
-        Ok(take_result(v).unwrap_or_else(|whole| whole))
+        let v = reply.map_err(|(_, e)| e.to_string())?;
+        Ok(v.into_result().unwrap_or_else(|whole| whole))
     }
 
     /// Настройки аккаунта: `aiContentReductionEnabled` и прочее.
-    pub fn account_settings(&self) -> Res<Value> {
+    pub fn account_settings(&self) -> Res<Reply> {
         self.get("/account/settings", &[])
     }
 
@@ -582,7 +577,7 @@ impl Api {
     /// Имя для показа и ссылка на аватар 100×100.
     pub fn about(&self) -> Res<(String, Option<String>)> {
         let v = self.get("/account/about", &[])?;
-        let name = s(v.get("publicName")).filter(|n| !n.is_empty()).unwrap_or_else(|| str_of(&v, "login"));
+        let name = s(v.get("publicName")).filter(|n| !n.is_empty()).unwrap_or_else(|| str_of(v.root(), "login"));
         let avatar = s(v.get("avatarId")).map(|id| format!("https://avatars.yandex.net/get-yapic/{id}/islands-retina-50"));
         Ok((name, avatar))
     }
@@ -590,7 +585,7 @@ impl Api {
     /// Включённые серверные эксперименты оригинала (`account/experiments/details`).
     pub fn experiments_on(&self) -> Res<std::collections::HashSet<String>> {
         let v = self.get_raw("/account/experiments/details")?;
-        Ok(experiments_on(&v))
+        Ok(experiments_on(v.root()))
     }
 
     // ---------- аудио ----------
@@ -699,9 +694,9 @@ impl Api {
         let url = di
             .get("url")
             .and_then(|u| u.as_str())
-            .or_else(|| di.get("urls")?.get(0)?.as_str())
+            .or_else(|| di.pointer("/urls/0")?.as_str())
             .ok_or("нет url в downloadInfo")?;
-        Ok(FileInfo { codec: str_of(di, "codec"), url: url.to_string(), bitrate: di.get("bitrate").and_then(Value::as_u64).unwrap_or(0) })
+        Ok(FileInfo { codec: str_of(di, "codec"), url: url.to_string(), bitrate: di.get("bitrate").and_then(Json::as_u64).unwrap_or(0) })
     }
 
     /// Скачать файл потоком на диск, продолжая с места прошлой попытки; поднятый `stop` прерывает
@@ -834,38 +829,44 @@ mod tests {
             "WebNextVibeDescription": { "group": "default", "value": { "title": "default" } },
             "WebNextOther": { "value": { "title": "on" } }
         });
-        let on = experiments_on(&v);
+        let on = experiments_on(crate::api::json::tree(v.clone()));
         assert!(on.contains("WebNextWaveLikesAndShares"));
         assert_eq!(on.len(), 1);
-        assert!(experiments_on(&json!([])).is_empty());
+        assert!(experiments_on(crate::api::json::tree(json!([]))).is_empty());
     }
 
-    fn variants() -> Vec<Value> {
-        vec![
-            json!({"codec": "mp3", "bitrateInKbps": 320, "preview": true, "downloadInfoUrl": "https://storage.mds.yandex.net/preview"}),
-            json!({"codec": "mp3", "bitrateInKbps": 64, "preview": false, "downloadInfoUrl": "https://storage.mds.yandex.net/low"}),
-            json!({"codec": "mp3", "bitrateInKbps": 192, "preview": false, "downloadInfoUrl": "https://storage.mds.yandex.net/mid"}),
-            json!({"codec": "mp3", "bitrateInKbps": 320, "preview": false, "downloadInfoUrl": "https://storage.mds.yandex.net/high"}),
-        ]
+    fn list(items: Value) -> Array<'static> {
+        crate::api::json::tree(items).as_array().unwrap()
+    }
+
+    fn link(variant: Option<Json>) -> String {
+        str_of(variant.unwrap(), "downloadInfoUrl").replace("https://storage.mds.yandex.net/", "")
+    }
+
+    fn variants() -> Array<'static> {
+        list(json!([
+            {"codec": "mp3", "bitrateInKbps": 320, "preview": true, "downloadInfoUrl": "https://storage.mds.yandex.net/preview"},
+            {"codec": "mp3", "bitrateInKbps": 64, "preview": false, "downloadInfoUrl": "https://storage.mds.yandex.net/low"},
+            {"codec": "mp3", "bitrateInKbps": 192, "preview": false, "downloadInfoUrl": "https://storage.mds.yandex.net/mid"},
+            {"codec": "mp3", "bitrateInKbps": 320, "preview": false, "downloadInfoUrl": "https://storage.mds.yandex.net/high"},
+        ]))
     }
 
     #[test]
     fn quality_picks_bitrate_and_resume_keeps_that_variant() {
         let arr = variants();
-        assert_eq!(pick_variant(&arr, 0).unwrap()["downloadInfoUrl"], "https://storage.mds.yandex.net/high");
-        assert_eq!(pick_variant(&arr, 1).unwrap()["downloadInfoUrl"], "https://storage.mds.yandex.net/mid");
-        assert_eq!(pick_variant(&arr, 2).unwrap()["downloadInfoUrl"], "https://storage.mds.yandex.net/low");
-        let key = variant_key(pick_variant(&arr, 0).unwrap());
-        let later = [
-            json!({"codec": "mp3", "bitrateInKbps": 64, "preview": false, "downloadInfoUrl": "https://storage.mds.yandex.net/low-2"}),
-            json!({"codec": "mp3", "bitrateInKbps": 320, "preview": false, "downloadInfoUrl": "https://storage.mds.yandex.net/high-2"}),
-            json!({"codec": "aac", "bitrateInKbps": 320, "preview": false, "downloadInfoUrl": "https://storage.mds.yandex.net/aac"}),
-        ];
-        let again = find_variant(&later, &key).unwrap();
-        assert_eq!(again["bitrateInKbps"], 320);
-        assert_eq!(again["codec"], "mp3");
-        assert_eq!(pick_variant(&later, 2).unwrap()["downloadInfoUrl"], "https://storage.mds.yandex.net/low-2");
-        assert!(find_variant(&later[..1], &key).is_none());
+        assert_eq!(link(pick_variant(arr, 0)), "high");
+        assert_eq!(link(pick_variant(arr, 1)), "mid");
+        assert_eq!(link(pick_variant(arr, 2)), "low");
+        let key = variant_key(pick_variant(arr, 0).unwrap());
+        let later = list(json!([
+            {"codec": "mp3", "bitrateInKbps": 64, "preview": false, "downloadInfoUrl": "https://storage.mds.yandex.net/low-2"},
+            {"codec": "mp3", "bitrateInKbps": 320, "preview": false, "downloadInfoUrl": "https://storage.mds.yandex.net/high-2"},
+            {"codec": "aac", "bitrateInKbps": 320, "preview": false, "downloadInfoUrl": "https://storage.mds.yandex.net/aac"},
+        ]));
+        assert_eq!(link(find_variant(later, &key)), "high-2");
+        assert_eq!(link(pick_variant(later, 2)), "low-2");
+        assert!(find_variant(list(json!([{"codec": "mp3", "bitrateInKbps": 64}])), &key).is_none());
     }
 
     #[test]
@@ -983,9 +984,9 @@ mod tests {
     fn lost_network_is_not_an_empty_page() {
         let page = Optional::default();
         assert!(page.part(Err("сеть: обрыв".into())).is_err());
-        assert_eq!(page.part(Err("HTTP 404 Not Found: ".into())), Ok(Value::Null));
+        assert!(page.part(Err("HTTP 404 Not Found: ".into())).is_ok_and(|v| v.root().is_null()));
         assert!(!page.is_unsure(), "404 не пройдёт и через минуту");
-        assert_eq!(page.part(Err("HTTP 502 Bad Gateway: ".into())), Ok(Value::Null));
+        assert!(page.part(Err("HTTP 502 Bad Gateway: ".into())).is_ok_and(|v| v.root().is_null()));
         assert!(page.is_unsure());
     }
 }

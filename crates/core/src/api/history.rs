@@ -1,11 +1,12 @@
 //! История прослушиваний: дни, в каждом — откуда слушали и какие треки.
 
+use super::json::{Json, Reply};
 use super::target;
 use super::types::{hex_color, parse_album, parse_artist, parse_playlist, parse_track, str_of, Res, Track};
 use super::Api;
 use crate::fmt::MONTHS;
 use chrono::{Datelike, NaiveDate};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone)]
@@ -40,69 +41,60 @@ pub struct Group {
 const MAX_TRACKS: usize = 1000;
 
 pub fn load(api: &Api) -> Res<Vec<Day>> {
-    let mut v = api.get_raw("/music-history?fullModelsCount=50")?;
-    trim(&mut v);
-    fill(api, &mut v)?;
-    Ok(parse(&v))
+    let history = api.get_raw("/music-history?fullModelsCount=50")?;
+    let days = days(history.root());
+    let rest = rest(api, &days)?;
+    let mut models = Models::new();
+    for it in rest.iter().flat_map(|r| arr(r.root(), "items")) {
+        if let Some(model) = it.pointer("/data/fullModel") {
+            models.insert(key(it), model);
+        }
+    }
+    Ok(parse(&days, &models))
 }
 
-fn arr<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
-    v.get(key).and_then(|a| a.as_array()).into_iter().flatten()
+fn arr<'a>(v: Json<'a>, key: &str) -> impl Iterator<Item = Json<'a>> {
+    v.get(key).and_then(Json::as_array).into_iter().flatten()
 }
 
-fn arr_mut<'a>(v: &'a mut Value, key: &str) -> impl Iterator<Item = &'a mut Value> {
-    v.get_mut(key).and_then(|a| a.as_array_mut()).into_iter().flatten()
+/// Полные данные, которых не было в самой истории.
+type Models<'a> = HashMap<String, Json<'a>>;
+
+/// Откуда слушали и какие треки, лишние уже отрезаны.
+struct Item<'a> {
+    context: Option<Json<'a>>,
+    tracks: Vec<Json<'a>>,
 }
 
-fn trim(v: &mut Value) {
+/// Дата и что в этот день слушали.
+fn days(v: Json) -> Vec<(String, Vec<Item>)> {
     let mut left = MAX_TRACKS;
-    for tab in arr_mut(v, "historyTabs") {
-        for it in arr_mut(tab, "items") {
-            if let Some(t) = it.get_mut("tracks").and_then(|t| t.as_array_mut()) {
-                t.truncate(left);
-                left -= t.len();
-            }
-        }
-    }
+    let mut item = |it| {
+        let tracks: Vec<_> = arr(it, "tracks").take(left).collect();
+        left -= tracks.len();
+        Item { context: it.get("context"), tracks }
+    };
+    arr(v, "historyTabs").map(|tab| (str_of(tab, "date"), arr(tab, "items").map(&mut item).collect())).collect()
 }
 
-/// Контексты и треки дня по очереди.
-fn each(v: &mut Value, f: &mut impl FnMut(&mut Value)) {
-    for tab in arr_mut(v, "historyTabs") {
-        for it in arr_mut(tab, "items") {
-            if let Some(c) = it.get_mut("context") {
-                f(c);
-            }
-            for t in arr_mut(it, "tracks") {
-                f(t);
-            }
-        }
-    }
-}
-
-fn key(it: &Value) -> String {
-    format!("{}{}", str_of(it, "type"), it.pointer("/data/itemId").map(|x| x.to_string()).unwrap_or_default())
+fn key(it: Json) -> String {
+    format!("{}{}", str_of(it, "type"), it.pointer("/data/itemId").map(|x| x.to_value().to_string()).unwrap_or_default())
 }
 
 /// Полные данные сервер присылает только для первых треков, остальное — запросом items.
-fn fill(api: &Api, v: &mut Value) -> Res<()> {
+fn rest(api: &Api, days: &[(String, Vec<Item>)]) -> Res<Vec<Reply>> {
     let mut seen = HashSet::new();
     let mut want = Vec::new();
-    each(v, &mut |it| {
-        if it.pointer("/data/fullModel").is_none() && seen.insert(key(it)) {
-            want.push(json!({ "type": it.get("type"), "data": { "itemId": it.pointer("/data/itemId") } }));
+    for it in days.iter().flat_map(|(_, items)| items).flat_map(|item| item.context.iter().chain(&item.tracks)) {
+        if it.pointer("/data/fullModel").is_none() && seen.insert(key(*it)) {
+            let field = |path: &str| it.pointer(path).map(Json::to_value);
+            want.push(json!({ "type": field("/type"), "data": { "itemId": field("/data/itemId") } }));
         }
-    });
-    let mut got = HashMap::new();
+    }
+    let mut got = Vec::new();
     for chunk in want.chunks(200) {
         match api.post_raw("/music-history/items", &json!({ "items": chunk })) {
-            Ok(r) => {
-                for it in arr(&r, "items") {
-                    if let Some(fm) = it.pointer("/data/fullModel") {
-                        got.insert(key(it), fm.clone());
-                    }
-                }
-            }
+            Ok(reply) => got.push(reply),
             // День остался бы без части треков, и это сошло бы за всю историю.
             Err(e) if super::client::is_temporary(&e) => return Err(e),
             Err(e) => {
@@ -111,26 +103,20 @@ fn fill(api: &Api, v: &mut Value) -> Res<()> {
             }
         }
     }
-    each(v, &mut |it| {
-        if it.pointer("/data/fullModel").is_none() {
-            if let (Some(fm), Some(data)) = (got.get(&key(it)), it.get_mut("data").and_then(|d| d.as_object_mut())) {
-                data.insert("fullModel".into(), fm.clone());
-            }
-        }
-    });
-    Ok(())
+    Ok(got)
 }
 
-fn parse(v: &Value) -> Vec<Day> {
-    arr(v, "historyTabs")
-        .map(|tab| Day { date: str_of(tab, "date"), groups: arr(tab, "items").map(group).filter(|g| !g.tracks.is_empty()).collect() })
+fn parse(days: &[(String, Vec<Item>)], models: &Models) -> Vec<Day> {
+    days.iter()
+        .map(|(date, items)| Day { date: date.clone(), groups: items.iter().map(|it| group(it, models)).filter(|g| !g.tracks.is_empty()).collect() })
         .filter(|d| !d.groups.is_empty())
         .collect()
 }
 
-fn group(it: &Value) -> Group {
-    let c = it.get("context").unwrap_or(&Value::Null);
-    let fm = c.pointer("/data/fullModel").unwrap_or(&Value::Null);
+fn group<'a>(it: &Item<'a>, models: &Models<'a>) -> Group {
+    let model = |it: Json<'a>| it.pointer("/data/fullModel").or_else(|| models.get(&key(it)).copied());
+    let c = it.context.unwrap_or(Json::NULL);
+    let fm = model(c).unwrap_or(Json::NULL);
     let mut g = Group {
         kind: Kind::Other,
         target: String::new(),
@@ -138,11 +124,11 @@ fn group(it: &Value) -> Group {
         subtitle: String::new(),
         cover: None,
         bg: None,
-        tracks: arr(it, "tracks").filter_map(|t| parse_track(t.pointer("/data/fullModel")?)).collect(),
+        tracks: it.tracks.iter().filter_map(|t| parse_track(model(*t)?)).collect(),
     };
     match str_of(c, "type").as_str() {
         "wave" => {
-            let w = fm.get("wave").unwrap_or(&Value::Null);
+            let w = fm.get("wave").unwrap_or(Json::NULL);
             g.kind = Kind::Wave;
             g.target = format!("station:{}", c.pointer("/data/itemId/seeds/0").and_then(|s| s.as_str()).unwrap_or(crate::api::WAVE));
             g.title = Some(str_of(w, "title")).filter(|t| !t.is_empty()).unwrap_or_else(|| "Моя волна".into());
@@ -211,15 +197,12 @@ mod tests {
 
     #[test]
     fn trims_to_limit() {
-        let tracks: Vec<Value> = (0..700).map(|i| json!({ "type": "track", "data": { "itemId": { "trackId": i.to_string() } } })).collect();
-        let mut v = json!({ "historyTabs": [
+        let tracks: Vec<serde_json::Value> = (0..700).map(|i| json!({ "type": "track", "data": { "itemId": { "trackId": i.to_string() } } })).collect();
+        let v = Reply::from(json!({ "historyTabs": [
             { "date": "2026-01-02", "items": [{ "tracks": tracks }] },
             { "date": "2026-01-01", "items": [{ "tracks": tracks }, { "tracks": tracks }] },
-        ]});
-        trim(&mut v);
-        let n: Vec<usize> = v.pointer("/historyTabs").unwrap().as_array().unwrap().iter()
-            .flat_map(|t| t["items"].as_array().unwrap().iter().map(|i| i["tracks"].as_array().unwrap().len()))
-            .collect();
+        ]}));
+        let n: Vec<usize> = days(v.root()).iter().flat_map(|(_, items)| items).map(|item| item.tracks.len()).collect();
         assert_eq!(n, [700, 300, 0]);
     }
 }

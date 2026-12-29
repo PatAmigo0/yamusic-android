@@ -252,7 +252,7 @@ fn saved_stems_matches_plain_and_legacy_dash() {
 
     let stems = saved_stems(&dir);
     let mk = |artists: &str, title: &str| {
-        crate::api::parse_track(&serde_json::json!({"id": "1", "title": title, "artists": [{"name": artists}]})).unwrap()
+        crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id": "1", "title": title, "artists": [{"name": artists}]}).clone())).unwrap()
     };
     assert!(is_saved_in(&stems, &mk("Perfume", "Electro World"), Naming::Plain));
     assert!(is_saved_in(&stems, &mk("Old", "Track"), Naming::Plain));
@@ -266,7 +266,7 @@ fn saved_stems_matches_plain_and_legacy_dash() {
 fn long_names_fit_the_file_system_and_versions_differ() {
     let mk = |title: &str, version: &str| {
         let t = serde_json::json!({"id": "1", "title": title, "version": version, "artists": [{"name": "Кино"}]});
-        crate::api::parse_track(&t).unwrap()
+        crate::api::parse_track(crate::api::json::tree(t.clone())).unwrap()
     };
     let stem = track_file_stem(&mk(&"夜".repeat(300), ""), Naming::Plain);
     assert!(stem.len() <= 255 - ".tagged.part".len() && stem.ends_with('夜'), "{}", stem.len());

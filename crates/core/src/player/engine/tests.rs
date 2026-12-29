@@ -11,7 +11,7 @@ fn failed_download_does_not_finish_or_repeat_the_track() {
     for repeat in [Repeat::Off, Repeat::One] {
         let mut engine = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
         engine.q.repeat = repeat;
-        engine.q.current = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "track"}));
+        engine.q.current = crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id": 7, "title": "track"}).clone()));
         engine.current_buf = Some(Buf::failed_for_test());
         engine.loaded = true;
         engine.finish_track();
@@ -65,7 +65,7 @@ fn excellent_quality_opens_flac_and_falls_back_to_playable_mp3() {
                 }
             }
         });
-        let track = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "track"})).unwrap();
+        let track = crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id": 7, "title": "track"}).clone())).unwrap();
         let (_, mut decoder, label) = load_track(&api, &track, 0).unwrap();
         assert_eq!(label, expected);
         assert!(decoder.next().is_some());
@@ -78,7 +78,7 @@ fn excellent_quality_opens_flac_and_falls_back_to_playable_mp3() {
 
 #[test]
 fn next_track_is_fetched_once_the_current_one_is_downloaded() {
-    let track = |id: u32| crate::api::parse_track(&serde_json::json!({"id": id, "title": "track"})).unwrap();
+    let track = |id: u32| crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id": id, "title": "track"}).clone())).unwrap();
     for (position, downloaded, expected) in [(10.0, false, false), (10.0, true, true), (170.0, false, true)] {
         let mut engine = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
         engine.api = Some(Api::local_server("http://127.0.0.1:1".into()));
@@ -99,7 +99,7 @@ fn next_track_is_fetched_once_the_current_one_is_downloaded() {
 
 #[test]
 fn next_track_waits_after_a_failure_and_is_skipped_when_not_needed() {
-    let track = |id: u32| crate::api::parse_track(&serde_json::json!({"id": id, "title": "track"})).unwrap();
+    let track = |id: u32| crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id": id, "title": "track"}).clone())).unwrap();
     let ready = || {
         let mut engine = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
         engine.api = Some(Api::local_server("http://127.0.0.1:1".into()));
@@ -141,7 +141,7 @@ fn next_track_waits_after_a_failure_and_is_skipped_when_not_needed() {
 fn lost_network_keeps_the_track_and_tries_again() {
     let mut engine = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
     engine.api = Some(Api::local_server("http://127.0.0.1:1".into()));
-    engine.q.current = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "track"}));
+    engine.q.current = crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id": 7, "title": "track"}).clone()));
     engine.paused = false;
     engine.on_load_error("download-info: сеть: нет маршрута".into());
     assert_eq!(engine.q.current.as_ref().unwrap().id, "7");
@@ -169,7 +169,7 @@ fn superseded_prefetch_starts_a_new_worker() {
     let (tx, rx) = mpsc::channel();
     let mut engine = Engine::new(tx, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
     engine.api = Some(Api::local_server(format!("http://{}", server.local_addr().unwrap())));
-    let track = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "track"})).unwrap();
+    let track = crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id": 7, "title": "track"}).clone())).unwrap();
     let key = PrefetchKey::current(&track.id);
     engine.prefetching = Some(PrefetchKey { id: key.id.clone(), quality: key.quality.wrapping_add(1) });
     engine.q.queue.push_back(track);
@@ -204,7 +204,7 @@ fn superseded_prefetch_starts_a_new_worker() {
 #[test]
 fn changing_quality_discards_ready_and_inflight_prefetch() {
     let mut engine = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
-    let track = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "track"})).unwrap();
+    let track = crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id": 7, "title": "track"}).clone())).unwrap();
     let buf = Buf::from_bytes(include_bytes!("../../../tests/fixtures/silence.mp3"));
     let audio = || (buf.clone(), Decoded::open(buf.reader()).unwrap(), "MP3".into());
     let mut key = PrefetchKey::current(&track.id);
@@ -271,7 +271,7 @@ fn login_retries_after_network_error() {
 #[test]
 fn wave_back_survives_manual_next() {
     let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
-    let track = |id: &str| crate::api::parse_track(&serde_json::json!({"id":id, "title":id})).unwrap();
+    let track = |id: &str| crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id":id, "title":id}).clone())).unwrap();
     e.q.history.push(track("B"));
     let mut a = track("A");
     a.batch_id = "b".into();
@@ -286,7 +286,7 @@ fn wave_back_survives_manual_next() {
 
 fn wave_with_manual_insert() -> QueueState {
     let track = |id: &str, explicit: bool| {
-        let mut t = crate::api::parse_track(&serde_json::json!({"id":id, "title":id})).unwrap();
+        let mut t = crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id":id, "title":id}).clone())).unwrap();
         t.batch_id = "wave".into();
         t.explicit = explicit;
         t
@@ -308,7 +308,7 @@ fn filtering_a_manual_insert_keeps_only_the_returned_track() {
 fn jumping_over_a_returned_track_does_not_pin_another_recommendation() {
     let mut q = QueueState::default();
     for id in 1..=4 {
-        let mut t = crate::api::parse_track(&serde_json::json!({"id":id,"title":"t"})).unwrap();
+        let mut t = crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id":id,"title":"t"}).clone())).unwrap();
         t.batch_id = "b".into();
         q.queue.push_back(t);
     }
@@ -323,7 +323,7 @@ fn jumping_over_a_returned_track_does_not_pin_another_recommendation() {
 fn wave_skip_keeps_tracks_returned_by_back() {
     let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
     let t = |id: u32| {
-        let mut t = crate::api::parse_track(&serde_json::json!({"id": id, "title": "t"})).unwrap();
+        let mut t = crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id": id, "title": "t"}).clone())).unwrap();
         t.batch_id = "b".into();
         t
     };
@@ -338,7 +338,7 @@ fn wave_skip_keeps_tracks_returned_by_back() {
 #[test]
 fn enqueued_list_keeps_its_order() {
     let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
-    let t = |id: u32| crate::api::parse_track(&serde_json::json!({"id": id, "title": "t"})).unwrap();
+    let t = |id: u32| crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id": id, "title": "t"}).clone())).unwrap();
     let ids = |e: &Engine| e.q.queue.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
     e.q.queue.push_back(t(1));
     e.cmd(Cmd::Enqueue { tracks: vec![t(2), t(3)], next: true });
@@ -358,7 +358,7 @@ fn logout_clears_restored_playback_flag() {
 #[test]
 fn closing_while_restored_track_loads_keeps_ynison_position() {
     let mut engine = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
-    let track = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "Track", "durationMs": 120000})).unwrap();
+    let track = crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id": 7, "title": "Track", "durationMs": 120000}).clone())).unwrap();
     engine.apply_resume(Resume {
         source: Source::Wave, tracks: vec![track], index: 0, position: 37.5, repeat: Repeat::Off, order: None,
         foreign: false,
@@ -375,7 +375,7 @@ fn seek_keeps_latest_position_until_audio_acknowledges_it() {
     let player = Player { tx, shared: e.shared.clone(), likes: e.likes.clone(), dislikes: e.dislikes.clone(), eq: e.eq.clone() };
     e.loaded = true;
     e.held_pos = Some(10.0);
-    e.sh().track = crate::api::parse_track(&serde_json::json!({"id": 1, "title": "seek"}));
+    e.sh().track = crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id": 1, "title": "seek"}).clone()));
     e.sh().duration = 100.0;
     e.sync();
 
@@ -408,7 +408,7 @@ fn seek_is_refused_until_the_track_is_loaded_but_not_while_a_place_downloads() {
     let (tx, rx) = mpsc::channel();
     let mut e = Engine::new(tx.clone(), Default::default(), Default::default(), Arc::new(|| {}), Default::default());
     let player = Player { tx, shared: e.shared.clone(), likes: e.likes.clone(), dislikes: e.dislikes.clone(), eq: e.eq.clone() };
-    e.sh().track = crate::api::parse_track(&serde_json::json!({"id": 1, "title": "seek"}));
+    e.sh().track = crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id": 1, "title": "seek"}).clone()));
     e.sh().duration = 100.0;
     e.sh().loading = true;
     e.sync();
@@ -431,7 +431,7 @@ fn dislike_survives_an_earlier_like_reply() {
     e.bg = bg;
     e.api = Some(Api::new(""));
     e.uid = "account".into();
-    let track = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "Track"})).unwrap();
+    let track = crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id": 7, "title": "Track"}).clone())).unwrap();
     e.q.current = Some(track.clone());
     e.toggle_like(track, None);
     e.cmd(Cmd::Dislike(None));
@@ -459,7 +459,7 @@ fn queued_likes_keep_the_last_saved_state_on_error() {
     e.bg = bg;
     e.api = Some(Api::new(""));
     e.uid = "account".into();
-    let track = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "Track"})).unwrap();
+    let track = crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id": 7, "title": "Track"}).clone())).unwrap();
     let reply = |seq, remove, result| Msg::ReactionFinished { uid: "account".into(), id: "7".into(), seq, kind: Reaction::Like, remove, result };
     e.toggle_like(track.clone(), None);
     e.toggle_like(track.clone(), None);
@@ -479,7 +479,7 @@ fn queued_likes_keep_the_last_saved_state_on_error() {
 fn unshuffle_restores_deferred_list_order() {
     let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
     let tracks = ["A", "B", "C", "D"].map(|id| {
-        crate::api::parse_track(&serde_json::json!({"id":id, "title":id, "explicit":true})).unwrap()
+        crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id":id, "title":id, "explicit":true}).clone())).unwrap()
     });
     e.q.prepare_play_list(tracks.into(), 0, After::Loop);
     e.q.shuffle = true;
@@ -494,8 +494,8 @@ fn unshuffle_restores_deferred_list_order() {
 #[test]
 fn explicit_filter_survives_repeat_and_previous() {
     let mut engine = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
-    let blocked = crate::api::parse_track(&serde_json::json!({"id":1,"title":"E","explicit":true})).unwrap();
-    let allowed = crate::api::parse_track(&serde_json::json!({"id":2,"title":"A"})).unwrap();
+    let blocked = crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id":1,"title":"E","explicit":true}).clone())).unwrap();
+    let allowed = crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id":2,"title":"A"}).clone())).unwrap();
     let mut wave = wave_with_manual_insert();
     let previous = crate::api::ALLOW_EXPLICIT.swap(false, std::sync::atomic::Ordering::Relaxed);
     let next = wave.pop_next().0;
@@ -576,7 +576,7 @@ fn wave_rejects_list_repeat() {
 fn failed_output_keeps_the_track_and_play_opens_it_again() {
     let _card = crate::audio::output::sound_card();
     let mut engine = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
-    let track = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "Track", "durationMs": 120000})).unwrap();
+    let track = crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id": 7, "title": "Track", "durationMs": 120000}).clone())).unwrap();
     engine.q.current = Some(track);
     engine.paused = false;
     let buf = Buf::from_bytes(include_bytes!("../../../tests/fixtures/silence.mp3"));
@@ -601,8 +601,8 @@ fn failed_output_keeps_the_track_and_play_opens_it_again() {
 #[test]
 fn auth_401_fails_immediately_and_update_token_restores_session() {
     let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
-    let t1 = crate::api::parse_track(&serde_json::json!({"id": 1, "title": "One", "durationMs": 120000})).unwrap();
-    let t2 = crate::api::parse_track(&serde_json::json!({"id": 2, "title": "Two", "durationMs": 120000})).unwrap();
+    let t1 = crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id": 1, "title": "One", "durationMs": 120000}).clone())).unwrap();
+    let t2 = crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id": 2, "title": "Two", "durationMs": 120000}).clone())).unwrap();
     e.api = Some(Api::new("old"));
     e.uid = "u1".into();
     e.sh().status = Status::Ready;
@@ -677,7 +677,7 @@ fn stream_and_decode() {
 fn engine_with(ids: &[u64]) -> Engine {
     let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
     let mut tracks: VecDeque<_> = ids.iter()
-        .map(|id| crate::api::parse_track(&serde_json::json!({"id": id, "title": "t", "durationMs": 120000})).unwrap()).collect();
+        .map(|id| crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id": id, "title": "t", "durationMs": 120000}).clone())).unwrap()).collect();
     e.q.current = tracks.pop_front();
     e.q.queue = tracks;
     e.paused = false;
@@ -768,7 +768,7 @@ fn seek_past_the_download_waits_instead_of_blocking() {
 #[test]
 fn wave_keeps_tracks_queued_by_hand() {
     let mut q = QueueState { source: Source::Wave, ..Default::default() };
-    let mut from_wave = crate::api::parse_track(&serde_json::json!({"id": 1, "title": "t"})).unwrap();
+    let mut from_wave = crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id": 1, "title": "t"}).clone())).unwrap();
     from_wave.batch_id = "b".into();
     let mut other = from_wave.clone();
     other.id = "2".into();
@@ -780,7 +780,7 @@ fn wave_keeps_tracks_queued_by_hand() {
 
 #[test]
 fn repeated_shuffled_list_is_shuffled_again() {
-    let all: Vec<_> = (0..60).map(|id| crate::api::parse_track(&serde_json::json!({"id": id, "title": "t"})).unwrap()).collect();
+    let all: Vec<_> = (0..60).map(|id| crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id": id, "title": "t"}).clone())).unwrap()).collect();
     let mut q = QueueState { repeat: Repeat::All, shuffle: true, ..Default::default() };
     q.list = Some(ListPlay { deferred: VecDeque::new(), all: all.clone(), after: After::Loop });
     let first = q.pop_next().0.unwrap();

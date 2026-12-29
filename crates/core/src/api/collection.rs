@@ -1,6 +1,7 @@
 //! Коллекция пользователя: лайки, дизлайки, плейлисты и закреплённые элементы.
 
 use reqwest::Method;
+use super::json::{Json, Reply};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -69,27 +70,27 @@ impl Api {
             let playlists = sc.spawn(|| page.part(self.collection_block("playlists-liked-and-playlists-created", count)));
             let albums = sc.spawn(|| page.part(self.collection_block("albums-liked-and-albums-presaved", count)));
             let (likes_count, likes_preview) = self.collection_likes()?;
-            let top_artists = joined(top)?.get("artists").and_then(Value::as_array).into_iter().flatten().filter_map(parse_top_artist).collect();
+            let top_artists = joined(top)?.get("artists").and_then(Json::as_array).into_iter().flatten().filter_map(parse_top_artist).collect();
             let (playlists, albums) = (joined(playlists)?, joined(albums)?);
             Ok(CollectionOverview {
                 likes_count,
                 likes_preview,
                 top_artists,
-                playlist_tabs: tabs(&playlists, "playlist", parse_playlist),
-                album_tabs: tabs(&albums, "album", parse_album),
+                playlist_tabs: tabs(playlists.root(), "playlist", parse_playlist),
+                album_tabs: tabs(albums.root(), "album", parse_album),
                 unsure: page.is_unsure(),
             })
         })
     }
 
-    fn collection_block(&self, block: &str, count: u32) -> Res<Value> {
+    fn collection_block(&self, block: &str, count: u32) -> Res<Reply> {
         self.get_raw(&format!("/landing-blocks/collection/{block}?count={count}"))
     }
 
     /// «Тайник»: забытые лайки.
     fn stash(&self) -> Option<Arc<super::landing::LBlock>> {
         let v = self.get_raw("/landing/block/STASH/smart-open-playlist/MISSED_LIKES").ok()?;
-        let block = super::landing::parse_block("SMART_OPEN_PLAYLIST", &v);
+        let block = super::landing::parse_block("SMART_OPEN_PLAYLIST", v.root());
         (!block.tracks.is_empty()).then(|| Arc::new(block))
     }
 
@@ -119,9 +120,9 @@ impl Api {
     pub fn collection_tabs(&self, block: &str) -> Res<Vec<(String, Vec<Card>)>> {
         let v = self.collection_block(block, 500)?;
         Ok(if block.starts_with("albums") {
-            tabs(&v, "album", parse_album).into_iter().map(|(t, a)| (t, a.iter().map(album_card).collect())).collect()
+            tabs(v.root(), "album", parse_album).into_iter().map(|(t, a)| (t, a.iter().map(album_card).collect())).collect()
         } else {
-            tabs(&v, "playlist", parse_playlist).into_iter().map(|(t, p)| (t, p.iter().map(playlist_card).collect())).collect()
+            tabs(v.root(), "playlist", parse_playlist).into_iter().map(|(t, p)| (t, p.iter().map(playlist_card).collect())).collect()
         })
     }
 
@@ -129,7 +130,7 @@ impl Api {
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub fn collection_playlists(&self) -> Res<Vec<(String, Vec<Playlist>)>> {
         let v = self.collection_block("playlists-liked-and-playlists-created", 500)?;
-        Ok(tabs(&v, "playlist", parse_playlist))
+        Ok(tabs(v.root(), "playlist", parse_playlist))
     }
 
     /// Закрепить в боковой панели или открепить: album:ID, artist:ID, playlist:UID:KIND, station:ID.
@@ -179,11 +180,11 @@ impl Api {
         let mut received = 0;
         for page in 0.. {
             let v = self.get_raw(&format!("/users/{uid}/likes/artists/page?page={page}&pageSize=100"))?;
-            let Some(rows) = v.get("artists").and_then(Value::as_array) else { break };
+            let Some(rows) = v.get("artists").and_then(Json::as_array) else { break };
             let before = out.len();
             out.extend(rows.iter().filter_map(parse_artist).filter(|artist| seen.insert(artist.id.clone())));
             received += rows.len() as u64;
-            let total = v.pointer("/pager/total").and_then(Value::as_u64);
+            let total = v.pointer("/pager/total").and_then(Json::as_u64);
             // С известным total промежуточная страница может целиком повторять предыдущую.
             // Без total останавливаемся и на повторе последней страницы.
             if rows.is_empty() || total.map_or(rows.len() < 100 || out.len() == before, |n| received >= n) {
@@ -259,7 +260,7 @@ impl Api {
             self.req(Method::POST, &format!("/users/{uid}/dislikes/tracks/{action}"))
                 .form(&[("track-ids", track_full_id)]),
         )
-        .map(|v| crate::config::log(format!("dislike {action} {track_full_id}: {v}")))
+        .map(|v| crate::config::log(format!("dislike {action} {track_full_id}: {}", v.text())))
     }
 
     pub fn dislike_artist(&self, uid: &str, id: &str, remove: bool) -> Res<()> {
@@ -286,9 +287,9 @@ impl Api {
 
     pub fn playlist(&self, uid: &str, kind: &str) -> Res<(Playlist, Vec<Track>)> {
         let v = self.get(&format!("/users/{uid}/playlists/{kind}"), &[])?;
-        let pl = parse_playlist(&v).ok_or("нет данных о плейлисте")?;
-        let items = v.get("tracks").and_then(|t| t.as_array()).map(Vec::as_slice).unwrap_or_default();
-        let revision = v.get("revision").and_then(Value::as_u64);
+        let pl = parse_playlist(v.root()).ok_or("нет данных о плейлисте")?;
+        let items = v.get("tracks").and_then(|t| t.as_array()).unwrap_or_default();
+        let revision = v.get("revision").and_then(Json::as_u64);
         let mut tracks: Vec<Track> = items
             .iter()
             .enumerate()
@@ -327,8 +328,8 @@ impl Api {
     /// Какие из плейлистов `kinds` уже содержат трек: так оригинал ставит галочки в меню.
     pub fn playlists_with_track(&self, uid: &str, kinds: &[String], track_id: &str) -> Res<Vec<String>> {
         let v = self.get(&format!("/users/{uid}/playlists"), &[("kinds", kinds.join(",").as_str()), ("rich-tracks", "false")])?;
-        let has = |p: &&Value| {
-            p.get("tracks").and_then(Value::as_array).is_some_and(|ts| ts.iter().any(|t| s(t.get("id")).as_deref() == Some(track_id)))
+        let has = |p: &Json| {
+            p.get("tracks").and_then(Json::as_array).is_some_and(|ts| ts.iter().any(|t| s(t.get("id")).as_deref() == Some(track_id)))
         };
         Ok(v.as_array().map(|a| a.iter().filter(has).filter_map(|p| s(p.get("kind"))).collect()).unwrap_or_default())
     }
@@ -338,7 +339,7 @@ impl Api {
             self.req(Method::POST, &format!("/users/{uid}/playlists/create"))
                 .form(&[("title", title), ("visibility", "private")]),
         )?;
-        parse_playlist(&v).ok_or_else(|| "Яндекс не вернул новый плейлист".into())
+        parse_playlist(v.root()).ok_or_else(|| "Яндекс не вернул новый плейлист".into())
     }
 
     /// Добавляет треки в начало плейлиста или в конец (`ADD_TO_END`) одним запросом.
@@ -371,8 +372,8 @@ impl Api {
     /// Индекс и ревизия должны относиться к одному снимку плейлиста.
     pub fn remove_from_playlist(&self, uid: &str, kind: &str, t: &Track) -> Res<()> {
         let v = self.get(&format!("/users/{uid}/playlists/{kind}"), &[])?;
-        let revision = v.get("revision").and_then(Value::as_u64).ok_or("нет ревизии плейлиста")?.to_string();
-        let at = playlist_remove_index(&v, t)?;
+        let revision = v.get("revision").and_then(Json::as_u64).ok_or("нет ревизии плейлиста")?.to_string();
+        let at = playlist_remove_index(v.root(), t)?;
         let mut item = json!({ "id": t.id });
         if let Some(a) = s(v.pointer(&format!("/tracks/{at}/albumId"))).or_else(|| t.album_id.clone()) {
             item["albumId"] = json!(a);
@@ -430,10 +431,10 @@ impl Api {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("track").replace('"', "");
         let playlist = format!("{uid}:{kind}");
         let v = self.send_raw(self.desktop_req(Method::POST, "/loader/upload-url").query(&[("uid", uid), ("playlist-id", &playlist), ("path", &name)]))?;
-        if v.as_str() == Some("TOO_MANY_FILES") || v.get("result").and_then(Value::as_str) == Some("TOO_MANY_FILES") {
+        if v.root().as_str() == Some("TOO_MANY_FILES") || v.get("result").and_then(Json::as_str) == Some("TOO_MANY_FILES") {
             return Ok(Upload::TooManyFiles);
         }
-        let target = v.get("post-target").and_then(Value::as_str).ok_or_else(|| format!("нет адреса загрузки: {}", short(&v.to_string())))?;
+        let target = v.get("post-target").and_then(Json::as_str).ok_or_else(|| format!("нет адреса загрузки: {}", short(v.text())))?;
         let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
         let len = file.metadata().map_err(|e| e.to_string())?.len();
         let boundary = format!("----yml{:x}", now().as_nanos());

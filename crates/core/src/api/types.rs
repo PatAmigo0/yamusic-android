@@ -1,10 +1,10 @@
 //! Модели данных и разбор JSON-ответов API Яндекс Музыки.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
+use super::json::{Array, Json};
 use super::target;
 
 pub const WAVE: &str = "user:onyourwave";
@@ -293,7 +293,7 @@ impl VibeRoom {
 }
 
 /// Комната из `wave/rooms`; без сидов волны (приглашение не принято) — None.
-pub fn parse_vibe_room(v: &Value) -> Option<VibeRoom> {
+pub fn parse_vibe_room(v: Json) -> Option<VibeRoom> {
     let seeds: Vec<String> = v.pointer("/wave/seeds")?.as_array()?.iter().filter_map(|x| x.as_str().map(String::from)).collect();
     if seeds.is_empty() {
         return None;
@@ -521,9 +521,9 @@ pub struct ArtistFull {
 }
 
 /// Участники записи (`tracks/{id}/credits`): пары «роль — имя» в порядке ответа.
-pub fn parse_credits(v: &Value) -> Vec<(String, String)> {
+pub fn parse_credits(v: Json) -> Vec<(String, String)> {
     v.get("credits")
-        .and_then(Value::as_array)
+        .and_then(Json::as_array)
         .into_iter()
         .flatten()
         .filter_map(|c| {
@@ -567,19 +567,15 @@ pub fn plain_text(html: &str) -> String {
     out.lines().map(str::trim_end).collect::<Vec<_>>().join("\n").trim().to_string()
 }
 
-pub(super) fn s(v: Option<&Value>) -> Option<String> {
-    match v? {
-        Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        _ => None,
-    }
+pub(super) fn s(v: Option<Json>) -> Option<String> {
+    v?.as_text()
 }
 
-pub(super) fn str_of(v: &Value, key: &str) -> String {
+pub(super) fn str_of(v: Json, key: &str) -> String {
     s(v.get(key)).unwrap_or_default()
 }
 
-pub(super) fn hex_color(v: Option<&Value>) -> Option<[u8; 3]> {
+pub(super) fn hex_color(v: Option<Json>) -> Option<[u8; 3]> {
     let h = v?.as_str()?.trim_start_matches('#');
     if h.len() != 6 {
         return None;
@@ -588,14 +584,14 @@ pub(super) fn hex_color(v: Option<&Value>) -> Option<[u8; 3]> {
     Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
 }
 
-fn artists_of(v: &Value) -> Vec<Named> {
+fn artists_of(v: Json) -> Vec<Named> {
     v.get("artists").and_then(|a| a.as_array()).map(|a| a.iter().filter_map(named).collect()).unwrap_or_default()
 }
 
-fn named(x: &Value) -> Option<Named> {
+fn named(x: Json) -> Option<Named> {
     // `decomposed` приходит парами «разделитель, исполнитель»: берётся исполнитель после строки.
     let decomposed = x.get("decomposed").and_then(|d| d.as_array()).map(|d| {
-        d.windows(2).filter(|w| w[0].is_string()).filter_map(|w| named(&w[1])).collect()
+        d.iter().zip(d.iter().skip(1)).filter(|(before, _)| before.is_string()).filter_map(|(_, artist)| named(artist)).collect()
     });
     Some(Named {
         id: s(x.get("id")).unwrap_or_default(),
@@ -611,13 +607,13 @@ fn join_names(a: &[Named]) -> String {
     a.iter().map(|n| n.name.as_str()).collect::<Vec<_>>().join(", ")
 }
 
-pub(super) fn playlist_entry_track(item: &Value, mut track: Track, revision: Option<u64>, index: usize) -> Track {
+pub(super) fn playlist_entry_track(item: Json, mut track: Track, revision: Option<u64>, index: usize) -> Track {
     track.playlist_slot = revision.map(|revision| Box::new(PlaylistSlot { revision, index, album: s(item.get("albumId")) }));
     track
 }
 
-pub(super) fn playlist_remove_index(list: &Value, track: &Track) -> Res<usize> {
-    let items = list.get("tracks").and_then(Value::as_array).ok_or("нет списка треков")?;
+pub(super) fn playlist_remove_index(list: Json, track: &Track) -> Res<usize> {
+    let items = list.get("tracks").and_then(Json::as_array).ok_or("нет списка треков")?;
     let Some(slot) = track.playlist_slot.as_ref() else {
         // Трек открыт не из этого плейлиста: убираем первое его вхождение.
         return items
@@ -625,7 +621,7 @@ pub(super) fn playlist_remove_index(list: &Value, track: &Track) -> Res<usize> {
             .position(|item| s(item.get("id")).or_else(|| s(item.pointer("/track/id"))).as_ref() == Some(&track.id))
             .ok_or_else(|| "трека нет в плейлисте".into());
     };
-    if list.get("revision").and_then(Value::as_u64) != Some(slot.revision) {
+    if list.get("revision").and_then(Json::as_u64) != Some(slot.revision) {
         return Err("Плейлист изменился. Выберите трек ещё раз после обновления".into());
     }
     let item = items.get(slot.index).ok_or("трек уже отсутствует в плейлисте")?;
@@ -636,7 +632,7 @@ pub(super) fn playlist_remove_index(list: &Value, track: &Track) -> Res<usize> {
     Ok(slot.index)
 }
 
-pub fn parse_track(v: &Value) -> Option<Track> {
+pub fn parse_track(v: Json) -> Option<Track> {
     if v.get("available").and_then(|x| x.as_bool()) == Some(false) {
         return None;
     }
@@ -665,7 +661,7 @@ pub fn parse_track(v: &Value) -> Option<Track> {
         lyrics: flag("hasAvailableSyncLyrics") || flag("hasAvailableTextLyrics"),
         best: album
             .and_then(|a| a.get("bests"))
-            .and_then(Value::as_array)
+            .and_then(Json::as_array)
             .is_some_and(|b| b.iter().any(|x| s(Some(x)) == s(v.get("id")))),
         color: hex_color(v.pointer("/derivedColors/average")),
         album_title: album.map(|a| str_of(a, "title")).unwrap_or_default(),
@@ -675,9 +671,9 @@ pub fn parse_track(v: &Value) -> Option<Track> {
         mood: mood_of(v),
         kind: str_of(v, "type"),
         disk: None,
-        pub_date: v.get("pubDate").and_then(Value::as_str).and_then(local_day),
-        remember_position: v.get("rememberPosition").and_then(Value::as_bool).unwrap_or(false),
-        stream_progress: v.pointer("/streamProgress/endPositionSec").and_then(Value::as_f64).map(|s| s as f32),
+        pub_date: v.get("pubDate").and_then(Json::as_str).and_then(local_day),
+        remember_position: v.get("rememberPosition").and_then(Json::as_bool).unwrap_or(false),
+        stream_progress: v.pointer("/streamProgress/endPositionSec").and_then(Json::as_f64).map(|s| s as f32),
     })
 }
 
@@ -690,11 +686,11 @@ fn local_day(iso: &str) -> Option<chrono::NaiveDate> {
 }
 
 /// Треки всех томов альбома одним списком с заголовками дисков при нескольких томах.
-pub(super) fn album_tracks(v: &Value) -> Vec<Track> {
-    let vols: Vec<&Vec<Value>> =
-        v.get("volumes").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_array).collect();
+pub(super) fn album_tracks(v: Json) -> Vec<Track> {
+    let vols: Vec<Array> =
+        v.get("volumes").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_array).collect();
     let bests: Vec<String> =
-        v.get("bests").and_then(Value::as_array).into_iter().flatten().filter_map(|x| s(Some(x))).collect();
+        v.get("bests").and_then(Json::as_array).into_iter().flatten().filter_map(|x| s(Some(x))).collect();
     let mut tracks: Vec<Track> = Vec::new();
     for (k, vol) in vols.iter().enumerate() {
         let start = tracks.len();
@@ -704,7 +700,7 @@ pub(super) fn album_tracks(v: &Value) -> Vec<Track> {
         }));
         if vols.len() > 1 {
             if let Some(first) = tracks.get_mut(start) {
-                let number = vol.first().and_then(|t| t.pointer("/albums/0/trackPosition/volume")).and_then(Value::as_u64);
+                let number = vol.first().and_then(|t| t.pointer("/albums/0/trackPosition/volume")).and_then(Json::as_u64);
                 first.disk = Some(number.map_or(k as u32 + 1, |n| n as u32));
             }
         }
@@ -712,13 +708,13 @@ pub(super) fn album_tracks(v: &Value) -> Vec<Track> {
     tracks
 }
 
-fn mood_of(v: &Value) -> Option<Mood> {
+fn mood_of(v: Json) -> Option<Mood> {
     let p = v.get("trackParameters")?;
     let f = |k: &str| p.get(k).and_then(|x| x.as_f64()).map(|x| x as f32);
     Some(Mood { hue: f("hue")?, energy: f("energy").unwrap_or(0.5) })
 }
 
-pub(crate) fn parse_artist(v: &Value) -> Option<Artist> {
+pub(crate) fn parse_artist(v: Json) -> Option<Artist> {
     Some(Artist {
         id: s(v.get("id"))?,
         name: v.get("name")?.as_str()?.to_string(),
@@ -729,13 +725,13 @@ pub(crate) fn parse_artist(v: &Value) -> Option<Artist> {
             .map(String::from),
         color: hex_color(v.pointer("/derivedColors/average")),
         tracks: v.pointer("/counts/tracks").and_then(|n| n.as_u64()).unwrap_or(0),
-        genres: v.get("genres").and_then(Value::as_array).into_iter().flatten().filter_map(|g| g.as_str().map(String::from)).collect(),
+        genres: v.get("genres").and_then(Json::as_array).into_iter().flatten().filter_map(|g| g.as_str().map(String::from)).collect(),
     })
 }
 
-pub(super) fn radio_list(v: &Value) -> Vec<RadioStation> {
-    let id = |v: &Value| Some(format!("{}:{}", v.get("type")?.as_str()?, v.get("tag")?.as_str()?));
-    let station = |it: &Value| {
+pub(super) fn radio_list(v: Json) -> Vec<RadioStation> {
+    let id = |v: Json| Some(format!("{}:{}", v.get("type")?.as_str()?, v.get("tag")?.as_str()?));
+    let station = |it: Json| {
         let st = it.get("station")?;
         Some(RadioStation {
             id: id(st.get("id")?)?,
@@ -748,7 +744,7 @@ pub(super) fn radio_list(v: &Value) -> Vec<RadioStation> {
     v.as_array().into_iter().flatten().filter_map(station).collect()
 }
 
-pub(super) fn parse_album(v: &Value) -> Option<Album> {
+pub(super) fn parse_album(v: Json) -> Option<Album> {
     let artist_list = artists_of(v);
     Some(Album {
         id: s(v.get("id"))?,
@@ -774,10 +770,10 @@ pub(super) fn parse_album(v: &Value) -> Option<Album> {
             Box::new(AlbumAbout {
                 description: plain_text(&str_of(v, "description")),
                 explicit: str_of(v, "contentWarning") == "explicit",
-                duration_sec: v.get("durationSec").and_then(Value::as_u64).unwrap_or(0),
+                duration_sec: v.get("durationSec").and_then(Json::as_u64).unwrap_or(0),
                 labels: v
                     .get("labels")
-                    .and_then(Value::as_array)
+                    .and_then(Json::as_array)
                     .into_iter()
                     .flatten()
                     .filter_map(|l| match l.as_str() {
@@ -790,14 +786,14 @@ pub(super) fn parse_album(v: &Value) -> Option<Album> {
     })
 }
 
-fn label_id(id: &Value) -> Option<NonZeroU64> {
+fn label_id(id: Json) -> Option<NonZeroU64> {
     match id.as_str() {
         Some(id) => id.parse().ok(),
         None => id.as_u64().and_then(NonZeroU64::new),
     }
 }
 
-pub(super) fn parse_playlist(v: &Value) -> Option<Playlist> {
+pub(super) fn parse_playlist(v: Json) -> Option<Playlist> {
     let cover = v.get("cover");
     let mut covers: Vec<String> = Vec::new();
     if let Some(c) = cover {
@@ -835,7 +831,7 @@ pub(super) fn parse_playlist(v: &Value) -> Option<Playlist> {
     })
 }
 
-pub(super) fn parse_batch(v: &Value, session: String) -> Res<Batch> {
+pub(super) fn parse_batch(v: Json, session: String) -> Res<Batch> {
     let batch_id = str_of(v, "batchId");
     let mut tracks = Vec::new();
     let mut liked = Vec::new();
@@ -911,10 +907,10 @@ pub fn artist_card(a: &Artist) -> Card {
 }
 
 /// Блок «Новый релиз» исполнителя: `{ release: { album, artists, releaseDate } }`.
-pub(super) fn release_card(v: &Value) -> Option<Card> {
+pub(super) fn release_card(v: Json) -> Option<Card> {
     let rel = v.get("release")?;
-    let al = merged(rel, "album")?;
-    let a = parse_album(&al)?;
+    let al = rel.or_beside("album")?;
+    let a = parse_album(al)?;
     let meta: Vec<String> = [crate::fmt::release_date(&str_of(rel, "releaseDate")), album_kind_word(&a.kind).to_string()]
         .into_iter()
         .filter(|s| !s.is_empty())
@@ -943,7 +939,7 @@ pub fn album_kind_word(kind: &str) -> &'static str {
     }
 }
 
-pub(super) fn parse_pin(v: &Value) -> Option<Pin> {
+pub(super) fn parse_pin(v: Json) -> Option<Pin> {
     let d = v.get("data")?;
     let cover = |p: &str| d.pointer(p).and_then(|u| u.as_str()).map(String::from);
     Some(match v.get("type")?.as_str()? {
@@ -982,21 +978,6 @@ pub(super) fn parse_pin(v: &Value) -> Option<Pin> {
     })
 }
 
-/// В блоках лендинга исполнители и дата релиза лежат рядом с сущностью, а не внутри неё.
-pub(super) fn merged(data: &Value, key: &str) -> Option<Value> {
-    let mut v = data.get(key)?.clone();
-    if let Some(obj) = v.as_object_mut() {
-        for k in ["artists", "releaseDate", "likesCount", "trackCount"] {
-            if !obj.contains_key(k) {
-                if let Some(x) = data.get(k) {
-                    obj.insert(k.to_string(), x.clone());
-                }
-            }
-        }
-    }
-    Some(v)
-}
-
 fn track_card(t: &Track) -> Card {
     Card {
         title: t.title.clone(),
@@ -1015,13 +996,13 @@ fn track_card(t: &Track) -> Card {
     }
 }
 
-pub fn parse_card(it: &Value) -> Option<Card> {
+pub fn parse_card(it: Json) -> Option<Card> {
     let d = it.get("data")?;
-    let explicit = |v: &Value| v.get("contentWarning").and_then(|c| c.as_str()) == Some("explicit");
+    let explicit = |v: Json| v.get("contentWarning").and_then(|c| c.as_str()) == Some("explicit");
     Some(match it.get("type")?.as_str()? {
         "album_item" | "non_music_album_item" => {
-            let v = merged(d, "album")?;
-            let a = parse_album(&v)?;
+            let v = d.or_beside("album")?;
+            let a = parse_album(v)?;
             Card {
                 title: a.title.clone(),
                 subtitle: a.artists.clone(),
@@ -1029,15 +1010,15 @@ pub fn parse_card(it: &Value) -> Option<Card> {
                 likes: None,
                 covers: a.cover.iter().cloned().collect(),
                 round: false,
-                explicit: explicit(&v),
+                explicit: explicit(v),
                 target: target::album(&a.id),
                 kind: a.kind.clone(),
                 lines: Default::default(),
             }
         }
         "liked_playlist_item" | "playlist_item" => {
-            let v = merged(d, "playlist")?;
-            let p = parse_playlist(&v)?;
+            let v = d.or_beside("playlist")?;
+            let p = parse_playlist(v)?;
             Card {
                 title: p.title.clone(),
                 subtitle: String::new(),
@@ -1087,19 +1068,19 @@ pub fn parse_card(it: &Value) -> Option<Card> {
     })
 }
 
-pub(super) fn cards(v: &Value) -> Vec<Card> {
+pub(super) fn cards(v: Json) -> Vec<Card> {
     v.get("items").and_then(|i| i.as_array()).map(|a| a.iter().filter_map(parse_card).collect()).unwrap_or_default()
 }
 
-pub(super) fn search_history(v: &Value) -> Vec<SearchHistoryEntry> {
+pub(super) fn search_history(v: Json) -> Vec<SearchHistoryEntry> {
     v.get("items")
-        .and_then(Value::as_array)
+        .and_then(Json::as_array)
         .into_iter()
         .flatten()
         .filter_map(|it| {
-            if it.get("type").and_then(Value::as_str) == Some("track_item") {
-                let track = merged(it.get("data")?, "track")?;
-                parse_track(&track).map(SearchHistoryEntry::Track)
+            if it.get("type").and_then(Json::as_str) == Some("track_item") {
+                let track = it.get("data")?.or_beside("track")?;
+                parse_track(track).map(SearchHistoryEntry::Track)
             } else {
                 parse_card(it).map(SearchHistoryEntry::Card)
             }
@@ -1107,7 +1088,7 @@ pub(super) fn search_history(v: &Value) -> Vec<SearchHistoryEntry> {
         .collect()
 }
 
-pub(super) fn tabs<T>(v: &Value, key: &str, f: fn(&Value) -> Option<T>) -> Vec<(String, Vec<T>)> {
+pub(super) fn tabs<T>(v: Json, key: &str, f: fn(Json) -> Option<T>) -> Vec<(String, Vec<T>)> {
     v.get("tabs")
         .and_then(|t| t.as_array())
         .map(|tabs| {
@@ -1116,7 +1097,7 @@ pub(super) fn tabs<T>(v: &Value, key: &str, f: fn(&Value) -> Option<T>) -> Vec<(
                     let items = t
                         .get("items")
                         .and_then(|i| i.as_array())
-                        .map(|a| a.iter().filter_map(|i| f(&merged(i.get("data")?, key)?)).collect())
+                        .map(|a| a.iter().filter_map(|i| f(i.get("data")?.or_beside(key)?)).collect())
                         .unwrap_or_default();
                     (str_of(t, "title"), items)
                 })
@@ -1126,7 +1107,7 @@ pub(super) fn tabs<T>(v: &Value, key: &str, f: fn(&Value) -> Option<T>) -> Vec<(
         .unwrap_or_default()
 }
 
-pub(super) fn parse_top_artist(v: &Value) -> Option<TopArtist> {
+pub(super) fn parse_top_artist(v: Json) -> Option<TopArtist> {
     Some(TopArtist {
         artist: parse_artist(v.get("artist")?)?,
         seconds: v.get("listenTimeSeconds").and_then(|x| x.as_u64()).unwrap_or(0),
@@ -1135,7 +1116,7 @@ pub(super) fn parse_top_artist(v: &Value) -> Option<TopArtist> {
     })
 }
 
-pub(super) fn results<T>(v: &Value, key: &str, f: fn(&Value) -> Option<T>) -> Vec<T> {
+pub(super) fn results<T>(v: Json, key: &str, f: fn(Json) -> Option<T>) -> Vec<T> {
     v.pointer(&format!("/{key}/results"))
         .and_then(|r| r.as_array())
         .map(|a| a.iter().filter_map(f).collect())
@@ -1166,18 +1147,19 @@ pub(super) fn parse_lrc(text: &str) -> Vec<SyncLine> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
     use serde_json::json;
 
     #[test]
     fn removal_uses_unfiltered_server_order() {
-        let track = parse_track(&json!({"id": 7, "title": "A"})).unwrap();
+        let track = parse_track(crate::api::json::tree(json!({"id": 7, "title": "A"}))).unwrap();
         let list = json!({"revision":12,"tracks":[{"id":1,"available":false},{"id":7,"albumId":3},{"id":7,"albumId":3}]});
-        let selected = playlist_entry_track(&list["tracks"][2], track.clone(), Some(12), 2);
-        assert_eq!(playlist_remove_index(&list, &selected), Ok(2));
+        let selected = playlist_entry_track(crate::api::json::tree(list["tracks"][2].clone()), track.clone(), Some(12), 2);
+        assert_eq!(playlist_remove_index(crate::api::json::tree(list.clone()), &selected), Ok(2));
         let mut changed = list.clone();
         changed["revision"] = json!(13);
-        assert!(playlist_remove_index(&changed, &selected).is_err());
-        assert_eq!(playlist_remove_index(&list, &track), Ok(1));
+        assert!(playlist_remove_index(crate::api::json::tree(changed.clone()), &selected).is_err());
+        assert_eq!(playlist_remove_index(crate::api::json::tree(list.clone()), &track), Ok(1));
     }
 
     #[test]
@@ -1193,7 +1175,7 @@ mod tests {
             (json!("12/other"), None),
         ] {
             data["labels"][0]["id"] = id;
-            let album = parse_album(&data).unwrap();
+            let album = parse_album(crate::api::json::tree(data.clone())).unwrap();
             assert_eq!(album.label, "Label");
             assert_eq!(album.label_id.map(NonZeroU64::get), expected);
         }
@@ -1211,10 +1193,10 @@ mod tests {
 
     #[test]
     fn decomposed_artist() {
-        let t = parse_track(&json!({"id": 1, "title": "A", "artists": [
+        let t = parse_track(crate::api::json::tree(json!({"id": 1, "title": "A", "artists": [
             {"id": 3, "name": "A & B", "decomposed": [{"id": 9, "name": "без разделителя"}, " & ", {"id": 4, "name": "B"}, ", "]},
             {"id": 5, "name": "C"}
-        ]}))
+        ]})))
         .unwrap();
         assert_eq!(t.artists, "A & B, C");
         let parts: Vec<&str> = t.artist_list[0].decomposed.iter().map(|a| a.name.as_str()).collect();
@@ -1240,10 +1222,10 @@ mod tests {
             {"title": "Автор музыки", "value": ""},
             {"title": "Лейбл", "value": "Свет и Тени"}]});
         assert_eq!(
-            parse_credits(&v),
+            parse_credits(crate::api::json::tree(v.clone())),
             vec![("Исполнитель".to_string(), "почтисчастье".to_string()), ("Лейбл".to_string(), "Свет и Тени".to_string())]
         );
-        assert!(parse_credits(&json!({})).is_empty());
+        assert!(parse_credits(crate::api::json::tree(json!({}))).is_empty());
         assert_eq!(
             plain_text("<p>Гость &laquo;А&raquo;</p><p>Ведущие: <b>Б</b> &amp; В<br/>Слушайте</p>"),
             "Гость «А»\nВедущие: Б & В\nСлушайте"
@@ -1253,7 +1235,7 @@ mod tests {
 
     #[test]
     fn album_disks() {
-        let disks = |v: Value| album_tracks(&v).iter().map(|t| t.disk).collect::<Vec<_>>();
+        let disks = |v: Value| album_tracks(crate::api::json::tree(v.clone())).iter().map(|t| t.disk).collect::<Vec<_>>();
         let t = |id: u32, vol: u32| json!({"id": id, "title": "t", "albums": [{"id": 1, "trackPosition": {"volume": vol, "index": 1}}]});
         // Один том — без заголовков.
         assert_eq!(disks(json!({"volumes": [[t(1, 1), t(2, 1)]]})), vec![None, None]);
@@ -1267,31 +1249,31 @@ mod tests {
 
     #[test]
     fn track_kind() {
-        let t = |kind: &str| parse_track(&json!({"id": 1, "title": "A", "type": kind})).unwrap();
+        let t = |kind: &str| parse_track(crate::api::json::tree(json!({"id": 1, "title": "A", "type": kind}))).unwrap();
         assert!(t("podcast-episode").is_episode());
         assert!(t("audiobook").is_chapter() && !t("audiobook").is_episode());
         // Сказка у оригинала — «О треке», не «О главе».
         assert!(!t("fairy-tale").is_chapter() && !t("fairy-tale").is_episode());
         assert!(!t("music").is_episode() && !t("music").is_chapter());
-        let plain = parse_track(&json!({"id": 1, "title": "A"})).unwrap();
+        let plain = parse_track(crate::api::json::tree(json!({"id": 1, "title": "A"}))).unwrap();
         assert!(!plain.is_episode() && !plain.is_chapter());
         assert!(t("podcast-episode").is_nonmusic() && t("fairy-tale").is_nonmusic() && !plain.is_nonmusic());
-        let ep = parse_track(&json!({"id": 1, "title": "A", "rememberPosition": true, "streamProgress": {"endPositionSec": 754, "everFinished": false}}))
+        let ep = parse_track(crate::api::json::tree(json!({"id": 1, "title": "A", "rememberPosition": true, "streamProgress": {"endPositionSec": 754, "everFinished": false}})))
             .unwrap();
         assert_eq!((ep.remember_position, ep.stream_progress, plain.remember_position, plain.stream_progress), (true, Some(754.0), false, None));
     }
 
     #[test]
     fn podcast_about_and_dates() {
-        let a = parse_album(&json!({"id": 1, "title": "P", "type": "podcast", "description": "Раз&laquo;два&raquo;<br>три",
-            "contentWarning": "explicit", "labels": [{"id": 7, "name": "L"}, "Без id"]}))
+        let a = parse_album(crate::api::json::tree(json!({"id": 1, "title": "P", "type": "podcast", "description": "Раз&laquo;два&raquo;<br>три",
+            "contentWarning": "explicit", "labels": [{"id": 7, "name": "L"}, "Без id"]})))
         .unwrap();
         let about = a.about.unwrap();
         assert_eq!(about.description, "Раз«два»\nтри");
         assert!(about.explicit);
         assert_eq!(about.labels, vec![(NonZeroU64::new(7), "L".to_string()), (None, "Без id".to_string())]);
-        assert!(parse_album(&json!({"id": 1, "title": "A", "type": "album"})).unwrap().about.is_none());
-        let day = |d: &str| parse_track(&json!({"id": 1, "title": "A", "pubDate": d})).unwrap().pub_date;
+        assert!(parse_album(crate::api::json::tree(json!({"id": 1, "title": "A", "type": "album"}))).unwrap().about.is_none());
+        let day = |d: &str| parse_track(crate::api::json::tree(json!({"id": 1, "title": "A", "pubDate": d}))).unwrap().pub_date;
         assert_eq!(day("2026-11-24"), chrono::NaiveDate::from_ymd_opt(2026, 11, 24));
         // С поясом — день по местному времени, как `new Date(pubDate)` у оригинала.
         let local = chrono::DateTime::parse_from_rfc3339("2026-11-24T12:00:00+00:00").unwrap().with_timezone(&chrono::Local).date_naive();
@@ -1303,24 +1285,24 @@ mod tests {
     fn cutout_like_vibe_page() {
         let artist = json!({"id": 2, "name": "B", "cutoutCover": {"uri": "avatars.yandex.net/artist/%%"}});
         // Сначала фото релиза, иначе фото главного исполнителя; размер orig.
-        let release = parse_track(&json!({"id": 1, "title": "A", "artists": [artist], "cutoutCover": {"uri": "avatars.yandex.net/release/%%"}})).unwrap();
+        let release = parse_track(crate::api::json::tree(json!({"id": 1, "title": "A", "artists": [artist], "cutoutCover": {"uri": "avatars.yandex.net/release/%%"}}))).unwrap();
         assert_eq!(release.cutout_url().as_deref(), Some("https://avatars.yandex.net/release/orig"));
-        let own = parse_track(&json!({"id": 1, "title": "A", "artists": [artist]})).unwrap();
+        let own = parse_track(crate::api::json::tree(json!({"id": 1, "title": "A", "artists": [artist]}))).unwrap();
         assert_eq!(own.cutout_url().as_deref(), Some("https://avatars.yandex.net/artist/orig"));
         // Без главного исполнителя фото нет.
-        let none = parse_track(&json!({"id": 1, "title": "A", "cutoutCover": {"uri": "avatars.yandex.net/release/%%"}})).unwrap();
+        let none = parse_track(crate::api::json::tree(json!({"id": 1, "title": "A", "cutoutCover": {"uri": "avatars.yandex.net/release/%%"}}))).unwrap();
         assert_eq!(none.cutout_url(), None);
     }
 
     #[test]
     fn vibe_room_plays_both_seeds() {
         let draft = json!({"id": "r1", "members": [{"cover": {"uri": "a/%%"}}], "status": "DRAFT"});
-        assert_eq!(parse_vibe_room(&draft), None);
-        let room = parse_vibe_room(&json!({
+        assert_eq!(parse_vibe_room(crate::api::json::tree(draft.clone())), None);
+        let room = parse_vibe_room(crate::api::json::tree(json!({
             "id": "r2",
             "members": [{"cover": {"uri": "a/%%"}}, {"name": "B"}],
             "wave": {"name": "A x B", "seeds": ["multivibe:x", "multivibe:y"]},
-        }))
+        })))
         .unwrap();
         assert_eq!(room.name, "A x B");
         assert_eq!(room.avatars, vec![Some("a/%%".to_string()), None]);
@@ -1329,11 +1311,11 @@ mod tests {
 
     #[test]
     fn parse_playlist_reads_visibility() {
-        let priv_pl = parse_playlist(&json!({"uid": 10, "kind": 3, "title": "Мне нравится", "visibility": "private"})).unwrap();
+        let priv_pl = parse_playlist(crate::api::json::tree(json!({"uid": 10, "kind": 3, "title": "Мне нравится", "visibility": "private"}))).unwrap();
         assert!(priv_pl.private);
-        let pub_pl = parse_playlist(&json!({"uid": 10, "kind": 5, "title": "Рок", "visibility": "public"})).unwrap();
+        let pub_pl = parse_playlist(crate::api::json::tree(json!({"uid": 10, "kind": 5, "title": "Рок", "visibility": "public"}))).unwrap();
         assert!(!pub_pl.private);
-        let def_pl = parse_playlist(&json!({"uid": 10, "kind": 6, "title": "По умолчанию"})).unwrap();
+        let def_pl = parse_playlist(crate::api::json::tree(json!({"uid": 10, "kind": 6, "title": "По умолчанию"}))).unwrap();
         assert!(!def_pl.private);
     }
 
@@ -1346,7 +1328,7 @@ mod tests {
                 {"type": "non_music_album_item", "data": {"album": {"id": 15, "title": "Подкаст", "type": "podcast"}}}
             ]
         });
-        let items = search_history(&v);
+        let items = search_history(crate::api::json::tree(v.clone()));
         assert_eq!(items.len(), 3);
         let t = items[0].track().expect("track");
         assert_eq!((t.id.as_str(), t.version.as_str(), t.duration_ms, t.explicit), ("42", "Remix", 211000, true));

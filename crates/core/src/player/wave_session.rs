@@ -812,7 +812,7 @@ mod tests {
 
     #[test]
     fn partial_play_goes_once_after_30_seconds() {
-        let track = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "Track", "durationMs": 120000})).unwrap();
+        let track = crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id": 7, "title": "Track", "durationMs": 120000}).clone())).unwrap();
         let source = Source::List { kind: ListKind::Tracks, id: "search".into(), title: String::new() };
         let (bg, jobs) = std::sync::mpsc::channel::<Job>();
         let mut w = WaveTracker::default();

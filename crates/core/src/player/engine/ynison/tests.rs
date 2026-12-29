@@ -10,7 +10,7 @@ fn engine() -> Engine {
 }
 
 fn track(id: u32) -> Track {
-    crate::api::parse_track(&serde_json::json!({"id":id, "title":"t", "durationMs":120000})).unwrap()
+    crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id":id, "title":"t", "durationMs":120000}).clone())).unwrap()
 }
 
 fn source() -> Source {

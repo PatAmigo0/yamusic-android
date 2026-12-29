@@ -98,7 +98,7 @@ mod tests {
     use super::*;
 
     fn track(id: u32) -> Track {
-        crate::api::parse_track(&serde_json::json!({"id": id, "title": "t"})).unwrap()
+        crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id": id, "title": "t"}).clone())).unwrap()
     }
 
     fn ids(tracks: &[Track]) -> Vec<&str> {

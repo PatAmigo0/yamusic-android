@@ -15,7 +15,7 @@ mod text;
 use crate::session::Session;
 use crate::{now, sys, App, Icons, PBlock, PCard, PPage, PRow, Pages, IMAGES};
 use chrono::{Datelike, NaiveDate};
-use serde_json::Value;
+use yamusic_core::api::json::Json;
 use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::collections::HashMap;
