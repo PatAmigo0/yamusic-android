@@ -1440,3 +1440,153 @@ diff -ruN a/i-slint-renderer-skia/software_surface.rs b/i-slint-renderer-skia/so
      }
  
      fn fill_rectangle(
+--- i-slint-renderer-skia/itemrenderer.rs
++++ i-slint-renderer-skia/itemrenderer.rs
+@@ -30,6 +30,9 @@ pub type SkiaBoxShadowCache = BoxShadowCache<skia_safe::Image>;
+ struct RenderState {
+     alpha: f32,
+     transform: i_slint_core::lengths::ItemTransform,
++    /// The clip in the coordinates of the current item, once somebody asked: every item does, and
++    /// Skia inverts the canvas matrix for each answer.
++    clip: Option<LogicalRect>,
+ }
+ 
+ /// The corners a rounded clip cuts off, as they were before its content was drawn.
+@@ -92,6 +95,22 @@ pub struct SkiaItemRenderer<'a> {
+ }
+ 
+ impl<'a> SkiaItemRenderer<'a> {
++    fn clip_from_canvas(&self) -> LogicalRect {
++        from_skia_rect(&self.canvas.local_clip_bounds().unwrap_or_default()) / self.scale_factor
++    }
++
++    /// Moves the pixels to the GPU once. The texture of a raster image is looked up on every draw.
++    fn upload(&self, image: skia_safe::Image) -> skia_safe::Image {
++        let Some(mut context) = self.canvas.direct_context() else { return image };
++        skia_safe::gpu::images::texture_from_image(
++            &mut context,
++            &image,
++            skia_safe::gpu::Mipmapped::No,
++            skia_safe::gpu::Budgeted::Yes,
++        )
++        .unwrap_or(image)
++    }
++
+     /// The device position of the item's origin, when the canvas only translates the item.
+     fn translation_origin(&self) -> Option<skia_safe::Point> {
+         let transform = self.canvas.local_to_device_as_3x3();
+@@ -117,6 +136,7 @@ impl<'a> SkiaItemRenderer<'a> {
+             current_state: RenderState {
+                 alpha: 1.0,
+                 transform: i_slint_core::lengths::ItemTransform::identity(),
++                clip: None,
+             },
+             cut_corners: Vec::new(),
+             image_cache,
+@@ -481,7 +501,7 @@ impl<'a> SkiaItemRenderer<'a> {
+                     if !brush.is_transparent() {
+                         self.colorize_image(skia_image, brush)
+                     } else {
+-                        Some(skia_image)
++                        Some(self.upload(skia_image))
+                     }
+                 })
+             },
+@@ -540,10 +560,7 @@ impl<'a> SkiaItemRenderer<'a> {
+ 
+         let _saved_canvas = self.pixel_align_origin_auto_restore();
+         for fit in fits {
+-            self.canvas.save();
+-
+             let dst = to_skia_rect(&PhysicalRect::new(fit.offset, fit.size));
+-            self.canvas.clip_rect(dst, None, None);
+             let src = skia_safe::IRect::from_xywh(
+                 skia_image.width() * fit.clip_rect.origin.x / source_size.width as i32,
+                 skia_image.height() * fit.clip_rect.origin.y / source_size.height as i32,
+@@ -559,6 +576,8 @@ impl<'a> SkiaItemRenderer<'a> {
+                 .into();
+ 
+             if let Some(tiled_offset) = fit.tiled {
++                self.canvas.save();
++                self.canvas.clip_rect(dst, None, None);
+                 let matrix = Matrix::translate(((fit.offset.x as i32), (fit.offset.y as i32)))
+                     * Matrix::scale((
+                         fit.source_to_target_x * source_size.width as f32
+@@ -603,19 +622,16 @@ impl<'a> SkiaItemRenderer<'a> {
+                     paint.set_shader(shader);
+                     self.canvas.draw_paint(&paint);
+                 }
+-            } else if let Some(transform) =
+-                skia_safe::Matrix::rect_2_rect(skia_safe::Rect::from(src), dst, None)
+-            {
+-                self.canvas.concat(&transform);
+-                self.canvas.draw_image_with_sampling_options(
+-                    skia_image.clone(),
+-                    skia_safe::Point::default(),
++                self.canvas.restore();
++            } else if !src.is_empty() {
++                self.canvas.draw_image_rect_with_sampling_options(
++                    &skia_image,
++                    Some((&skia_safe::Rect::from(src), skia_safe::canvas::SrcRectConstraint::Fast)),
++                    dst,
+                     filter_mode,
+-                    self.default_paint().as_ref(),
++                    &self.default_paint().unwrap_or_default(),
+                 );
+             }
+-
+-            self.canvas.restore();
+         }
+     }
+ 
+@@ -1049,6 +1065,7 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
+     }
+ 
+     fn combine_clip(&mut self, rect: LogicalRect, radius: LogicalBorderRadius) -> bool {
++        self.current_state.clip = None;
+         let rounded_rect =
+             to_skia_rrect(&(rect * self.scale_factor), &(radius * self.scale_factor));
+         if !self.clip_with_corners(&rounded_rect) {
+@@ -1058,11 +1075,27 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
+     }
+ 
+     fn get_current_clip(&self) -> LogicalRect {
+-        from_skia_rect(&self.canvas.local_clip_bounds().unwrap_or_default()) / self.scale_factor
++        self.current_state.clip.unwrap_or_else(|| self.clip_from_canvas())
++    }
++
++    fn filter_item(
++        &mut self,
++        item: &ItemRc,
++        window_adapter: &std::rc::Rc<dyn i_slint_core::window::WindowAdapter>,
++    ) -> (bool, LogicalPoint, Option<LogicalSize>) {
++        let geometry = item.geometry();
++        let clip = self.get_current_clip();
++        self.current_state.clip = Some(clip);
++        // The properties behind the bounding rect are tracked when the item renders.
++        let bounds = i_slint_core::properties::evaluate_no_tracking(|| {
++            item.bounding_rect(&geometry, window_adapter)
++        });
++        (clip.intersects(&bounds), geometry.origin, Some(geometry.size))
+     }
+ 
+     fn translate(&mut self, distance: LogicalVector) {
+         self.current_state.transform = self.current_state.transform.pre_translate(distance.cast());
++        self.current_state.clip = self.current_state.clip.map(|clip| clip.translate(-distance));
+         let distance = distance * self.scale_factor;
+         self.canvas.translate(skia_safe::Vector::from((distance.x, distance.y)));
+     }
+@@ -1074,11 +1107,13 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
+     fn rotate(&mut self, angle_in_degrees: f32) {
+         self.current_state.transform =
+             self.current_state.transform.pre_rotate(euclid::Angle::degrees(angle_in_degrees));
++        self.current_state.clip = None;
+         self.canvas.rotate(angle_in_degrees, None);
+     }
+ 
+     fn scale(&mut self, x_factor: f32, y_factor: f32) {
+         self.current_state.transform = self.current_state.transform.pre_scale(x_factor, y_factor);
++        self.current_state.clip = None;
+         self.canvas.scale((x_factor, y_factor));
+     }
+ 
