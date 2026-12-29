@@ -92,13 +92,17 @@ pub(super) fn logout(ui: &App, player: &Player) {
     });
     yamusic_core::data::replies::clear();
     yamusic_core::data::images::clear_disk();
+    IMAGES.with(|i| i.reset());
     pages::clear();
     profile::clear(ui);
     home::clear(ui);
     now::clear(ui);
     ui.set_started(false);
     ui.set_tab(0);
-    ui.global::<Pages>().set_shown(false);
+    let pages = ui.global::<Pages>();
+    pages.set_shown(false);
+    pages.set_viewer_open(false);
+    pages.set_viewer(slint::Image::default());
     start_login(ui, player.clone());
 }
 

@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use yamusic_core::data::images::{decode, Ask, Loader, RgbaImage};
 
 /// Сколько занимают сжатые файлы: сотни обложек.
@@ -47,22 +47,66 @@ fn to_pixels(img: &RgbaImage) -> Pixels {
 pub fn picture(pixels: Pixels, make: impl Fn() -> Option<Pixels> + Send + Sync + 'static) -> Image {
     let image = DiscardableImage::image(pixels, Arc::new(make));
     UNSEEN_PICTURES.with(|(list, timer)| {
-        list.borrow_mut().push(image.clone());
-        // Отсчёт идёт от последней: пока страница грузится, её обложки ждут показа.
-        timer.start(slint::TimerMode::SingleShot, UNSEEN, discard_unseen);
+        list.borrow_mut().push((Instant::now(), image.clone()));
+        if !timer.running() {
+            timer.start(slint::TimerMode::SingleShot, UNSEEN, discard_expired);
+        }
     });
     image
 }
 
-/// Освободить пиксели, до которых видеочип не дошёл: сжатых файлов хватит.
+/// Освободить пиксели тех картинок, которые уже отстояли срок `UNSEEN` без показа.
+fn discard_expired() {
+    let now = Instant::now();
+    let (expired, next) = UNSEEN_PICTURES.with(|(list, _)| {
+        let mut list = list.borrow_mut();
+        let mut expired = Vec::new();
+        let mut kept = Vec::new();
+        for (at, img) in list.drain(..) {
+            if now.saturating_duration_since(at) >= UNSEEN {
+                expired.push(img);
+            } else {
+                kept.push((at, img));
+            }
+        }
+        let next = kept.first().map(|(at, _)| UNSEEN.saturating_sub(now.saturating_duration_since(*at)));
+        *list = kept;
+        (expired, next)
+    });
+    expired.iter().filter_map(DiscardableImage::of).for_each(|picture| picture.discard());
+    if let Some(wait) = next {
+        UNSEEN_PICTURES.with(|(_, timer)| {
+            timer.start(slint::TimerMode::SingleShot, wait.max(Duration::from_millis(50)), discard_expired);
+        });
+    }
+}
+
+/// Освободить все невыгруженные пиксели сразу: окно свернули, памяти мало или вышли из аккаунта.
 fn discard_unseen() {
-    let list = UNSEEN_PICTURES.with(|(list, _)| list.take());
-    list.iter().filter_map(DiscardableImage::of).for_each(|picture| picture.discard());
+    let list = UNSEEN_PICTURES.with(|(list, timer)| {
+        timer.stop();
+        list.take()
+    });
+    list.iter().filter_map(|(_, img)| DiscardableImage::of(img)).for_each(|picture| picture.discard());
 }
 
 /// Как получить пиксели картинки снова, в любом потоке.
-pub fn maker(image: &Image) -> Option<Maker> {
+fn maker(image: &Image) -> Option<Maker> {
     DiscardableImage::of(image).map(|picture| picture.maker())
+}
+
+/// Забрать уже распакованные пиксели свежей картинки и её `maker`, не запуская повторную распаковку.
+pub fn take_ready(image: &Image) -> Option<(Option<Pixels>, Maker)> {
+    let picture = DiscardableImage::of(image)?;
+    let make = picture.maker();
+    let pixels = if picture.is_ready() {
+        let pixels = picture.pixels();
+        picture.discard();
+        pixels
+    } else {
+        None
+    };
+    Some((pixels, make))
 }
 
 fn key(url: &str, px: u32) -> String {
@@ -95,7 +139,7 @@ pub struct Images {
 thread_local! {
     static CURRENT: RefCell<Option<Images>> = const { RefCell::new(None) };
     /// Новые картинки и когда перестать их ждать.
-    static UNSEEN_PICTURES: (RefCell<Vec<Image>>, slint::Timer) = (RefCell::default(), slint::Timer::default());
+    static UNSEEN_PICTURES: (RefCell<Vec<(Instant, Image)>>, slint::Timer) = (RefCell::default(), slint::Timer::default());
 }
 
 /// Из рабочего потока к кэшу в UI-потоке.
@@ -218,10 +262,25 @@ impl Images {
         }
     }
 
+    /// Мало памяти: сбросить кэш сжатых файлов и все невыгруженные пиксели.
     pub fn clear(&self) {
+        discard_unseen();
         let mut inner = self.inner.borrow_mut();
         inner.cache.clear();
+        inner.cache.shrink_to_fit();
         inner.bytes = 0;
+    }
+
+    /// Выход из аккаунта: отменить очередь и забыть всех ждущих, чтобы чужие обложки не вернулись в кэш.
+    pub fn reset(&self) {
+        self.cancel_pending();
+        discard_unseen();
+        let mut inner = self.inner.borrow_mut();
+        inner.cache.clear();
+        inner.cache.shrink_to_fit();
+        inner.bytes = 0;
+        inner.waiting.clear();
+        inner.remade.clear();
     }
 
     /// Окно свернули: ждать показа больше некому.
@@ -241,6 +300,9 @@ impl Images {
     fn done(&self, key: String, picture: Option<(Pixels, Arc<[u8]>)>) {
         let mut inner = self.inner.borrow_mut();
         let waiters = inner.waiting.remove(&key).unwrap_or_default();
+        if waiters.is_empty() {
+            return;
+        }
         let Some((pixels, file)) = picture else { return };
         let bytes = file.len();
         let px = key.rsplit_once('#').and_then(|(_, px)| px.parse().ok()).unwrap_or(pixels.width().max(pixels.height()));

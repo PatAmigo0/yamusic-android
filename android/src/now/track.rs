@@ -17,6 +17,7 @@ pub fn track_changed(track: Option<&Track>) {
         s.artists.clear();
         s.photos_wait = None;
         s.similar.clear();
+        s.details_failed = false;
         s.details.stop();
         let Some(ui) = s.ui.upgrade() else { return };
         let now = ui.global::<Now>();
@@ -70,6 +71,11 @@ pub fn player_opened(ui: &App) {
 /// Вернулась сеть: догрузить то, чего не хватает у этого трека.
 pub fn online() {
     with(|s| {
+        if let Some((ui, t)) = s.ui.upgrade().zip(s.track.clone()) {
+            if ui.global::<Now>().get_cover().size().width == 0 {
+                s.track_image(&ui, &t, t.cover.as_ref(), 96.0, Pic::Cover);
+            }
+        }
         if s.details_failed {
             s.load_details();
         }
@@ -112,6 +118,7 @@ impl State {
 
     /// Большие картинки, текст песни, исполнители и похожие треки.
     fn load_details(&mut self) {
+        self.details.stop();
         self.details_failed = false;
         let Some((ui, t)) = self.ui.upgrade().zip(self.track.clone()) else { return };
         let session = Session::now();
@@ -186,15 +193,16 @@ pub fn track_row(t: &Track) -> Row {
 
 /// Фото исполнителя тает книзу, к плашке трека, как у оригинала. Считаем в фоне: в нём миллион пикселей.
 fn fade_later(id: String, img: &Image) {
-    let Some(make) = covers::maker(img) else { return };
-    let fade = move || {
-        let mut photo = make()?;
-        fade_bottom(&mut photo);
-        Some(photo)
-    };
+    let Some((ready, make)) = covers::take_ready(img) else { return };
     let session = Session::now();
     std::thread::spawn(move || {
-        let Some(photo) = fade() else { return };
+        let Some(mut photo) = ready.or_else(|| make()) else { return };
+        fade_bottom(&mut photo);
+        let fade = move || {
+            let mut photo = make()?;
+            fade_bottom(&mut photo);
+            Some(photo)
+        };
         deliver(session, id, Ok((photo, fade)), "фото исполнителя", |_, ui, (photo, fade)| {
             set_pic(&ui.global::<Now>(), Pic::Cutout, covers::picture(photo, fade));
         });
