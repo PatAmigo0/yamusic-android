@@ -328,6 +328,8 @@ impl Engine {
         self.q.reset();
         self.drop_prefetch();
         self.current_buf = None;
+        // Трек с прошлого раза принадлежит прежнему аккаунту.
+        self.kept = None;
         let mut s = self.sh();
         s.track = None;
         s.resumed = false;
