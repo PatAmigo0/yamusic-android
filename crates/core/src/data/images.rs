@@ -37,6 +37,78 @@ const MAX_SIDE: u32 = 4096;
 /// Обложка столько не весит.
 const MAX_BYTES: u64 = 16 << 20;
 
+/// Вдвое меньше по каждой стороне: точка становится средним из четырёх.
+fn halve<const C: usize>(src: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let (nw, nh) = (w / 2, h / 2);
+    let mut out = Vec::with_capacity(nw * nh * C);
+    for rows in src.chunks_exact(w * C * 2).take(nh) {
+        let (top, bottom) = rows.split_at(w * C);
+        for (a, b) in top.chunks_exact(C * 2).zip(bottom.chunks_exact(C * 2)) {
+            out.extend((0..C).map(|c| ((a[c] as u16 + a[c + C] as u16 + b[c] as u16 + b[c + C] as u16 + 2) / 4) as u8));
+        }
+    }
+    out
+}
+
+/// Для каждой новой точки: левый из двух соседей и вес правого, от 0 до 256.
+fn neighbours(from: usize, to: usize) -> Vec<(usize, u16)> {
+    let step = from as f32 / to as f32;
+    (0..to)
+        .map(|i| {
+            let at = ((i as f32 + 0.5) * step - 0.5).clamp(0.0, (from - 1) as f32);
+            let left = (at as usize).min(from - 2);
+            (left, ((at - left as f32) * 256.0).round() as u16)
+        })
+        .collect()
+}
+
+/// Уменьшить картинку, где на точку `C` байт. На выходе RGBA. `image::imageops::resize` тратит на
+/// это втрое больше, чем на разбор самого JPEG.
+fn shrink<const C: usize>(mut src: Vec<u8>, (mut w, mut h): (usize, usize), (nw, nh): (usize, usize)) -> Vec<u8> {
+    while w >= nw * 2 && h >= nh * 2 {
+        src = halve::<C>(&src, w, h);
+        (w, h) = (w / 2, h / 2);
+    }
+    let columns = neighbours(w, nw);
+    let squeeze = |y: usize, row: &mut [u16]| {
+        let line = &src[y * w * C..][..w * C];
+        for (o, &(left, k)) in row.chunks_exact_mut(C).zip(&columns) {
+            let (a, b) = line[left * C..][..C * 2].split_at(C);
+            for ((o, a), b) in o.iter_mut().zip(a).zip(b) {
+                *o = *a as u16 * (256 - k) + *b as u16 * k;
+            }
+        }
+    };
+    let (mut top, mut bottom) = (vec![0u16; nw * C], vec![0u16; nw * C]);
+    let (mut shown, mut line) = (None, vec![0u8; nw * C]);
+    let mut out = vec![255u8; nw * nh * 4];
+    for (row, (y, k)) in out.chunks_exact_mut(nw * 4).zip(neighbours(h, nh)) {
+        if shown.is_some_and(|s| s + 1 == y) {
+            std::mem::swap(&mut top, &mut bottom);
+            squeeze(y + 1, &mut bottom);
+        } else if shown != Some(y) {
+            squeeze(y, &mut top);
+            squeeze(y + 1, &mut bottom);
+        }
+        shown = Some(y);
+        let (a, b) = (256 - k as u32, k as u32);
+        for ((o, t), d) in line.iter_mut().zip(&top).zip(&bottom) {
+            *o = ((*t as u32 * a + *d as u32 * b + (1 << 15)) >> 16) as u8;
+        }
+        for (o, p) in row.chunks_exact_mut(4).zip(line.chunks_exact(C)) {
+            o[..C].copy_from_slice(p);
+        }
+    }
+    out
+}
+
+/// Размер, в котором большая сторона не превышает `px`. `None`: картинка и так не больше.
+fn fitted(w: u32, h: u32, px: u32) -> Option<(usize, usize)> {
+    let side = |a: u32| (px as u64 * a as u64 / w.max(h) as u64).max(1) as usize;
+    // Полоски в одну точку сглаживать не с чем.
+    (w.max(h) > px && w.min(h) > 1).then(|| (side(w), side(h)))
+}
+
 /// Декодировать картинку и уменьшить так, чтобы большая сторона не превышала `px`.
 pub fn decode(bytes: &[u8], px: u32) -> Option<RgbaImage> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
@@ -44,15 +116,16 @@ pub fn decode(bytes: &[u8], px: u32) -> Option<RgbaImage> {
     limits.max_image_width = Some(MAX_SIDE);
     limits.max_image_height = Some(MAX_SIDE);
     reader.limits(limits);
-    let mut img = reader.decode().ok()?.into_rgba8();
-    if img.width() > px || img.height() > px {
-        let (w, h) = if img.width() >= img.height() {
-            (px, (px as u64 * img.height() as u64 / img.width() as u64).max(1) as u32)
-        } else {
-            ((px as u64 * img.width() as u64 / img.height() as u64).max(1) as u32, px)
+    let img = reader.decode().ok()?;
+    let from = (img.width() as usize, img.height() as usize);
+    if let Some(to) = fitted(img.width(), img.height(), px) {
+        let pixels = match img {
+            image::DynamicImage::ImageRgb8(img) => shrink::<3>(img.into_raw(), from, to),
+            img => shrink::<4>(img.into_rgba8().into_raw(), from, to),
         };
-        img = image::imageops::resize(&img, w, h, image::imageops::FilterType::Triangle);
+        return Some(RgbaImage { pixels, width: to.0 as u32, height: to.1 as u32 });
     }
+    let img = img.into_rgba8();
     let (width, height) = (img.width(), img.height());
     Some(RgbaImage { pixels: img.into_raw(), width, height })
 }
@@ -171,5 +244,65 @@ impl Loader {
         let dropped: Vec<String> = q.iter().filter(|e| e.2 != Ask::Never).map(|e| e.0.clone()).collect();
         q.retain(|e| e.2 == Ask::Never);
         dropped
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{DynamicImage, ImageFormat, RgbImage, RgbaImage as Rgba};
+
+    fn encoded(img: DynamicImage, format: ImageFormat) -> Vec<u8> {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut bytes, format).unwrap();
+        bytes.into_inner()
+    }
+
+    #[test]
+    fn covers_keep_their_shape_and_transparency() {
+        let photo = encoded(RgbImage::from_pixel(700, 350, image::Rgb([200, 40, 90])).into(), ImageFormat::Jpeg);
+        let small = decode(&photo, 100).unwrap();
+        assert_eq!((small.width, small.height, small.pixels.len()), (100, 50, 100 * 50 * 4));
+        assert!(small.pixels.chunks(4).all(|p| p[3] == 255 && p[0].abs_diff(200) < 4));
+        let cutout = encoded(Rgba::from_pixel(40, 80, image::Rgba([10, 20, 30, 0])).into(), ImageFormat::Png);
+        let shown = decode(&cutout, 100).unwrap();
+        assert_eq!((shown.width, shown.height, shown.pixels[3]), (40, 80, 0));
+    }
+
+    #[test]
+    fn shrunk_covers_look_like_the_slow_ones() {
+        let photo = RgbImage::from_fn(700, 500, |x, y| image::Rgb([(x / 3) as u8, (y / 2) as u8, ((x + y) / 5) as u8]));
+        for px in [650, 351, 350, 349, 120, 40] {
+            let (w, h) = fitted(700, 500, px).unwrap();
+            let fast = shrink::<3>(photo.as_raw().clone(), (700, 500), (w, h));
+            let slow = DynamicImage::from(image::imageops::resize(&photo, w as u32, h as u32, image::imageops::FilterType::Triangle)).into_rgba8();
+            let worst = fast.iter().zip(slow.as_raw()).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert_eq!(fast.len(), slow.as_raw().len());
+            assert!(worst <= 4, "{px}: разница {worst}");
+        }
+        assert_eq!(fitted(50, 50, 100), None);
+        assert_eq!(decode(&encoded(RgbImage::new(300, 1).into(), ImageFormat::Png), 100).unwrap().width, 300);
+    }
+
+    /// Замер, а не проверка: `cargo test --release decode_speed -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn decode_speed() {
+        let photo = |n: u32| RgbImage::from_fn(n, n, |x, y| image::Rgb([(x * 7 ^ y * 3) as u8, (x + y) as u8, (x * y / 97) as u8]));
+        for (from, px) in [(200, 169), (400, 325), (700, 650), (1000, 1000)] {
+            let bytes = encoded(photo(from).into(), ImageFormat::Jpeg);
+            let time = |f: &dyn Fn()| {
+                let mut all: Vec<_> = (0..60).map(|_| { let t = std::time::Instant::now(); f(); t.elapsed().as_micros() }).collect();
+                all.sort_unstable();
+                all[30]
+            };
+            let whole = time(&|| { std::hint::black_box(decode(&bytes, px)); });
+            let parse = time(&|| { std::hint::black_box(image::load_from_memory(&bytes).unwrap()); });
+            let old = time(&|| {
+                let img = image::load_from_memory(&bytes).unwrap().into_rgba8();
+                std::hint::black_box(if from > px { image::imageops::resize(&img, px, px, image::imageops::FilterType::Triangle) } else { img });
+            });
+            println!("{from} -> {px}: разбор {parse} мкс, раньше всего {old} мкс, теперь {whole} мкс");
+        }
     }
 }
