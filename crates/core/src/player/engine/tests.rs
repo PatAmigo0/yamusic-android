@@ -718,8 +718,8 @@ fn paused_engine_sleeps_long_but_wakes_for_a_deadline() {
 fn seek_past_the_download_waits_instead_of_blocking() {
     let mut e = engine_with(&[1]);
     let (out, _samples) = Output::for_test();
-    let sink = out.sink();
-    e.audio = Some((out, sink));
+    let deck = out.deck();
+    e.audio = Some((out, deck));
     e.sh().duration = 100.0;
     e.current_buf = Some(Buf::partial_for_test(1 << 20, 10 << 20));
     e.loaded = true;
@@ -842,9 +842,9 @@ fn two_pauses_in_a_row_stay_a_pause() {
 fn waiting_seek_is_reported_as_playing() {
     let mut e = engine_with(&[1]);
     let (out, _samples) = Output::for_test();
-    let sink = out.sink();
-    sink.pause();
-    e.audio = Some((out, sink));
+    let deck = out.deck();
+    deck.pause();
+    e.audio = Some((out, deck));
     e.loaded = true;
     e.seek_wait = Some(SeekWait { sec: 50.0, from: 0.0, enough: 0 });
     let playback = e.playback().unwrap();
@@ -893,8 +893,8 @@ fn wave_picked_on_pause_does_not_revive_the_old_track() {
 fn waiting_for_the_network_closes_the_output() {
     let mut e = engine_with(&[1]);
     let (out, _samples) = Output::for_test();
-    let sink = out.sink();
-    e.audio = Some((out, sink));
+    let deck = out.deck();
+    e.audio = Some((out, deck));
     e.on_load_error(format!("{} обрыв", loading::NETWORK));
     assert!(e.audio.is_none() && e.load_retry.due().is_some() && !e.paused);
 }

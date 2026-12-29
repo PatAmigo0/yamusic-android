@@ -16,10 +16,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rodio::Sink;
 
 use crate::api::ynison::Update;
 use crate::api::{Api, Track};
+use crate::audio::deck::Deck;
 use crate::audio::decode::Decoded;
 use crate::audio::eq::EqParams;
 use crate::audio::ahead::Gap;
@@ -83,11 +83,11 @@ pub(super) struct Engine {
     pub(super) dislikes: Likes,
     notify: Notify,
     eq: Arc<EqParams>,
-    audio: Option<(Output, Sink)>,
+    audio: Option<(Output, Deck)>,
     fade_out: Arc<FadeOut>,
     /// Тишина, вставленная в играющий трек из-за нехватки данных.
     gap: Arc<Gap>,
-    fading: Option<Sink>,
+    fading: Option<Deck>,
     crossfade: Duration,
     fade_in: Duration,
     #[cfg(windows)]
@@ -370,7 +370,7 @@ impl Engine {
     /// Состояние движка → Shared для UI.
     pub(super) fn sync(&mut self) {
         // Перемотка ждёт сеть, но музыка включена: кнопка должна ставить на паузу.
-        let playing = self.loaded && !self.paused && (self.seek_wait.is_some() || self.sink().is_some_and(|s| !s.is_paused()));
+        let playing = self.loaded && !self.paused && (self.seek_wait.is_some() || self.deck().is_some_and(|deck| !deck.is_paused()));
         let pos = self.awaited_pos();
         let downloading = self.is_downloading();
         let mut s = self.shared.lock().unwrap();
@@ -412,7 +412,7 @@ impl Engine {
             self.sh().status = Status::Connecting;
             self.request_account();
         }
-        if self.fading.as_ref().is_some_and(|s| s.empty()) {
+        if self.fading.as_ref().is_some_and(Deck::is_empty) {
             self.fading = None;
         }
         if self.crossfade_due() {
@@ -421,7 +421,7 @@ impl Engine {
             (self.notify)();
             return;
         }
-        if self.loaded && !self.paused && self.sink().map(|s| s.empty()).unwrap_or(false) {
+        if self.loaded && !self.paused && self.deck().is_some_and(Deck::is_empty) {
             self.finish_track();
             self.sync();
             (self.notify)();
@@ -486,9 +486,9 @@ impl Engine {
         let Some(buf) = self.current_buf.clone() else { return false };
         let Ok(src) = Decoded::of(&buf, false) else { return false };
         let src = self.source(src, Duration::ZERO);
-        let Some(sink) = self.track_sink() else { return false };
-        sink.append(src);
-        sink.play();
+        let Some(deck) = self.free_deck() else { return false };
+        deck.load(src);
+        deck.play();
         true
     }
 
@@ -695,7 +695,7 @@ impl Engine {
             l.seek = true;
         }
         self.fading = None;
-        if self.sink().is_some() {
+        if self.deck().is_some() {
             self.seek_or_wait(sec);
         } else if self.held_pos.is_some() {
             self.held_pos = Some(sec);
@@ -715,13 +715,13 @@ impl Engine {
     pub(super) fn seek_or_wait(&mut self, sec: f32) {
         let from = self.seek_wait.map_or_else(|| self.pos(), |wait| wait.from);
         let (ready, paused) = (self.is_downloaded(sec), self.paused);
-        let Some(sink) = self.sink() else { return };
+        let Some(deck) = self.deck() else { return };
         let mut enough = 0;
         if ready {
-            match sink.try_seek(Duration::from_secs_f32(sec)) {
+            match deck.seek(Duration::from_secs_f32(sec)) {
                 Ok(()) => {
                     if !paused {
-                        sink.play();
+                        deck.play();
                     }
                     self.seek_wait = None;
                     return;
@@ -739,8 +739,8 @@ impl Engine {
                 _ => return self.undo_seek(from),
             }
         }
-        if let Some(sink) = self.sink() {
-            sink.pause();
+        if let Some(deck) = self.deck() {
+            deck.pause();
         }
         self.seek_wait = Some(SeekWait { sec, from, enough });
     }
@@ -749,11 +749,11 @@ impl Engine {
     fn undo_seek(&mut self, from: f32) {
         self.seek_wait = None;
         let reopened = self.replay();
-        if reopened && from > 0.0 && self.sink().is_some_and(|s| s.try_seek(Duration::from_secs_f32(from)).is_err()) {
+        if reopened && from > 0.0 && self.deck().is_some_and(|deck| deck.seek(Duration::from_secs_f32(from)).is_err()) {
             self.replay();
         }
-        if let Some(sink) = self.sink().filter(|_| self.paused) {
-            sink.pause();
+        if let Some(deck) = self.deck().filter(|_| self.paused) {
+            deck.pause();
         }
     }
 

@@ -1,7 +1,7 @@
 //! Сколько процессора стоит секунда музыки. Замер, а не проверка:
 //! `YM_SOUND=трек.mp3 cargo test --release audio_speed -- --ignored --nocapture`.
 
-use super::{ahead::Ahead, decode::Decoded, eq, fade::Fade, resample::Resampler};
+use super::{ahead::Ahead, deck, decode::Decoded, eq, output::Feed, resample::Resampler, track::Track};
 use rodio::Source;
 use std::hint::black_box;
 use std::io::Cursor;
@@ -37,17 +37,16 @@ fn audio_speed() {
         params.set(on, 0.0, &[3.0; 10]);
         let best = (0..5).map(|_| {
             let ready = Ahead::new(buffer(), RATE, Arc::default());
-            let chain = Fade::new(eq::Eq::new(ready, params.clone()), Duration::ZERO, Arc::default());
-            let (controller, mut mixer) = rodio::dynamic_mixer::mixer::<f32>(2, RATE);
-            let (sink, queue) = rodio::Sink::new_idle();
-            sink.append(chain);
-            controller.add(queue);
+            let (entrance, mixer) = deck::mixer(2, RATE);
+            let deck = entrance.deck();
+            deck.load(Track::new(ready, params.clone(), Duration::ZERO, Arc::default()));
+            let mut feed = Feed::new(mixer, 2);
             std::thread::sleep(Duration::from_millis(300));
             let mut data = vec![0i16; 960];
             let started = Instant::now();
             // Полторы секунды: меньше запаса, декодер в это время спит.
             for _ in 0..150 {
-                super::output::fill(&mut data, &mut mixer, 2);
+                feed.fill(&mut data);
                 black_box(&data);
             }
             started.elapsed().as_secs_f64() * 1e6 / 1.5

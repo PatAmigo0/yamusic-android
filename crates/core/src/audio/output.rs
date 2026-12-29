@@ -1,11 +1,11 @@
-//! Звуковой выход: поток cpal с микшером rodio, который замечает поломку потока.
+//! Звуковой выход: поток cpal с нашим микшером, который замечает поломку потока.
 
+use super::deck::{mixer, Deck, Entrance, Mixer};
 use super::limit::soft_limit;
 use crate::config::log;
 use rodio::cpal::traits::{DeviceTrait, StreamTrait};
 use rodio::cpal::{self, FromSample, SampleFormat, SizedSample, StreamConfig, SupportedStreamConfig};
-use rodio::dynamic_mixer::{self, DynamicMixer, DynamicMixerController};
-use rodio::{Sink, StreamError};
+use rodio::StreamError;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -41,6 +41,19 @@ impl Tap {
         self.on.store(on, Ordering::Relaxed);
     }
 
+    /// Последние [`TAP_LEN`] кадров: среднее по каналам, как сводит в моно анализатор.
+    fn write(&self, sound: &[f32], channels: usize) {
+        let mut pos = self.pos.load(Ordering::Relaxed);
+        let from = (sound.len() / channels).saturating_sub(TAP_LEN) * channels;
+        for frame in sound[from..].chunks_exact(channels) {
+            let mono = frame.iter().sum::<f32>() / channels as f32;
+            self.ring[pos].store(mono.to_bits(), Ordering::Relaxed);
+            pos = (pos + 1) % TAP_LEN;
+        }
+        self.pos.store(pos, Ordering::Relaxed);
+        self.writes.fetch_add(1, Ordering::Relaxed);
+    }
+
     /// Счётчик записей, последние сэмплы от старых к новым и частота выхода.
     pub fn snapshot(&self) -> (u32, [f32; TAP_LEN], u32) {
         let pos = self.pos.load(Ordering::Relaxed);
@@ -48,6 +61,9 @@ impl Tap {
         (self.writes.load(Ordering::Relaxed), samples, self.rate.load(Ordering::Relaxed))
     }
 }
+
+/// Место под самый большой буфер, который просят звуковые карты: выделять память в их потоке нельзя.
+pub(super) const BUFFER: usize = 1 << 14;
 
 /// С этого модуля пик закругляется: −1 дБ. Ниже сэмпл идёт как есть, громкость записи не падает.
 const PEAK_KNEE: f32 = 0.8912509;
@@ -60,29 +76,32 @@ fn hold_peak(sample: f32) -> f32 {
     soft_limit(sample, PEAK_KNEE)
 }
 
-/// Заполнить буфер звуковой карты из микшера. Пока отвод слушают, последние `TAP_LEN` кадров
-/// буфера (среднее по каналам, как сводит в моно анализатор) уходят в [`TAP`].
-pub(super) fn fill<T: SizedSample + FromSample<f32>>(data: &mut [T], mixer: &mut DynamicMixer<f32>, channels: usize) {
-    if !TAP.on.load(Ordering::Relaxed) {
-        data.iter_mut().for_each(|d| *d = T::from_sample(hold_peak(mixer.next().unwrap_or(0.0))));
-        return;
+/// То, чем колбэк заполняет буфер звуковой карты.
+pub(super) struct Feed {
+    mixer: Mixer,
+    channels: usize,
+    sound: Vec<f32>,
+}
+
+impl Feed {
+    pub(super) fn new(mixer: Mixer, channels: u16) -> Self {
+        Feed { mixer, channels: usize::from(channels.max(1)), sound: Vec::with_capacity(BUFFER) }
     }
-    let from = (data.len() / channels).saturating_sub(TAP_LEN);
-    let mut pos = TAP.pos.load(Ordering::Relaxed);
-    for (i, frame) in data.chunks_mut(channels).enumerate() {
-        let mut sum = 0.0;
-        for d in frame {
-            let s = hold_peak(mixer.next().unwrap_or(0.0));
-            sum += s;
-            *d = T::from_sample(s);
+
+    pub(super) fn fill<T: SizedSample + FromSample<f32>>(&mut self, data: &mut [T]) {
+        self.sound.resize(data.len(), 0.0);
+        self.mixer.mix(&mut self.sound);
+        // Почти вся музыка до колена не доходит, а проверка разом дешевле кривой на каждый сэмпл.
+        if self.sound.iter().fold(false, |loud, x| loud | (x.abs() > PEAK_KNEE)) {
+            self.sound.iter_mut().for_each(|x| *x = hold_peak(*x));
         }
-        if i >= from {
-            TAP.ring[pos].store((sum / channels as f32).to_bits(), Ordering::Relaxed);
-            pos = (pos + 1) % TAP_LEN;
+        for (to, x) in data.iter_mut().zip(&self.sound) {
+            *to = T::from_sample(*x);
+        }
+        if TAP.on.load(Ordering::Relaxed) {
+            TAP.write(&self.sound, self.channels);
         }
     }
-    TAP.pos.store(pos, Ordering::Relaxed);
-    TAP.writes.fetch_add(1, Ordering::Relaxed);
 }
 
 pub struct Output {
@@ -90,7 +109,7 @@ pub struct Output {
     _stream: cpal::Stream,
     #[cfg(test)]
     _stream: Option<cpal::Stream>,
-    mixer: Arc<DynamicMixerController<f32>>,
+    entrance: Entrance,
     sample_rate: u32,
     broken: Arc<AtomicBool>,
 }
@@ -144,7 +163,8 @@ impl Output {
     pub fn open_with(dev: &cpal::Device, config: SupportedStreamConfig) -> Result<Output, StreamError> {
         let cfg = config.config();
         let sample_rate = cfg.sample_rate.0;
-        let (mixer, out) = dynamic_mixer::mixer::<f32>(cfg.channels, sample_rate);
+        let (entrance, mixer) = mixer(cfg.channels, sample_rate);
+        let out = Feed::new(mixer, cfg.channels);
         let broken = Arc::new(AtomicBool::new(false));
         let stream = match config.sample_format() {
             SampleFormat::F32 => build::<f32>(dev, &cfg, out, &broken),
@@ -164,26 +184,23 @@ impl Output {
         TAP.rate.store(sample_rate, Ordering::Relaxed);
         #[cfg(test)]
         let stream = Some(stream);
-        Ok(Output { _stream: stream, mixer, sample_rate, broken })
+        Ok(Output { _stream: stream, entrance, sample_rate, broken })
     }
 
     /// Микшер без звуковой карты. Тест сам решает, когда читать первые сэмплы.
     #[cfg(test)]
-    pub(crate) fn for_test() -> (Self, DynamicMixer<f32>) {
+    pub(crate) fn for_test() -> (Self, Mixer) {
         let sample_rate = 44100;
-        let (mixer, samples) = dynamic_mixer::mixer(2, sample_rate);
-        (Self { _stream: None, mixer, sample_rate, broken: Arc::default() }, samples)
+        let (entrance, mixer) = mixer(2, sample_rate);
+        (Self { _stream: None, entrance, sample_rate, broken: Arc::default() }, mixer)
     }
 
     pub fn sample_rate(&self) -> u32 {
         self.sample_rate
     }
 
-    /// Новый Sink на этом выходе.
-    pub fn sink(&self) -> Sink {
-        let (sink, queue) = Sink::new_idle();
-        self.mixer.add(queue);
-        sink
+    pub fn deck(&self) -> Deck {
+        self.entrance.deck()
     }
 
     /// Поток сообщил об ошибке и больше не надёжен.
@@ -195,14 +212,13 @@ impl Output {
 fn build<T: SizedSample + FromSample<f32>>(
     dev: &cpal::Device,
     cfg: &StreamConfig,
-    mut mixer: DynamicMixer<f32>,
+    mut feed: Feed,
     broken: &Arc<AtomicBool>,
 ) -> Result<cpal::Stream, cpal::BuildStreamError> {
     let broken = broken.clone();
-    let channels = cfg.channels.max(1) as usize;
     dev.build_output_stream::<T, _, _>(
         cfg,
-        move |data, _| fill(data, &mut mixer, channels),
+        move |data, _| feed.fill(data),
         // ALSA на POLLERR зовёт сюда без паузы, пока поток жив (#82): пишем только первую ошибку.
         move |e| {
             if !broken.swap(true, Ordering::Relaxed) {

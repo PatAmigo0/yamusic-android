@@ -218,10 +218,10 @@ impl Engine {
             }
             let fade_in = std::mem::take(&mut self.fade_in);
             let src = self.source(src, fade_in);
-            if let Some(sink) = self.track_sink() {
-                sink.append(src);
+            if let Some(deck) = self.free_deck() {
+                deck.load(src);
                 if !paused {
-                    sink.play();
+                    deck.play();
                 }
             }
             self.held_pos = None;

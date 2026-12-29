@@ -60,7 +60,7 @@ impl Engine {
             duration_ms: current.duration_ms,
             progress_ms: ((pos * 1000.0).round() as u64).min(current.duration_ms),
             // Перемотка ждёт сеть, но музыка включена: сказать «пауза» значит отдать её другому устройству.
-            paused: self.paused || !self.loaded || self.seek_wait.is_none() && self.sink().is_some_and(|s| s.is_paused()),
+            paused: self.paused || !self.loaded || self.seek_wait.is_none() && self.deck().is_some_and(|deck| deck.is_paused()),
         })
     }
 

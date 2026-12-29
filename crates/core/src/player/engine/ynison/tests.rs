@@ -1,7 +1,6 @@
 use super::*;
 use crate::api::Track;
-use crate::audio::{decode::Decoded, output::Output, stream::Buf};
-use rodio::{buffer::SamplesBuffer, Sink};
+use crate::audio::{deck::{Mixer, Samples}, decode::Decoded, output::Output, stream::Buf};
 use crate::player::{After, Cmd, ListKind, Repeat, Source};
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,45 +18,30 @@ fn source() -> Source {
 }
 
 #[test]
-fn next_track_does_not_inherit_the_finished_sinks_position() {
-    use crate::player::engine::output::prepare_sink;
-
+fn next_track_does_not_inherit_the_finished_ones_position() {
     // Дочитываем 1:41 без звуковой карты и без ожидания в реальном времени.
-    let (mut sink, mut audio) = Sink::new_idle();
-    sink.append(SamplesBuffer::new(1, 1000, vec![0.0_f32; 101_000]));
-    for _ in 0..102_000 {
-        if sink.empty() {
-            break;
-        }
-        audio.next();
-    }
-    assert!(sink.empty());
-    assert!(sink.get_pos() >= Duration::from_secs(100));
+    let (deck, mut mixer) = Mixer::alone(1000);
+    deck.load(Samples::new(1, 1000, vec![0.0; 101_000]));
+    mixer.play(102_000);
+    assert!(deck.is_empty());
+    assert!(deck.position() >= Duration::from_secs(100));
 
-    let mut next_audio = None;
-    prepare_sink(&mut sink, || {
-        let (next, output) = Sink::new_idle();
-        next_audio = Some(output);
-        next
-    });
-    sink.append(SamplesBuffer::new(1, 1000, vec![0.0_f32; 110_000]));
-    sink.play();
+    deck.clear();
+    deck.load(Samples::new(1, 1000, vec![0.0; 110_000]));
+    deck.play();
     let mut e = engine();
     let (session, updates, _events) = Session::channel();
     e.ynison.session = Some(session);
     e.q.current = Some(track(2));
     e.loaded = true;
     e.paused = false;
-    e.held_pos = Some(sink.get_pos().as_secs_f32());
+    e.held_pos = Some(deck.position().as_secs_f32());
     e.publish_start();
     let (_, Update::Queue(now)) = updates.try_recv().unwrap() else { panic!() };
     assert_eq!(now.playback.progress_ms, 0);
 
-    let mut audio = next_audio.unwrap_or(audio);
-    for _ in 0..8_000 {
-        audio.next();
-    }
-    e.held_pos = Some(sink.get_pos().as_secs_f32());
+    mixer.play(8_000);
+    e.held_pos = Some(deck.position().as_secs_f32());
     e.cmd(Cmd::PlayPause);
     let (_, Update::Status(status)) = updates.try_recv().unwrap() else { panic!() };
     assert!(status.paused);
@@ -81,17 +65,12 @@ fn transition_publishes_one_consistent_snapshot_before_the_mixer_reads() {
         let (session, updates, _events) = Session::channel();
         e.ynison.session = Some(session);
         let (out, _mixer) = Output::for_test();
-        let (sink, mut samples) = Sink::new_idle();
-        sink.append(SamplesBuffer::new(1, 1000, vec![0.0_f32; 110_544]));
+        let (deck, mut mixer) = Mixer::alone(1000);
+        deck.load(Samples::new(1, 1000, vec![0.0; 110_544]));
         let fade = mode == Mode::Crossfade;
-        for _ in 0..if fade { 109_000 } else { 111_000 } {
-            if sink.empty() {
-                break;
-            }
-            samples.next();
-        }
-        assert_eq!(sink.empty(), !fade);
-        e.audio = Some((out, sink));
+        mixer.play(if fade { 109_000 } else { 111_000 });
+        assert_eq!(deck.is_empty(), !fade);
+        e.audio = Some((out, deck));
         e.loaded = true;
         e.paused = false;
         assert!(e.pos() > 108.0);
@@ -138,31 +117,18 @@ fn transition_publishes_one_consistent_snapshot_before_the_mixer_reads() {
 
 #[test]
 fn restored_position_survives_starting_the_next_source() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
     let mut e = engine();
     e.cmd(Cmd::PlayList { source: source(), tracks: vec![track(1), track(2)], start: 0, after: After::Loop });
     e.cmd(Cmd::Next);
     e.resume_at = Some(("2".into(), 1.5));
-    let (out, mut samples) = Output::for_test();
-    let sink = out.sink();
-    e.audio = Some((out, sink));
+    let (out, _mixer) = Output::for_test();
+    let deck = out.deck();
+    e.audio = Some((out, deck));
     let (session, updates, _events) = Session::channel();
     e.ynison.session = Some(session);
     let buf = Buf::from_bytes(&include_bytes!("../../../../tests/fixtures/silence.mp3").repeat(100));
     let src = Decoded::open(buf.reader()).unwrap();
-    // try_seek ждёт подтверждения от микшера. Воспроизведение остаётся на паузе.
-    let done = AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !done.load(Ordering::Relaxed) && Instant::now() < deadline {
-                samples.next();
-            }
-        });
-        e.play_loaded((buf, src, "MP3".into()));
-        done.store(true, Ordering::Relaxed);
-    });
+    e.play_loaded((buf, src, "MP3".into()));
     let (_, Update::Queue(now)) = updates.try_recv().unwrap() else { panic!() };
     assert_eq!(now.index, 1);
     assert_eq!(now.tracks[now.index].id, "2");

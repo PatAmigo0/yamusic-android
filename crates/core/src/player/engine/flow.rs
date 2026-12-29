@@ -230,8 +230,8 @@ impl Engine {
             self.start_current();
         }
         // Место перемотки ещё качается: заиграет само, когда придёт.
-        if let Some(sink) = self.sink().filter(|_| self.seek_wait.is_none()) {
-            sink.play();
+        if let Some(deck) = self.deck().filter(|_| self.seek_wait.is_none()) {
+            deck.play();
         }
     }
 

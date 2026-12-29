@@ -3,13 +3,13 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rodio::{Sink, Source as _};
+use rodio::Source as _;
 
 use crate::audio::ahead::Ahead;
+use crate::audio::deck::Deck;
 use crate::audio::decode::Decoded;
-use crate::audio::eq::Eq;
-use crate::audio::fade::Fade;
 use crate::audio::output::Output;
+use crate::audio::track::Track;
 use crate::config::log;
 use crate::player::{Loudness, Repeat};
 
@@ -114,35 +114,25 @@ const STALL_LIMIT: Duration = Duration::from_secs(3);
 /// Если выход снова сломался быстрее этого, не переоткрываем его, а ставим паузу до Play.
 const BROKEN_AGAIN: Duration = Duration::from_secs(30);
 
-// После естественного конца clear() оставляет в rodio позицию предыдущего трека
-// до первого чтения нового источника. У нового Sink свой счётчик на том же выходе.
-pub(super) fn prepare_sink(sink: &mut Sink, create: impl FnOnce() -> Sink) {
-    sink.clear();
-    if !sink.get_pos().is_zero() {
-        *sink = create();
-        sink.pause();
-    }
-}
-
 impl Engine {
-    pub(super) fn sink(&self) -> Option<&Sink> {
-        self.audio.as_ref().map(|(_, s)| s)
+    pub(super) fn deck(&self) -> Option<&Deck> {
+        self.audio.as_ref().map(|(_, deck)| deck)
     }
 
-    pub(super) fn track_sink(&mut self) -> Option<&Sink> {
-        let gain = self.gain();
-        let (out, sink) = self.audio.as_mut()?;
-        prepare_sink(sink, || out.sink());
-        sink.set_volume(gain);
-        Some(sink)
+    /// Дорожка для следующего трека: пустая и на паузе.
+    pub(super) fn free_deck(&self) -> Option<&Deck> {
+        let deck = self.deck()?;
+        deck.clear();
+        deck.set_volume(self.gain());
+        Some(deck)
     }
 
     pub(super) fn ensure_audio(&mut self) -> bool {
         if self.audio.is_none() {
             match open_output() {
                 Ok(out) => {
-                    let sink = out.sink();
-                    self.audio = Some((out, sink));
+                    let deck = out.deck();
+                    self.audio = Some((out, deck));
                     // Позиция могла не меняться всю паузу: отсчёт зависания начинаем с этого выхода.
                     self.stall = (0.0, Instant::now());
                     #[cfg(windows)]
@@ -167,20 +157,19 @@ impl Engine {
 
     pub(super) fn apply_volume(&self) {
         let gain = self.gain();
-        for s in self.sink().into_iter().chain(&self.fading) {
-            s.set_volume(gain);
+        for deck in self.deck().into_iter().chain(&self.fading) {
+            deck.set_volume(gain);
         }
     }
 
     /// Источник для звука: декодирование наперёд, эквалайзер и затухание для кроссфейда.
-    pub(super) fn source(&mut self, src: Decoded, fade_in: Duration) -> impl rodio::Source<Item = f32> + Send + 'static {
+    pub(super) fn source(&mut self, src: Decoded, fade_in: Duration) -> Track<Decoded> {
         self.fade_out = Arc::default();
         self.gap = Arc::default();
         let rate = self.audio.as_ref().map_or_else(|| src.sample_rate(), |(out, _)| out.sample_rate());
-        // Эквалайзер стоит после запаса, иначе его правки были бы слышны через две секунды.
         let interrupt = src.interrupt();
         let ready = Ahead::new(src, rate, self.gap.clone()).with_interrupt(interrupt);
-        Fade::new(Eq::new(ready, self.eq.clone()), fade_in, self.fade_out.clone())
+        Track::new(ready, self.eq.clone(), fade_in, self.fade_out.clone())
     }
 
     pub(super) fn crossfade_due(&self) -> bool {
@@ -204,8 +193,8 @@ impl Engine {
     }
 
     pub(super) fn start_crossfade(&mut self) {
-        let Some((out, sink)) = &mut self.audio else { return };
-        let old = std::mem::replace(sink, out.sink());
+        let Some((out, deck)) = &mut self.audio else { return };
+        let old = std::mem::replace(deck, out.deck());
         self.fade_out.start(self.crossfade);
         self.fade_in = self.crossfade;
         // advance() глушит затухающий поток через stop_audio(), поэтому он отдаётся после.
@@ -217,8 +206,8 @@ impl Engine {
         if let Some(wait) = self.seek_wait {
             return wait.sec;
         }
-        match self.sink() {
-            Some(s) => s.get_pos().saturating_sub(self.gap.length()).as_secs_f32(),
+        match self.deck() {
+            Some(deck) => deck.position().saturating_sub(self.gap.length()).as_secs_f32(),
             None => self.held_pos.unwrap_or(0.0),
         }
     }
@@ -240,12 +229,12 @@ impl Engine {
 
     pub(super) fn check_stall(&mut self) {
         // Время самого выхода: тишина, пока набирается запас, это не зависшая карта.
-        let pos = self.sink().map_or(0.0, |s| s.get_pos().as_secs_f32());
+        let pos = self.deck().map_or(0.0, |deck| deck.position().as_secs_f32());
         let playing = self.loaded
             && !self.paused
             && self.seek_wait.is_none()
             && self.current_buf.as_ref().is_some_and(|b| b.done())
-            && self.sink().is_some_and(|s| !s.empty());
+            && self.deck().is_some_and(|deck| !deck.is_empty());
         if !playing || pos != self.stall.0 {
             self.stall = (pos, Instant::now());
             return;
@@ -302,13 +291,10 @@ impl Engine {
             return false;
         }
         let src = self.source(src, Duration::ZERO);
-        let (vol, paused) = (self.gain(), self.paused);
-        let Some(sink) = self.sink() else { return false };
-        sink.pause();
-        sink.set_volume(vol);
-        sink.append(src);
-        if !paused {
-            sink.play();
+        let Some(deck) = self.free_deck() else { return false };
+        deck.load(src);
+        if !self.paused {
+            deck.play();
         }
         self.held_pos = None;
         self.seek_or_wait(pos);
@@ -316,8 +302,8 @@ impl Engine {
     }
 
     pub(super) fn stop_audio(&mut self) {
-        if let Some(s) = self.sink() {
-            s.clear();
+        if let Some(deck) = self.deck() {
+            deck.clear();
         }
         // Тишина прослушиванием не считается.
         if let Some(l) = &mut self.wave.listen {
