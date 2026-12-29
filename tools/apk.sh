@@ -9,6 +9,8 @@ cd "$(dirname "$0")/.."
 
 : "${ANDROID_HOME:?ANDROID_HOME не задан}"
 : "${JAVA_HOME:?JAVA_HOME не задан}"
+# Ключ нужен только apksigner: сборочным скриптам чужих крейтов его не показываем.
+export -n ANDROID_KEYSTORE ANDROID_KEYSTORE_PASSWORD
 latest() { ls -d "$1"/*/ | sort -V | tail -1 | sed 's:/$::'; }
 # Skia из Slint 1.19 собрана под libc++ из NDK r30: с libc++_shared.so из NDK постарше APK
 # падает при запуске (нет std::__hash_memory).
@@ -52,7 +54,7 @@ find android/java "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
 "$JAVA_HOME/bin/javac" --release 11 -nowarn -encoding UTF-8 -classpath "$PLATFORM/android.jar" -d "$OUT/classes" @"$OUT/sources.txt"
 "$BT/d8" --release --min-api "$API" --lib "$PLATFORM/android.jar" --output "$STAGE" $(find "$OUT/classes" -name '*.class')
 
-(cd "$STAGE" && zip -q -r ../unsigned.apk .)
+"$JAVA_HOME/bin/jar" --update --no-manifest --file "$UNSIGNED" -C "$STAGE" .
 "$BT/zipalign" -p -f 4 "$UNSIGNED" "$OUT/aligned.apk"
 
 # Имя файла ищет проверка обновлений: `<имя крейта>-arm64-v8a.apk`.
@@ -62,7 +64,7 @@ SIGN="--v1-signing-enabled true"
 if [ -n "${ANDROID_KEYSTORE:-}" ]; then
   KS="$OUT/release.keystore"
   echo "$ANDROID_KEYSTORE" | base64 -d > "$KS"
-  "$BT/apksigner" sign $SIGN --ks "$KS" --ks-pass env:ANDROID_KEYSTORE_PASSWORD --ks-key-alias "$ANDROID_KEY_ALIAS" --out "$APK" "$OUT/aligned.apk"
+  ANDROID_KEYSTORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD" "$BT/apksigner" sign $SIGN --ks "$KS" --ks-pass env:ANDROID_KEYSTORE_PASSWORD --ks-key-alias "$ANDROID_KEY_ALIAS" --out "$APK" "$OUT/aligned.apk"
   rm -f "$KS"
 else
   echo "::warning::Нет ключа выпуска: APK подписан временным ключом, в релиз он не годится"
