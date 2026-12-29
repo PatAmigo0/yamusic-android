@@ -1487,6 +1487,21 @@ impl<const NEEDS_SET_DIRTY: bool, DirtyHandler: PropertyDirtyHandler>
         self.holder.debug_name = debug_name;
     }
 
+    /// The same for a tracker without dependencies: what it learns to depend on later makes
+    /// the current binding dirty as well.
+    pub(crate) fn link_to_current_binding(self: Pin<&Self>) {
+        current_binding_storage::with(|cur_binding| {
+            if let Some(cur_binding) = cur_binding {
+                BindingHolder::register_self_as_dependency(
+                    cur_binding,
+                    self.holder.dependencies.as_ptr() as *mut DependencyListHead,
+                    #[cfg(slint_debug_property)]
+                    &self.holder.debug_name,
+                );
+            }
+        });
+    }
+
     /// Registers this property tracker as a dependency to the current binding being evaluated.
     pub fn register_as_dependency_to_current_binding(self: Pin<&Self>) {
         // Safety: only reading dep_nodes, not moving it

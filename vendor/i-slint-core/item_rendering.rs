@@ -251,6 +251,9 @@ pub fn render_item_children(
 ) {
     let mut actual_visitor =
         |component: &ItemTreeRc, index: u32, item: Pin<ItemRef>| -> VisitChildrenResult {
+            if !renderer.draws_subtree(item) {
+                return VisitChildrenResult::CONTINUE;
+            }
             renderer.save_state();
             let item_rc = ItemRc::new(component.clone(), index);
 
@@ -839,6 +842,11 @@ pub trait ItemRenderer {
     fn draw_string(&mut self, string: &str, color: crate::Color);
 
     fn draw_image_direct(&mut self, image: crate::graphics::Image);
+
+    /// Whether anything in the item or below it may have to be drawn. `false` skips all of it.
+    fn draws_subtree(&self, _item: Pin<ItemRef<'_>>) -> bool {
+        true
+    }
 
     /// This is called before it is being rendered (before the draw_* function).
     /// Returns

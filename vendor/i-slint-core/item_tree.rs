@@ -213,6 +213,7 @@ pub fn ensure_item_tree_instantiated(item_tree: &vtable::VRc<ItemTreeVTable>) ->
 
 /// Call init() on the ItemVTable for each item of the ItemTree.
 pub fn register_item_tree(item_tree_rc: &ItemTreeRc, window_adapter: Option<WindowAdapterRc>) {
+    crate::partial_renderer::item_trees_changed();
     let c = vtable::VRc::borrow_pin(item_tree_rc);
     let item_tree = c.as_ref().get_item_tree();
     item_tree.iter().enumerate().for_each(|(tree_index, node)| {
@@ -247,6 +248,7 @@ pub fn unregister_item_tree<Base>(
         items_to_unregister: &mut dyn Iterator<Item = Pin<ItemRef<'_>>>,
         window_adapter: &WindowAdapterRc,
     ) {
+        crate::partial_renderer::item_trees_changed();
         items_to_deinit.for_each(|item| item.as_ref().deinit(window_adapter));
         window_adapter.renderer().free_graphics_resources(item_tree, items_to_free).expect(
             "Fatal error encountered when freeing graphics resources while destroying Slint component",
