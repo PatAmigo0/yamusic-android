@@ -107,6 +107,7 @@ fn android_main(app: slint::android::AndroidApp) {
     }
     allocator::keep_nothing_big();
     sys::init(&app);
+    rate::init(&app);
     config::init(config::resolve_app_dir(&sys::config_base()), sys::cache_base().join("yamusic-rs"), Secrets::noop());
     // cpal на Android сам берёт 44,1 кГц. Пока выход не на частоте микшера, sinc не запускается,
     // а систему слышно: она пересчитывает поток быстрым ресемплером.
@@ -133,7 +134,10 @@ fn android_main(app: slint::android::AndroidApp) {
 fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
     use slint::android::android_activity::{MainEvent, PollEvent};
     match event {
-        PollEvent::Main(MainEvent::Start) => set_hidden(false),
+        PollEvent::Main(MainEvent::Start) => {
+            set_hidden(false);
+            rate::started();
+        }
         PollEvent::Main(MainEvent::Stop) => set_hidden(true),
         PollEvent::Main(MainEvent::InputAvailable) => rate::touched(),
         // Экономию заряда включают из шторки: окно при этом не прячется, а только теряет фокус.
@@ -313,8 +317,8 @@ fn run() -> Result<(), slint::PlatformError> {
     for beat in [Beat::Wave, Beat::Line] {
         let weak = ui.as_weak();
         pulse::on(beat, move || {
-            if let Some(ui) = weak.upgrade() {
-                rate::decorated(&ui);
+            if let Some((ui, every)) = weak.upgrade().zip(pulse::period()) {
+                rate::decorated(&ui, 1.0 / every.as_secs_f32());
             }
         });
     }

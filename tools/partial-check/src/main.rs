@@ -21,6 +21,9 @@ slint::include_modules!();
 #[path = "../../../android/src/mood.rs"]
 mod mood;
 #[allow(dead_code)]
+#[path = "../../../android/src/rate/choice.rs"]
+mod rate_choice;
+#[allow(dead_code)]
 #[path = "../../../android/src/pulse.rs"]
 mod pulse;
 #[allow(dead_code)]

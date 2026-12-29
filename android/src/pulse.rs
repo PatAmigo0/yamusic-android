@@ -113,6 +113,11 @@ impl Pulse {
     }
 }
 
+/// Как часто бьётся такт сейчас.
+pub fn period() -> Option<Duration> {
+    PULSE.with(|p| p.schedule.borrow().period())
+}
+
 fn strike() {
     PULSE.with(|p| {
         let due = p.schedule.borrow_mut().strike();
