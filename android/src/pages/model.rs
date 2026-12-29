@@ -155,7 +155,12 @@ impl PageData {
                 if id.split_once(':') == Some((owner.as_str(), playlist.as_str()))),
             Entity::Album(album) => matches!(&now.source, Source::List { kind: ListKind::Album, id, .. } if id == album),
             // Тот же трек мог прийти и из волны: сравниваем очередь, а не его.
-            Entity::None => matches!(&now.source, Source::List { kind, id, title } if (kind, id) == (&list.0, &list.1) && (*kind != ListKind::Tracks || *title == list.2)),
+            Entity::None => match (&now.source, list) {
+                // Восстановленная с сервера очередь лайков зовётся плейлистом номер 3.
+                (Source::List { kind: ListKind::Playlist, id, .. }, (ListKind::Likes, ..)) => *id == format!("{}:3", now::uid()),
+                (Source::List { kind, id, title }, own) => (kind, id) == (&own.0, &own.1) && (*kind != ListKind::Tracks || *title == own.2),
+                _ => false,
+            },
         }
     }
 
