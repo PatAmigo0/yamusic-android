@@ -1,8 +1,8 @@
 //! Профиль и настройки.
 
-use crate::{original, sys, App, Prof, T};
+use crate::{covers, original, sys, App, Prof, T};
 use crate::session::Session;
-use slint::{ComponentHandle, Image, Model, ModelRc, SharedPixelBuffer, SharedString, VecModel};
+use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -32,22 +32,36 @@ thread_local! {
     static RELEASE_PAGE: RefCell<String> = const { RefCell::new(String::new()) };
     /// «Меньше ИИ», о котором сервер ещё не ответил.
     static LESS_AI: RefCell<Edits<(), bool>> = RefCell::default();
+    static PICTURES_ASKED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Картинки тем из APK оригинала.
-pub fn load_pictures(ui: &App) {
-    let Some(mut apk) = original::Apk::open_density_split() else {
-        log("сплит с картинками оригинала не найден");
+/// Ленивая загрузка превью тем в фоне при открытии настроек: в размер 64 dp и через `DiscardableImage`.
+fn load_pictures_async(ui: &App) {
+    if PICTURES_ASKED.with(|asked| asked.replace(true)) {
         return;
-    };
-    let mut picture = |name: &str| {
-        let img = image::load_from_memory(&apk.raster(name)?).ok()?.into_rgba8();
-        Some(Image::from_rgba8(SharedPixelBuffer::clone_from_slice(img.as_raw(), img.width(), img.height())))
-    };
-    let p = ui.global::<Prof>();
-    p.set_theme_system(picture("system_theme").unwrap_or_default());
-    p.set_theme_light(picture("light_theme").unwrap_or_default());
-    p.set_theme_dark(picture("dark_theme").unwrap_or_default());
+    }
+    let px = (64.0 * ui.window().scale_factor()).round().max(64.0) as u32;
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let Some(mut apk) = original::Apk::open_density_split() else {
+            log("сплит с картинками оригинала не найден");
+            return;
+        };
+        let mut load = |name: &str| -> Option<(yamusic_core::data::images::RgbaImage, Arc<[u8]>)> {
+            let raw: Arc<[u8]> = apk.raster(name)?.into();
+            let img = yamusic_core::data::images::decode(&raw, px)?;
+            Some((img, raw))
+        };
+        let pics = [load("system_theme"), load("light_theme"), load("dark_theme")];
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let p = ui.global::<Prof>();
+            let [sys, light, dark] = pics.map(|pic| pic.map(|(img, raw)| covers::encoded_picture(&img, raw, px)).unwrap_or_default());
+            p.set_theme_system(sys);
+            p.set_theme_light(light);
+            p.set_theme_dark(dark);
+        });
+    });
 }
 
 /// Настройки из config.json в интерфейс и плеер, кнопки экранов настроек.
@@ -196,6 +210,13 @@ pub fn bind(ui: &App, player: &Player) {
         p.set_eq_gains(gains_model(&c.eq_gains));
         pl.eq.set(c.eq_on, c.eq_preamp, &c.eq_gains);
         c.save();
+    });
+
+    let weak = ui.as_weak();
+    p.on_settings_opened(move || {
+        if let Some(ui) = weak.upgrade() {
+            load_pictures_async(&ui);
+        }
     });
 
     p.on_link(|id| {

@@ -93,6 +93,33 @@ fn is_same_card(a: &WheelItem, b: &WheelItem) -> bool {
     (&a.name, &a.description, &a.cover, a.round, a.color) == (&b.name, &b.description, &b.cover, b.round, b.color)
 }
 
+/// Вернулась сеть: догрузить обложки карточек колеса, которые не пришли раньше.
+pub fn online() {
+    let missing = with_home(|h| {
+        let ui = h.ui.upgrade()?;
+        let px = (COVER * ui.window().scale_factor()).round() as u32;
+        let covers: Vec<_> = h
+            .wheel
+            .iter()
+            .enumerate()
+            .filter_map(|(at, item)| {
+                let uri = item.cover.as_ref()?;
+                let empty = h.cards.row_data(at).is_some_and(|c| c.cover.size().width == 0);
+                empty.then(|| (at, uri.clone()))
+            })
+            .collect();
+        (!covers.is_empty()).then_some((h.images.clone(), h.turn, px, covers))
+    })
+    .flatten();
+    if let Some((images, turn, px, covers)) = missing {
+        for (at, uri) in covers {
+            images.get(&api::pic(&uri, px), px, move |img| {
+                with_home(|h| h.set_cover(turn, at, img));
+            });
+        }
+    }
+}
+
 /// Вышли из аккаунта.
 pub fn clear(ui: &App) {
     HOME.with(|h| *h.borrow_mut() = None);

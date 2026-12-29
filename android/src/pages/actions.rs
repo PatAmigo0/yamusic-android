@@ -235,6 +235,12 @@ pub(super) fn action(b: usize, n: i32) {
                 if d.is_playing(&now, &s.list_source()) {
                     return s.player.send(Cmd::Shuffle(!now.shuffle));
                 }
+                if d.tracks().is_empty() && e.is_preview {
+                    if let Some(top) = s.stack.last_mut() {
+                        top.pending_action = Some((b, n));
+                    }
+                    return crate::toast("Загружаем треки…");
+                }
                 let tracks = d.tracks().to_vec();
                 let (kind, id, title) = s.list_source();
                 s.player.send(Cmd::Shuffle(true));
@@ -272,6 +278,12 @@ pub(super) fn action(b: usize, n: i32) {
                 });
             }
             (2, _) => {
+                if d.tracks().is_empty() && e.is_preview {
+                    if let Some(top) = s.stack.last_mut() {
+                        top.pending_action = Some((b, n));
+                    }
+                    return crate::toast("Загружаем треки…");
+                }
                 let tracks: Vec<Track> = d.tracks().to_vec();
                 let (kind, id, title) = s.list_source();
                 s.play(tracks, 0, kind, id, title);
@@ -302,6 +314,12 @@ pub(super) fn action(b: usize, n: i32) {
                 });
             }
             (6, _) => {
+                if d.tracks().is_empty() && e.is_preview {
+                    if let Some(top) = s.stack.last_mut() {
+                        top.pending_action = Some((b, n));
+                    }
+                    return crate::toast("Загружаем треки…");
+                }
                 let tracks: Vec<Track> = d.tracks().to_vec();
                 let artist = matches!(d.entity, Entity::Album(_)).then(|| d.head.first().map(|h| h.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default());
                 let (folder, naming) = list_dir(artist.as_deref(), &d.title);

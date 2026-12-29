@@ -39,6 +39,7 @@ export global Prof {
     callback eq-pick(int);
     callback link(string);
     callback logout();
+    callback settings-opened();
 
     public function back() {
         if root.screen >= 3 {
@@ -546,6 +547,7 @@ component ProfilePage inherits Rectangle {
 component SettingsPage inherits Screen {
     in property <Icons> icons;
     title: "Настройки";
+    init => { Prof.settings-opened(); }
     back => { Prof.back(); }
     content-height: col.preferred-height;
     col := VerticalLayout {

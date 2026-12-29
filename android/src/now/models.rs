@@ -62,8 +62,10 @@ impl State {
     pub(super) fn load_playlist_covers(&mut self, ui: &App, count: usize) {
         let px = (80.0 * ui.window().scale_factor()).round() as u32;
         let count = count.min(self.playlists.len());
-        for i in self.covers_for..count {
-            self.row_image(&self.playlist_rows, i, self.playlists[i].covers.first(), px, |r: &mut Row, img| r.cover = img);
+        for i in 0..count {
+            if self.playlist_rows.row_data(i).is_some_and(|r| r.cover.size().width == 0) {
+                self.row_image(&self.playlist_rows, i, self.playlists[i].covers.first(), px, |r: &mut Row, img| r.cover = img);
+            }
         }
         self.covers_for = self.covers_for.max(count);
     }

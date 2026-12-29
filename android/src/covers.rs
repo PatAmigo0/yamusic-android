@@ -43,6 +43,11 @@ fn to_pixels(img: &RgbaImage) -> Pixels {
     Pixels::clone_from_slice(&img.pixels, img.width, img.height)
 }
 
+/// Уменьшить и обернуть картинку из памяти в `DiscardableImage`: буфер пикселей уйдёт после загрузки в GPU.
+pub fn encoded_picture(img: &RgbaImage, file: Arc<[u8]>, px: u32) -> Image {
+    picture(to_pixels(img), move || decode(&file, px).as_ref().map(to_pixels))
+}
+
 /// Картинка, которую по `make` можно нарисовать заново: её пиксели живут, пока их не заберёт видеочип.
 pub fn picture(pixels: Pixels, make: impl Fn() -> Option<Pixels> + Send + Sync + 'static) -> Image {
     let image = DiscardableImage::image(pixels, Arc::new(make));

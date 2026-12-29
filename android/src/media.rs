@@ -298,6 +298,7 @@ extern "system" fn on_action(_env: JNIEnv, _class: JClass, code: jint) {
             changed();
             crate::online::returned();
             let _ = slint::invoke_from_event_loop(|| {
+                crate::home::online();
                 crate::now::online();
                 crate::pages::online();
             });

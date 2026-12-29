@@ -25,6 +25,8 @@ pub(super) struct Entry {
     pub(super) edited: u64,
     pub(super) blocks: Rc<VecModel<PBlock>>,
     pub(super) parts: Vec<Part>,
+    /// Нажатие «Слушать»/«Скачать» на превью-шапке, пока треки ещё не приехали.
+    pub(super) pending_action: Option<(usize, i32)>,
 }
 
 pub(super) struct St {
@@ -150,7 +152,7 @@ impl St {
         let is_shown = shown.is_some();
         let preview = card.filter(|_| !is_shown).and_then(|card| preview(&key, card)).map(Rc::new);
         let is_preview = preview.is_some();
-        self.stack.push(Entry { id, key: key.clone(), data: shown.or(preview), is_preview, is_live: false, saved: None, error: String::new(), outdated: false, scroll: 0.0, query: SharedString::default(), found: String::new(), liked: self.likes.shown(&key), edited: id, blocks: Rc::new(VecModel::default()), parts: Vec::new() });
+        self.stack.push(Entry { id, key: key.clone(), data: shown.or(preview), is_preview, is_live: false, saved: None, error: String::new(), outdated: false, scroll: 0.0, query: SharedString::default(), found: String::new(), liked: self.likes.shown(&key), edited: id, blocks: Rc::new(VecModel::default()), parts: Vec::new(), pending_action: None });
         self.show();
         if !is_shown {
             self.request_saved(id, key.clone());
@@ -238,11 +240,17 @@ impl St {
         // Запрос уже не удался: обновить, когда вернётся сеть.
         e.outdated = !e.error.is_empty();
         e.error.clear();
+        let has_tracks = !saved.tracks().is_empty();
+        let pending = has_tracks.then(|| e.pending_action.take()).flatten();
         let old = e.data.replace(Rc::new(saved));
-        if self.stack.last().is_some_and(|e| e.id == id) {
+        let is_top = self.stack.last().is_some_and(|e| e.id == id);
+        if is_top {
             match old {
                 Some(old) => self.refresh(&old),
                 None => self.show(),
+            }
+            if let Some((b, n)) = pending {
+                let _ = slint::invoke_from_event_loop(move || action(b, n));
             }
         }
     }
@@ -304,20 +312,35 @@ impl St {
                 e.error.clear();
                 e.is_preview = false;
                 e.outdated = d.unsure;
+                let pending = (!d.tracks().is_empty()).then(|| e.pending_action.take()).flatten();
                 if e.data.as_ref() == Some(&d) {
                     if is_top {
                         self.reload_images();
+                        if let Some((b, n)) = pending {
+                            let _ = slint::invoke_from_event_loop(move || action(b, n));
+                        }
                     }
                     return;
                 }
                 let old = e.data.replace(d);
                 if let Some(old) = old.filter(|_| is_top) {
                     self.refresh(&old);
+                    if let Some((b, n)) = pending {
+                        let _ = slint::invoke_from_event_loop(move || action(b, n));
+                    }
                     return;
                 }
+                if is_top {
+                    self.show();
+                    if let Some((b, n)) = pending {
+                        let _ = slint::invoke_from_event_loop(move || action(b, n));
+                    }
+                }
+                return;
             }
             Err(err) => {
                 log(format!("страница {key:?}: {err}"));
+                e.pending_action = None;
                 if e.data.is_some() && !e.is_preview {
                     e.outdated = true;
                     return;

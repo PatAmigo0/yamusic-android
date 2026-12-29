@@ -71,9 +71,15 @@ pub fn player_opened(ui: &App) {
 /// Вернулась сеть: догрузить то, чего не хватает у этого трека.
 pub fn online() {
     with(|s| {
-        if let Some((ui, t)) = s.ui.upgrade().zip(s.track.clone()) {
-            if ui.global::<Now>().get_cover().size().width == 0 {
-                s.track_image(&ui, &t, t.cover.as_ref(), 96.0, Pic::Cover);
+        if let Some(ui) = s.ui.upgrade() {
+            if let Some(t) = s.track.clone() {
+                if ui.global::<Now>().get_cover().size().width == 0 {
+                    s.track_image(&ui, &t, t.cover.as_ref(), 96.0, Pic::Cover);
+                }
+            }
+            if s.covers_for > 0 {
+                let count = s.covers_for;
+                s.load_playlist_covers(&ui, count);
             }
         }
         if s.details_failed {

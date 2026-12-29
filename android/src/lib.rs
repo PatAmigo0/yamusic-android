@@ -228,7 +228,6 @@ fn run() -> Result<(), slint::PlatformError> {
             Some(Scene::own())
         }
     };
-    profile::load_pictures(&ui);
 
     let wave: Rc<RefCell<Option<wave_gl::Wave>>> = Default::default();
     if let Some(scene) = scene {

@@ -147,10 +147,12 @@ fn is_shown_block(b: &Block) -> bool {
     !b.is_empty() && b.kind != 0
 }
 
-/// Все блоки грузятся параллельно, порядок — как в скелете. `on_part` получает начало страницы,
-/// пока остальное едет.
+/// Все блоки грузятся параллельно с ограничением потоков, порядок как в скелете.
+/// `on_part` получает начало страницы, пока остальное едет.
 fn load_blocks(api: &Api, defs: &[landing::BlockDef], gaps: &Gaps, on_part: &(dyn Fn(Vec<Block>) + Sync)) -> Vec<Block> {
+    const WORKERS: usize = 4;
     let arrived = std::sync::Mutex::new(Arrived { blocks: vec![None; defs.len()], shown: 0 });
+    let next = std::sync::atomic::AtomicUsize::new(0);
     let load = |at: usize, d: &landing::BlockDef| {
         let block = load_block(api, d, gaps);
         // Под замком: иначе более короткое начало могло бы уйти на экран последним.
@@ -160,9 +162,13 @@ fn load_blocks(api: &Api, defs: &[landing::BlockDef], gaps: &Gaps, on_part: &(dy
         }
     };
     std::thread::scope(|sc| {
-        for (at, d) in defs.iter().enumerate() {
-            let load = &load;
-            sc.spawn(move || load(at, d));
+        for _ in 0..defs.len().min(WORKERS) {
+            let (next, load) = (&next, &load);
+            sc.spawn(move || loop {
+                let at = next.fetch_add(1, Ordering::Relaxed);
+                let Some(d) = defs.get(at) else { break };
+                load(at, d);
+            });
         }
     });
     arrived.into_inner().unwrap().blocks.into_iter().flatten().flatten().collect()
@@ -237,19 +243,16 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key, on_part: &(dyn Fn(PageData)
             let mut d = PageData::new("", vec![Block::cards(SUGGEST, "", suggest)]);
             let titles: Vec<(String, Vec<LCard>)> = tabs.iter().map(|t| (t.0.clone(), Vec::new())).collect();
             d.head.push(Block { tabs: titles, ..Block::new(CHIPS, "") });
-            d.tabs = std::thread::scope(|sc| {
-                let loading: Vec<_> = tabs.iter().map(|(t, defs)| (t.clone(), sc.spawn(|| load_blocks(api, defs, &gaps, &|_| {})))).collect();
-                let mut ready: Vec<(String, Vec<Block>)> = Vec::new();
-                for (at, (title, blocks)) in loading.into_iter().enumerate() {
-                    ready.push((title, blocks.join().unwrap_or_default()));
-                    // Открыта первая вкладка: ждать остальные ей незачем.
-                    if at == 0 {
-                        let rest = tabs.iter().skip(1).map(|(t, _)| (t.clone(), Vec::new()));
-                        on_part(PageData { tabs: ready.iter().cloned().chain(rest).collect(), unsure: true, ..d.clone() });
-                    }
+            // Сначала грузим первую вкладку без конкуренции с остальными, затем остальные тем же пулом.
+            let mut ready: Vec<(String, Vec<Block>)> = Vec::with_capacity(tabs.len());
+            for (at, (title, defs)) in tabs.iter().enumerate() {
+                ready.push((title.clone(), load_blocks(api, defs, &gaps, &|_| {})));
+                if at == 0 && tabs.len() > 1 {
+                    let rest = tabs.iter().skip(1).map(|(t, _)| (t.clone(), Vec::new()));
+                    on_part(PageData { tabs: ready.iter().cloned().chain(rest).collect(), unsure: true, ..d.clone() });
                 }
-                ready
-            });
+            }
+            d.tabs = ready;
             d
         }
         Key::Results(q) => search(api, q)?,
