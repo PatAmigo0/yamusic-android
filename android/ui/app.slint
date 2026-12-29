@@ -189,9 +189,9 @@ export component App inherits EdgeSwipeGuard {
     // Лёжа на планшете заголовок волны в левой колонке, и пятно встаёт над ним, а не посреди экрана.
     // Приложение не свёрнуто.
     in property <bool> on-screen: true;
-    // Включена экономия заряда: украшения стоят.
-    in property <bool> saving;
-    property <int> pace: root.on-screen && !root.saving ? Prof.wave-pace : 0;
+    // Экономия заряда или отключённые в системе анимации: украшения стоят.
+    in property <bool> calm;
+    property <int> pace: root.on-screen && !root.calm ? Prof.wave-pace : 0;
     // Пятно движется под музыку и только там, где его видно.
     out property <int> wave-pace: Now.playing && root.logged-in && !root.on-page && !player.open ? root.pace : 0;
     callback wave-pace-changed(int);
@@ -200,6 +200,13 @@ export component App inherits EdgeSwipeGuard {
     out property <int> line-pace: player.line-waves ? root.pace : 0;
     callback line-pace-changed(int);
     changed line-pace => { root.line-pace-changed(self.line-pace); }
+    property <bool> decorates: root.wave-pace > 0 || root.line-pace > 0;
+    callback decorations-stopped();
+    changed decorates => {
+        if !self.decorates {
+            root.decorations-stopped();
+        }
+    }
     out property <bool> wave-visible: !root.logged-in || (!root.on-page && !player.open);
     // Экран светлый и непрозрачный: страница или профиль, открытый прямо с волны.
     property <bool> on-page: Pages.shown || Prof.screen > 0;

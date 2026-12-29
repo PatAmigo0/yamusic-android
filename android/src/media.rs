@@ -188,12 +188,7 @@ fn http() -> &'static reqwest::blocking::Client {
 
 fn register() -> bool {
     crate::sys::with_env(|env, activity| {
-        let loader = env.call_method(activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
-        let name = env.new_string(CLASS_NAME)?;
-        let class = env
-            .call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[JValue::Object(&name)])?
-            .l()?;
-        let class = JClass::from(class);
+        let class = crate::sys::app_class(env, activity, CLASS_NAME)?;
         env.register_native_methods(
             &class,
             &[

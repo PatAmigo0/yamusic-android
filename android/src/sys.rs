@@ -69,8 +69,16 @@ pub fn is_metered() -> bool {
     .unwrap_or(true)
 }
 
-/// Включена ли экономия заряда.
-pub fn is_power_save() -> bool {
+/// Просят ли поменьше движения: включена экономия заряда или в системе отключены анимации.
+pub fn wants_calm() -> bool {
+    is_power_save() || !has_animations()
+}
+
+fn has_animations() -> bool {
+    with_env(|env, _| env.call_static_method("android/animation/ValueAnimator", "areAnimatorsEnabled", "()Z", &[])?.z()).unwrap_or(true)
+}
+
+fn is_power_save() -> bool {
     with_env(|env, activity| {
         let service = env.new_string("power")?;
         let manager = env
@@ -308,6 +316,14 @@ fn java_string(env: &mut JNIEnv, obj: JObject) -> jni::errors::Result<String> {
 
 /// Сколько ссылок на объекты Java хватает одному вызову; кадр при нужде растёт сам.
 const FRAME: i32 = 32;
+
+/// Класс самого приложения: из потоков Rust он виден только через загрузчик окна.
+pub(crate) fn app_class<'a>(env: &mut JNIEnv<'a>, activity: &JObject, name: &str) -> jni::errors::Result<jni::objects::JClass<'a>> {
+    let loader = env.call_method(activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
+    let name = env.new_string(name)?;
+    let class = env.call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[JValue::Object(&name)])?.l()?;
+    Ok(class.into())
+}
 
 /// Вызов Java из любого потока. Исключение Java гасится и превращается в None.
 pub(crate) fn with_env<T>(f: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<T>) -> Option<T> {

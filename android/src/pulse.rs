@@ -3,9 +3,9 @@
 //! Частое дело задаёт такт, редкие попадают на его удары: отдельного кадра они не просят.
 //! Пока повторять нечего, таймер стоит.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Что повторяется.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -68,6 +68,8 @@ impl Schedule {
 #[derive(Default)]
 struct Pulse {
     timer: slint::Timer,
+    /// Срок следующего удара.
+    next: Cell<Option<Instant>>,
     schedule: RefCell<Schedule>,
     runs: RefCell<Vec<(Beat, Rc<dyn Fn()>)>>,
 }
@@ -92,10 +94,23 @@ pub fn every(beat: Beat, every: Option<Duration>) {
             return;
         }
         drop(schedule);
-        let Some(period) = period else { return p.timer.stop() };
-        // Чуть раньше срока: кадр всё равно ждёт экран, а опоздавший пропускал бы целый его такт.
-        p.timer.start(slint::TimerMode::Repeated, period * 9 / 10, strike);
+        p.next.set(None);
+        p.arm();
     });
+}
+
+impl Pulse {
+    /// Завести таймер до следующего срока. Срок считается от прошлого, а не от удара: опоздания не
+    /// копятся, и кадры идут ровно.
+    fn arm(&self) {
+        let Some(period) = self.schedule.borrow().period() else { return self.timer.stop() };
+        let now = Instant::now();
+        let next = self.next.get().unwrap_or(now) + period;
+        // Поток долго стоял: пропущенные удары не догоняем.
+        let next = if next < now { now + period / 2 } else { next };
+        self.next.set(Some(next));
+        self.timer.start(slint::TimerMode::SingleShot, (next - now).min(period), strike);
+    }
 }
 
 fn strike() {
@@ -103,6 +118,8 @@ fn strike() {
         let due = p.schedule.borrow_mut().strike();
         // Дело вправе поменять расписание: ничего не держим взятым.
         let runs: Vec<_> = p.runs.borrow().iter().filter(|(beat, _)| due.contains(beat)).map(|(_, run)| run.clone()).collect();
+        // Заводим до самих дел: их работа не должна сдвигать следующий удар.
+        p.arm();
         for run in runs {
             run();
         }

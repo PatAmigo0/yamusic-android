@@ -15,6 +15,7 @@ mod pages;
 mod player_ui;
 mod profile;
 mod pulse;
+mod rate;
 mod session;
 mod sys;
 mod vector;
@@ -132,10 +133,11 @@ fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
     match event {
         PollEvent::Main(MainEvent::Start) => set_hidden(false),
         PollEvent::Main(MainEvent::Stop) => set_hidden(true),
+        PollEvent::Main(MainEvent::InputAvailable) => rate::touched(),
         // Экономию заряда включают из шторки: окно при этом не прячется, а только теряет фокус.
         PollEvent::Main(MainEvent::GainedFocus) => {
             if let Some(ui) = UI.get().and_then(|w| w.upgrade()) {
-                ui.set_saving(sys::is_power_save());
+                ui.set_calm(sys::wants_calm());
             }
         }
         PollEvent::Main(MainEvent::ConfigChanged { .. }) => {
@@ -323,6 +325,15 @@ fn run() -> Result<(), slint::PlatformError> {
     pulse::on(Beat::Place, refresh);
     pulse::every(Beat::Place, Some(POLL_SLOW));
     look::run_wave(&ui);
+    for beat in [Beat::Wave, Beat::Line] {
+        let weak = ui.as_weak();
+        pulse::on(beat, move || {
+            if let Some(ui) = weak.upgrade() {
+                rate::decorated(&ui);
+            }
+        });
+    }
+    ui.on_decorations_stopped(rate::rest);
     ui.on_light_bars_changed(sys::set_light_bars);
 
     ui.run()
