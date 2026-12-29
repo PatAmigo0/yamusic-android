@@ -1232,3 +1232,33 @@ diff -ruN a/i-slint-renderer-skia/software_surface.rs b/i-slint-renderer-skia/so
          } else {
              target_buffer.present()
          }
+--- i-slint-core/textlayout/sharedparley/cache.rs
++++ i-slint-core/textlayout/sharedparley/cache.rs
+@@ -103,6 +103,16 @@ impl TextLayoutCache {
+         self.content_widths.clear_all();
+     }
+ 
++    /// Drops all shaped data. Unlike [`Self::clear_all`] the entries stay: a layout that measured
++    /// a text is only notified of its later changes while the entry exists.
++    pub fn release_shaped(&self) {
++        self.inner.for_each_mut(|entry| {
++            entry.paragraphs = None;
++            entry.line_breaking = None;
++        });
++        self.entry_count_estimate.set(0);
++    }
++
+     /// Returns the cached content widths of `item_rc`, computing them on a miss.
+     ///
+     /// The entry is invalidated by the properties `compute` reads, so it must read the
+--- i-slint-renderer-skia/lib.rs
++++ i-slint-renderer-skia/lib.rs
+@@ -626,7 +626,7 @@ impl SkiaRenderer {
+         self.layer_cache.clear_all();
+         self.path_cache.clear_all();
+         self.box_shadow_cache.clear();
+-        self.text_layout_cache.clear_all();
++        self.text_layout_cache.release_shaped();
+     }
+ 
+     /// Reset the surface to a new surface. (destroy the previously set surface if any)

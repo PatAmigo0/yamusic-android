@@ -103,6 +103,16 @@ impl TextLayoutCache {
         self.content_widths.clear_all();
     }
 
+    /// Drops all shaped data. Unlike [`Self::clear_all`] the entries stay: a layout that measured
+    /// a text is only notified of its later changes while the entry exists.
+    pub fn release_shaped(&self) {
+        self.inner.for_each_mut(|entry| {
+            entry.paragraphs = None;
+            entry.line_breaking = None;
+        });
+        self.entry_count_estimate.set(0);
+    }
+
     /// Returns the cached content widths of `item_rc`, computing them on a miss.
     ///
     /// The entry is invalidated by the properties `compute` reads, so it must read the

@@ -626,7 +626,7 @@ impl SkiaRenderer {
         self.layer_cache.clear_all();
         self.path_cache.clear_all();
         self.box_shadow_cache.clear();
-        self.text_layout_cache.clear_all();
+        self.text_layout_cache.release_shaped();
     }
 
     /// Reset the surface to a new surface. (destroy the previously set surface if any)
