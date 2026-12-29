@@ -44,6 +44,8 @@ struct State {
     held: bool,
     /// Сеть вернулась: паузу перед новой попыткой досиживать незачем.
     hurry: bool,
+    /// Трек больше не нужен: загрузка закрывает соединение и уходит.
+    dropped: bool,
 }
 
 /// Рубильник чтения. Декодер, который ждёт сеть, держит источник: пока он стоит, трек нельзя ни
@@ -154,7 +156,7 @@ impl Buf {
                 if !held.is_zero() {
                     meter.stop();
                 }
-                if Arc::strong_count(&b) == 1 {
+                if b.is_abandoned() {
                     return;
                 }
                 let have = b.state.lock().unwrap().have;
@@ -304,6 +306,16 @@ impl Buf {
         self.cv.notify_all();
     }
 
+    /// Трек уже не понадобится: спящая загрузка просыпается и закрывает соединение.
+    pub(crate) fn abandon(&self) {
+        self.state.lock().unwrap().dropped = true;
+        self.cv.notify_all();
+    }
+
+    fn is_abandoned(self: &Arc<Self>) -> bool {
+        Arc::strong_count(self) == 1 || self.state.lock().unwrap().dropped
+    }
+
     /// Появилась сеть: все загрузки переподключаются сейчас, не дожидаясь конца паузы. И те, что
     /// ещё открываются: плеер о них пока не знает.
     pub(crate) fn hurry_all() {
@@ -317,7 +329,7 @@ impl Buf {
     fn wait_while_held(self: &Arc<Self>) -> Duration {
         let mut st = self.state.lock().unwrap();
         let mut waited = Duration::ZERO;
-        while st.held && st.have >= HEAD && Arc::strong_count(self) > 1 {
+        while st.held && st.have >= HEAD && !st.dropped && Arc::strong_count(self) > 1 {
             let since = Instant::now();
             st = self.cv.wait_timeout(st, HOLD_CHECK).unwrap().0;
             waited += since.elapsed();
@@ -352,7 +364,7 @@ impl Buf {
     fn nap(self: &Arc<Self>, pause: Duration) {
         let until = Instant::now() + pause;
         let mut st = self.state.lock().unwrap();
-        while Arc::strong_count(self) > 1 && !st.hurry {
+        while Arc::strong_count(self) > 1 && !st.hurry && !st.dropped {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return;
@@ -373,7 +385,7 @@ where
         if !next_segment || *failures > 1 {
             buf.nap((FIRST_PAUSE * (1 << (*failures - 1).min(4))).min(PAUSE));
         }
-        if Arc::strong_count(buf) == 1 {
+        if buf.is_abandoned() {
             return Err(None);
         }
         // Сеть может вернуться и во время самой попытки: тогда следующая пойдёт без паузы.
@@ -612,6 +624,19 @@ mod tests {
         let mut rest = Vec::new();
         r.read_to_end(&mut rest).unwrap();
         assert_eq!(rest, b"de");
+    }
+
+    #[test]
+    fn an_abandoned_download_leaves_its_hold_at_once() {
+        let buf = Arc::new(Buf::new().unwrap());
+        *buf.state.lock().unwrap() = State { have: HEAD, held: true, ..State::default() };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waiting = buf.clone();
+        std::thread::spawn(move || tx.send((waiting.wait_while_held(), waiting.is_abandoned())));
+        std::thread::sleep(Duration::from_millis(30));
+        buf.abandon();
+        let (waited, abandoned) = rx.recv_timeout(Duration::from_secs(2)).expect("загрузка так и спит");
+        assert!(abandoned && waited < Duration::from_secs(1), "{waited:?}");
     }
 
     #[test]

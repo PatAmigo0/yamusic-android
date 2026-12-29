@@ -91,7 +91,7 @@ impl Engine {
             return;
         }
         self.prefetching = None;
-        self.prefetch = None;
+        self.abandon_prefetch();
         // «Дальше» жмут несколько раз подряд: качать каждый пролистанный трек незачем.
         let hurried = self.started_at.replace(Instant::now()).is_some_and(|at| at.elapsed() < LEAFING);
         if hurried {
@@ -114,10 +114,17 @@ impl Engine {
 
     /// Забыть заранее взятый трек вместе с начатой загрузкой: очереди больше нет.
     pub(super) fn drop_prefetch(&mut self) {
-        self.prefetch = None;
+        self.abandon_prefetch();
         self.prefetching = None;
         self.prefetch_request = self.prefetch_request.wrapping_add(1);
         self.prefetch_failed = None;
+    }
+
+    /// Начало трека, который уже не включат: его загрузка держала бы соединение ещё полминуты.
+    fn abandon_prefetch(&mut self) {
+        if let Some((_, (buf, ..))) = self.prefetch.take() {
+            buf.abandon();
+        }
     }
 
     /// Очередь изменилась. Загрузку, которую уже ждёт текущий трек, не трогаем.
@@ -125,7 +132,7 @@ impl Engine {
         let awaited = !self.loaded
             && self.q.current.as_ref().zip(self.prefetching.as_ref()).is_some_and(|(t, key)| key.matches(&t.id));
         if awaited {
-            self.prefetch = None;
+            self.abandon_prefetch();
         } else {
             self.drop_prefetch();
         }
@@ -164,7 +171,7 @@ impl Engine {
             return;
         }
         let next = next.clone();
-        self.prefetch = None;
+        self.abandon_prefetch();
         let level = adaptive::resolve(key.quality);
         self.prefetch_request = self.prefetch_request.wrapping_add(1);
         let request = self.prefetch_request;
