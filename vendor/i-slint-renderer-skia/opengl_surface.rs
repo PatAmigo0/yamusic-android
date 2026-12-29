@@ -69,6 +69,8 @@ pub struct OpenGLSurface {
 const GPU_CACHE: usize = 64 << 20;
 /// GPU resources go away after this long without use.
 const UNUSED: core::time::Duration = core::time::Duration::from_secs(10);
+/// The texture with glyphs. Skia's own limit is 8 MB, and it may start several.
+const GLYPHS: usize = 2 << 20;
 const CLEANUP_PERIOD: core::time::Duration = core::time::Duration::from_secs(2);
 
 /// `eglSetDamageRegionKHR` of `EGL_KHR_partial_update`.
@@ -441,6 +443,9 @@ impl OpenGLSurface {
         })?;
 
         let mut options = skia_safe::gpu::ContextOptions::new();
+        options.glyph_cache_texture_maximum_bytes = GLYPHS;
+        options.allow_multiple_glyph_cache_textures =
+            skia_safe::gpu::ganesh::context_options::Enable::No;
         if resolves_multisampled_r8_on_cpu(&gl) {
             options.internal_multisample_count = 0;
         }
