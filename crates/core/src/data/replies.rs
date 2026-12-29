@@ -77,7 +77,16 @@ pub(crate) struct ReplyKey(String);
 impl ReplyKey {
     pub(crate) fn new(token: &str, request: &Request) -> Self {
         let body = request.body().and_then(|b| b.as_bytes()).unwrap_or_default();
-        Self(file_name(&[token.as_bytes(), request.method().as_str().as_bytes(), request.url().as_str().as_bytes(), body]))
+        let lang = request.headers().get("accept-language").map_or(&[][..], |v| v.as_bytes());
+        let client = request.headers().get("x-yandex-music-client").map_or(&[][..], |v| v.as_bytes());
+        Self(file_name(&[
+            token.as_bytes(),
+            request.method().as_str().as_bytes(),
+            request.url().as_str().as_bytes(),
+            body,
+            lang,
+            client,
+        ]))
     }
 
     /// Имя того, что собрано не из одного ответа.
@@ -173,5 +182,23 @@ mod tests {
             bytes[4..8].copy_from_slice(&bad.to_le_bytes());
             assert!(unpack(&bytes).is_none(), "bad len {bad}");
         }
+    }
+
+    #[test]
+    fn reply_key_separates_language_and_client_headers() {
+        let req = |lang: &str, client: &str| {
+            reqwest::blocking::Client::new()
+                .get("https://example.com/landing")
+                .header("Accept-Language", lang)
+                .header("X-Yandex-Music-Client", client)
+                .build()
+                .unwrap()
+        };
+        let ru_mob = ReplyKey::new("t", &req("ru", "YandexMusicAndroid/1"));
+        let en_mob = ReplyKey::new("t", &req("en", "YandexMusicAndroid/1"));
+        let ru_desk = ReplyKey::new("t", &req("ru", "YandexMusicDesktopAppWindows/5"));
+        assert_ne!(ru_mob, en_mob);
+        assert_ne!(ru_mob, ru_desk);
+        assert_ne!(en_mob, ru_desk);
     }
 }

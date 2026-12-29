@@ -279,6 +279,7 @@ impl Engine {
     pub(super) fn play_loaded(&mut self, (buf, src, format): Audio) {
         buf.release();
         let Some(t) = self.q.current.clone() else { return };
+        self.errors_in_row = 0;
         let paused = self.paused;
         let resume = self.resume_at.take().filter(|(id, _)| *id == t.id).map(|(_, pos)| pos).or_else(|| self.progress_of(&t));
         if !paused || self.audio.is_some() {

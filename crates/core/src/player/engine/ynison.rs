@@ -135,6 +135,7 @@ impl Engine {
     pub(super) fn leave(&mut self, done: Sender<()>) {
         self.cancel_load();
         self.drop_prefetch();
+        self.keep_audio_on_exit();
         self.remember_place_now();
         let reply = match self.progress_job(false) {
             Some(job) => {

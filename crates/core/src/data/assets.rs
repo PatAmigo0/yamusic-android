@@ -286,10 +286,13 @@ impl Sprite {
 
     pub fn svg(&self, id: &str, vars: &HashMap<&str, &str>) -> Option<String> {
         let sym = self.element_by_id(id)?;
+        if !sym.starts_with("<symbol") {
+            return None;
+        }
         let head_end = sym.find('>')?;
         let head = &sym[..head_end];
         let view_box = head.split("viewBox=\"").nth(1)?.split('"').next()?;
-        let body = &sym[head_end + 1..sym.len() - "</symbol>".len()];
+        let body = sym[head_end + 1..].strip_suffix("</symbol>")?;
         let mut defs = String::new();
         for part in body.split("url(#").skip(1) {
             let rid = part.split(')').next().unwrap_or("");
@@ -328,5 +331,23 @@ mod tests {
         let s = Sprite::load(&mut a).unwrap();
         let svg = s.svg("addToPlaylist_xxs", &HashMap::new()).unwrap();
         assert!(svg.contains("<clipPath"));
+    }
+
+    #[test]
+    fn sprite_svg_rejects_self_closing_and_non_symbol_without_panicking() {
+        let sprite = Sprite {
+            src: concat!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg">"#,
+                r#"<symbol id="empty" viewBox="0 0 24 24"/>"#,
+                r#"<path id="not_sym" viewBox="0 0 24 24" d="M0 0"></path>"#,
+                r#"<symbol id="ok" viewBox="0 0 24 24"><path d="M1 1h2"/></symbol>"#,
+                r#"</svg>"#,
+            )
+            .into(),
+        };
+        let vars = HashMap::new();
+        assert_eq!(sprite.svg("empty", &vars), None);
+        assert_eq!(sprite.svg("not_sym", &vars), None);
+        assert!(sprite.svg("ok", &vars).is_some_and(|s| s.contains(r#"<path d="M1 1h2"/>"#)));
     }
 }

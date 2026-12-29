@@ -17,7 +17,13 @@ impl Engine {
         let t = self.q.current.as_ref().filter(|t| t.remember_position && self.loaded)?;
         let len = t.duration_ms / 1000;
         let pos = if finished { len } else { (self.pos() as u64).min(len) };
-        if len == 0 || pos == 0 {
+        if len == 0 {
+            return None;
+        }
+        if pos == 0 {
+            if self.progress.contains_key(&t.id) || t.stream_progress.is_some() {
+                self.progress.insert(t.id.clone(), 0.0);
+            }
             return None;
         }
         // Дослушанный выпуск в этот запуск начинается заново.

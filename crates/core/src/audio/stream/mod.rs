@@ -89,8 +89,9 @@ static LIVE: Mutex<Vec<Weak<Buf>>> = Mutex::new(Vec::new());
 
 pub struct Buf {
     file: File,
-    /// Файл удаляется вместе с буфером. Если процесс закроют раньше, с него продолжится последний трек.
+    /// Файл удаляется вместе с буфером, если его не оставили для следующего запуска.
     path: PathBuf,
+    keep: AtomicBool,
     state: Mutex<State>,
     cv: Condvar,
 }
@@ -98,7 +99,12 @@ pub struct Buf {
 impl Buf {
     fn new() -> io::Result<Buf> {
         let (file, path) = temp_file()?;
-        Ok(Buf { file, path, state: Mutex::default(), cv: Condvar::new() })
+        Ok(Buf { file, path, keep: AtomicBool::new(false), state: Mutex::default(), cv: Condvar::new() })
+    }
+
+    /// Оставить файл на диске при выходе, чтобы следующий запуск продолжил трек без сети.
+    pub(crate) fn keep(&self) {
+        self.keep.store(true, Ordering::Release);
     }
 
     /// Имя и размер файла, если трек скачан целиком.
@@ -116,7 +122,7 @@ impl Buf {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
         let state = State { have: size, len: Some(size), done: true, ..State::default() };
-        Ok(Arc::new(Buf { file, path, state: Mutex::new(state), cv: Condvar::new() }))
+        Ok(Arc::new(Buf { file, path, keep: AtomicBool::new(false), state: Mutex::new(state), cv: Condvar::new() }))
     }
 
     /// Убрать файлы, которые остались от прошлых процессов, кроме `kept`.
@@ -281,7 +287,7 @@ impl Buf {
     /// Докачано ли место на доле `at` от начала трека.
     pub fn covers(&self, at: f32) -> bool {
         let st = self.state.lock().unwrap();
-        at <= 0.0 || st.done || st.len.is_none_or(|len| st.have >= ((len as f64 * f64::from(at)) as u64 + SEEK_MARGIN).min(len))
+        at <= 0.0 || st.done || st.len.is_some_and(|len| st.have >= ((len as f64 * f64::from(at)) as u64 + SEEK_MARGIN).min(len))
     }
 
     pub(crate) fn error(&self) -> Option<String> {
@@ -402,7 +408,9 @@ where
 
 impl Drop for Buf {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        if !self.keep.load(Ordering::Acquire) {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -648,6 +656,28 @@ mod tests {
         assert!(buf.covers(0.1) && buf.covers(0.45) && !buf.covers(0.5) && !buf.covers(1.0));
         buf.state.lock().unwrap().done = true;
         assert!(buf.covers(1.0));
+
+        // Поток без Content-Length не считается докачанным до завершения загрузки.
+        let chunked = Arc::new(Buf::new().unwrap());
+        chunked.state.lock().unwrap().have = 1024;
+        assert!(chunked.covers(0.0) && !chunked.covers(0.5));
+        chunked.state.lock().unwrap().done = true;
+        assert!(chunked.covers(0.5));
+    }
+
+    #[test]
+    fn kept_buf_survives_drop_and_can_be_reopened() {
+        let buf = Buf::from_bytes(b"kept-audio-data");
+        let (name, size) = buf.whole().unwrap();
+        buf.keep();
+        drop(buf);
+        let reopened = Buf::reopen(&name, size).expect("сохранённый файл должен пережить Drop");
+        let mut data = Vec::new();
+        reopened.reader().read_to_end(&mut data).unwrap();
+        assert_eq!(data, b"kept-audio-data");
+        let path = reopened.path.clone();
+        drop(reopened);
+        assert!(!path.exists(), "после повторного открытия без keep файл должен удаляться");
     }
 
     #[test]

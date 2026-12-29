@@ -124,6 +124,12 @@ fn decode<S: Source<Item = f32>>(resampler: &Mutex<Resampler<S>>, shared: &Share
         }
         let gen = {
             let mut resampler = resampler.lock().unwrap();
+            // Поток мог ждать мьютекс во время неудачной перемотки: повторно проверяем `lost` под замком.
+            if shared.lost.load(Ordering::SeqCst) {
+                drop(resampler);
+                thread::park_timeout(NAP);
+                continue;
+            }
             samples.clear();
             samples.extend(resampler.by_ref().take(portion));
             shared.gen()
@@ -576,5 +582,51 @@ mod tests {
         let since = std::time::Instant::now();
         assert_eq!(source.by_ref().take(2048).count(), 2048);
         assert!(since.elapsed() < Duration::from_millis(300), "{:?}", since.elapsed());
+    }
+
+    /// Источник отдаёт короткий хвост, а при ошибке перемотки тут же заканчивается, как битый декодер.
+    struct EmptyAfterFailedSeek {
+        left: usize,
+    }
+
+    impl Iterator for EmptyAfterFailedSeek {
+        type Item = f32;
+        fn next(&mut self) -> Option<f32> {
+            if self.left == 0 {
+                return None;
+            }
+            self.left -= 1;
+            Some(0.25)
+        }
+    }
+
+    impl Source for EmptyAfterFailedSeek {
+        fn current_frame_len(&self) -> Option<usize> {
+            None
+        }
+        fn channels(&self) -> u16 {
+            2
+        }
+        fn sample_rate(&self) -> u32 {
+            44_100
+        }
+        fn total_duration(&self) -> Option<Duration> {
+            None
+        }
+        fn try_seek(&mut self, _: Duration) -> Result<(), SeekError> {
+            self.left = 0;
+            Err(SeekError::NotSupported { underlying_source: "тест" })
+        }
+    }
+
+    #[test]
+    fn failed_seek_does_not_publish_stale_eof_under_new_generation() {
+        let mut ahead = Ahead::new(EmptyAfterFailedSeek { left: 4 * 44_100 }, 44_100, Arc::default());
+        let _ = ahead.next(&mut [0.0; 256]);
+        assert!(ahead.seek(Duration::from_secs(2)).is_err());
+        let failed_gen = ahead.shared.gen();
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(ahead.shared.drained.load(Ordering::SeqCst), 0);
+        assert_ne!(ahead.shared.started.load(Ordering::SeqCst), failed_gen);
     }
 }

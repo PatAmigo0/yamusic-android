@@ -143,6 +143,13 @@ impl Engine {
         Some(Kept { file, size, format: self.sh().format.clone(), quality })
     }
 
+    /// Оставить скачанный файл текущего трека на диске при закрытии движка.
+    pub(super) fn keep_audio_on_exit(&self) {
+        if let Some(buf) = self.current_buf.as_ref().filter(|b| self.loaded && b.whole().is_some()) {
+            buf.keep();
+        }
+    }
+
     pub(super) fn remember_place(&self) {
         if let Some(place) = self.place().filter(|_| !cfg!(test)) {
             save_later(place);

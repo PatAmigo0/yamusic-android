@@ -943,3 +943,44 @@ fn old_error_is_forgotten_and_a_fresh_one_stays() {
     e.forget_error(Duration::from_secs(5));
     assert!(e.sh().error.is_none());
 }
+
+#[test]
+fn leave_keeps_finished_audio_file_for_next_launch() {
+    let mut e = engine_with(&[1]);
+    let buf = Buf::from_bytes(include_bytes!("../../../tests/fixtures/silence.mp3"));
+    let (name, size) = buf.whole().unwrap();
+    e.current_buf = Some(buf);
+    e.loaded = true;
+    let (tx, rx) = mpsc::channel();
+    e.leave(tx);
+    rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    drop(e);
+    let reopened = Buf::reopen(&name, size).expect("leave не должен удалять скачанный трек");
+    drop(reopened);
+}
+
+#[test]
+fn seeking_podcast_to_zero_clears_saved_progress() {
+    let mut e = engine_with(&[1]);
+    let t = e.q.current.as_mut().unwrap();
+    t.duration_ms = 1_200_000;
+    t.remember_position = true;
+    t.stream_progress = Some(754.0);
+    e.loaded = true;
+    e.paused = true;
+    e.held_pos = Some(0.0);
+    assert!(e.progress_job(false).is_none());
+    let t = e.q.current.clone().unwrap();
+    assert_eq!(e.progress_of(&t), None);
+}
+
+#[test]
+fn successful_load_resets_error_streak() {
+    let mut e = engine_with(&[1]);
+    e.errors_in_row = 4;
+    e.paused = true;
+    let buf = Buf::from_bytes(include_bytes!("../../../tests/fixtures/silence.mp3"));
+    let src = Decoded::of(&buf, false).unwrap();
+    e.play_loaded((buf, src, "MP3".into()));
+    assert_eq!(e.errors_in_row, 0);
+}
