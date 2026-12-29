@@ -100,15 +100,34 @@ pub(super) fn skeleton(api: &Api, id: &str) -> Result<(Vec<landing::BlockDef>, S
     Ok((sk.head, sk.tabs.into_iter().map(|t| (t.title, t.blocks)).collect()))
 }
 
+/// Части страницы, без которых она обойдётся. Вместо отказа там пусто, а временный отказ запомнится.
+#[derive(Default)]
+struct Gaps(AtomicBool);
+
+impl Gaps {
+    fn fill<T: Default>(&self, what: &str, reply: Result<T, String>) -> T {
+        reply.unwrap_or_else(|e| {
+            log(format!("{what}: {e}"));
+            self.0.fetch_or(api::is_temporary(&e), Ordering::Relaxed);
+            T::default()
+        })
+    }
+
+    /// Лайки спрашивают по id аккаунта, а при первом входе его может ещё не быть.
+    fn likes<T: Default>(&self, uid: &str, ask: impl FnOnce() -> Result<T, String>) -> T {
+        self.fill("лайки", if uid.is_empty() { Err("сеть: аккаунт ещё не ответил".into()) } else { ask() })
+    }
+}
+
 /// Все блоки грузятся параллельно, порядок — как в скелете.
-pub(super) fn load_blocks(api: &Api, defs: &[landing::BlockDef]) -> Vec<Block> {
+fn load_blocks(api: &Api, defs: &[landing::BlockDef], gaps: &Gaps) -> Vec<Block> {
     std::thread::scope(|sc| {
         let handles: Vec<_> = defs
             .iter()
             .map(|d| {
                 sc.spawn(move || {
                     let uri = d.uri.as_deref()?;
-                    let v = api.get_raw(uri).map_err(|e| log(format!("блок {}: {e}", d.kind))).ok()?;
+                    let v = gaps.fill(&d.kind, api.get_raw(uri).map(Some))?;
                     let b = landing_block(&d.kind, &d.title, d.more, uri, landing::parse_block(&d.kind, &v));
                     if b.is_empty() {
                         log(format!("пустой блок {} {uri}: {}", d.kind, v.to_string().chars().take(1500).collect::<String>()));
@@ -126,6 +145,7 @@ pub(super) fn shortcut(title: &str, icon: &str, target: &str, bg: [u8; 3], fg: [
 }
 
 pub(super) fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String> {
+    let gaps = Gaps::default();
     let d = match key {
         Key::Home => {
             let (_, tabs) = skeleton(api, "main")?;
@@ -140,14 +160,14 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String>
                     shortcut("Подкасты", "podcast", "landing:non_music:1", [0x1f, 0xb5, 0x4a], [0x9b, 0xe8, 0x5a]),
                 ],
             )];
-            head.extend(load_blocks(api, &defs));
+            head.extend(load_blocks(api, &defs, &gaps));
             PageData { has_search: true, ..PageData::new("Что послушать", head) }
         }
         Key::Landing(skel, tab, title) => {
             let (head_defs, tabs) = skeleton(api, skel)?;
-            let mut head = load_blocks(api, &head_defs);
+            let mut head = load_blocks(api, &head_defs, &gaps);
             let defs = tabs.get(*tab).or(tabs.first()).map(|t| t.1.clone()).unwrap_or_default();
-            head.extend(load_blocks(api, &defs));
+            head.extend(load_blocks(api, &defs, &gaps));
             PageData { has_search: true, ..PageData::new(title, head) }
         }
         Key::Tag(id) => {
@@ -159,10 +179,10 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String>
             let b = landing::parse_block("CONCERTS_PERSONAL", &v);
             PageData { has_search: true, ..PageData::new("Концерты рядом", vec![Block::cards(CONCERTS, "Концерты для вас", b.cards)]) }
         }
-        Key::Collection => collection(api)?,
+        Key::Collection => collection(api, &gaps)?,
         Key::Search => {
             let (search_tabs, sug) = std::thread::scope(|sc| {
-                let sug = sc.spawn(|| api.get_raw("/search/suggestions/q2v").unwrap_or_default());
+                let sug = sc.spawn(|| gaps.fill("подсказки", api.get_raw("/search/suggestions/q2v")));
                 (skeleton(api, "Search"), sug.join().unwrap_or_default())
             });
             let suggest: Vec<LCard> = sug
@@ -178,13 +198,13 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String>
             let titles: Vec<(String, Vec<LCard>)> = tabs.iter().map(|t| (t.0.clone(), Vec::new())).collect();
             d.head.push(Block { tabs: titles, ..Block::new(CHIPS, "") });
             d.tabs = std::thread::scope(|sc| {
-                let loading: Vec<_> = tabs.iter().map(|(t, defs)| (t.clone(), sc.spawn(|| load_blocks(api, defs)))).collect();
+                let loading: Vec<_> = tabs.iter().map(|(t, defs)| (t.clone(), sc.spawn(|| load_blocks(api, defs, &gaps)))).collect();
                 loading.into_iter().map(|(t, blocks)| (t, blocks.join().unwrap_or_default())).collect()
             });
             d
         }
         Key::Results(q) => search(api, q)?,
-        Key::Artist(id) => artist(api, id)?,
+        Key::Artist(id) => artist(api, id, &gaps)?,
         Key::ArtistTracks(id) => PageData::new("Все треки", vec![Block::new(PLAY, ""), Block::tracks("", api.artist_tracks(id)?)]),
         Key::ArtistAlbums(id) => {
             let cards = api.artist_albums(id, "direct-albums")?.iter().map(lcard_from).collect();
@@ -206,7 +226,7 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String>
         }
         Key::Album(id) => {
             let (album, liked) = std::thread::scope(|sc| {
-                let liked = sc.spawn(|| api.liked_album_ids(uid).ok());
+                let liked = sc.spawn(|| gaps.likes(uid, || api.liked_album_ids(uid)));
                 (api.album(id), liked.join().unwrap_or_default())
             });
             let (a, tracks) = album?;
@@ -215,7 +235,7 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String>
             let bg = tracks.iter().find_map(|t| t.color);
             // Карточка шапки несёт аватар исполнителя, а для просмотра обложки — исполнителей и год.
             let avatar = LCard { title: a.artists.clone(), subtitle: year, covers: a.artist_cover.iter().cloned().collect(), ..Default::default() };
-            let (unsure, liked) = (liked.is_none(), liked.is_some_and(|ids| ids.contains(&a.id)));
+            let liked = liked.contains(&a.id);
             let head = Block {
                 subtitle: sub,
                 image: a.cover.clone(),
@@ -233,7 +253,7 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String>
             let list = Block { kind: NUMBERED, pos, subtitle: a.artists.clone(), best: true, dates: podcast, ..Block::tracks("", tracks) };
             let cover = LCard { covers: a.cover.iter().cloned().collect(), ..Default::default() };
             let wave = Block { subtitle: a.title.clone(), bg, cards: vec![cover], ..Block::new(WAVE, "Моя волна по альбому") };
-            let mut d = PageData { overlay: true, has_search: true, entity: Entity::Album(a.id.clone()), unsure, ..PageData::new(&a.title, vec![head]) };
+            let mut d = PageData { overlay: true, has_search: true, entity: Entity::Album(a.id.clone()), ..PageData::new(&a.title, vec![head]) };
             match &a.about {
                 Some(about) => {
                     let title = match a.kind.as_str() {
@@ -252,14 +272,14 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String>
         }
         Key::Playlist(u, k) => {
             let (playlist, liked) = std::thread::scope(|sc| {
-                let liked = sc.spawn(|| api.liked_playlist_keys(uid).ok());
+                let liked = sc.spawn(|| gaps.likes(uid, || api.liked_playlist_keys(uid)));
                 (api.playlist(u, k), liked.join().unwrap_or_default())
             });
             let (p, tracks) = playlist?;
             let sub = [p.owner.clone(), tracks_word(tracks.len() as u64)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-            let (unsure, liked) = (liked.is_none(), liked.is_some_and(|keys| keys.contains(&format!("playlist:{u}:{k}"))));
+            let liked = liked.contains(&format!("playlist:{u}:{k}"));
             let head = Block { subtitle: sub, image: p.covers.first().cloned(), text: likes_text(p.likes), liked, ..Block::new(LIST_HEAD, &p.title) };
-            PageData { entity: Entity::Playlist(p.uid.clone(), p.kind.clone()), unsure, ..PageData::new(&p.title, vec![head, Block { best: true, ..Block::tracks("", tracks) }]) }
+            PageData { entity: Entity::Playlist(p.uid.clone(), p.kind.clone()), ..PageData::new(&p.title, vec![head, Block { best: true, ..Block::tracks("", tracks) }]) }
         }
         Key::Likes => {
             let tracks = api.liked_tracks(uid)?;
@@ -360,7 +380,12 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String>
             PageData::new(title, vec![block])
         }
     };
-    Ok(d.settled())
+    let d = PageData { unsure: gaps.0.into_inner(), ..d.settled() };
+    let shown = d.visible();
+    if d.unsure && (shown.iter().any(|b| b.kind == EMPTY) || shown.iter().all(|b| b.kind == SHORTCUTS)) {
+        return Err("сеть: страница пришла пустой".into());
+    }
+    Ok(d)
 }
 
 pub(super) fn disliked_tracks(api: &Api, uid: &str) -> Result<Vec<Track>, String> {
@@ -376,9 +401,9 @@ pub(super) fn disliked_tracks(api: &Api, uid: &str) -> Result<Vec<Track>, String
     if ids.is_empty() { Ok(Vec::new()) } else { api.tracks(&ids) }
 }
 
-pub(super) fn collection(api: &Api) -> Result<PageData, String> {
+fn collection(api: &Api, gaps: &Gaps) -> Result<PageData, String> {
     let (overview, sk) = std::thread::scope(|sc| {
-        let sk = sc.spawn(|| api.get_raw("/landing/skeleton/collection?showWizard=false").unwrap_or_default());
+        let sk = sc.spawn(|| gaps.fill("скелет коллекции", api.get_raw("/landing/skeleton/collection?showWizard=false")));
         (api.collection_overview(8), sk.join().unwrap_or_default())
     });
     let c = overview?;
@@ -456,9 +481,9 @@ pub(super) fn search(api: &Api, q: &str) -> Result<PageData, String> {
     Ok(PageData { head, ..Default::default() })
 }
 
-pub(super) fn artist(api: &Api, id: &str) -> Result<PageData, String> {
+fn artist(api: &Api, id: &str, gaps: &Gaps) -> Result<PageData, String> {
     let (full, brief) = std::thread::scope(|sc| {
-        let brief = sc.spawn(|| api.get_raw(&format!("/artists/{id}/brief-info")).unwrap_or_default());
+        let brief = sc.spawn(|| gaps.fill("описание исполнителя", api.get_raw(&format!("/artists/{id}/brief-info"))));
         (api.artist_full(id), brief.join().unwrap_or_default())
     });
     let a = full?;

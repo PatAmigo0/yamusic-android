@@ -65,6 +65,7 @@ pub fn start(player: Player) {
         let mut last: Option<Track> = None;
         let mut covers = Covers::default();
         let mut downloading = false;
+        let mut handed_over = player.state().handed_over;
         while rx.recv().is_ok() {
             // Плеер зовёт пачками, хватит одного обновления на пачку.
             std::thread::sleep(Duration::from_millis(150));
@@ -73,6 +74,11 @@ pub fn start(player: Player) {
             if s.downloading != downloading {
                 downloading = s.downloading;
                 set_loading(downloading);
+            }
+            if s.handed_over != handed_over {
+                handed_over = s.handed_over;
+                // Пока шёл звонок, музыку включили на другом устройстве: здесь она уже не нужна.
+                forget_resume();
             }
             // Следующий трек ещё качается: для шторки и блокировки сна это та же музыка, а не пауза.
             let buffering = s.loading && !s.paused;

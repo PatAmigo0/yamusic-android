@@ -31,12 +31,14 @@ pub fn start(api: Arc<Api>, folder: &Path, naming: Naming, tracks: Vec<Track>) {
         return;
     }
     let dir = music.join("Яндекс Музыка").join(folder);
+    let folder = folder.to_path_buf();
     // Lossless качаем, когда в настройках выбрано «Превосходное».
     let flac = api::QUALITY.load(Ordering::Relaxed) == 0;
     let total = tracks.len();
     toast(if total == 1 { "Скачиваем трек".into() } else { format!("Скачиваем {}", crate::pages::tracks_word(total as u64)) });
     std::thread::spawn(move || {
-        let tmp = sys::cache_base().join("downloads");
+        // Папка своя и в кэше: в двух альбомах бывают файлы с одним именем.
+        let tmp = sys::cache_base().join("downloads").join(&folder);
         let (mut ok, mut failed) = (0, 0);
         for t in &tracks {
             // Готовый файл в кэше значит, что прошлый перенос оборвался: в «Музыке» лежит его начало.
@@ -46,7 +48,9 @@ pub fn start(api: Arc<Api>, folder: &Path, naming: Naming, tracks: Vec<Track>) {
                 continue;
             }
             let file = ready.map_or_else(|| save_track(&api, &tmp, t, naming, flac, VENDOR, &AtomicBool::new(false)), Ok);
-            match file.and_then(|file| move_to(&file, &dir)) {
+            // Не перенёсся, скажем, из-за нехватки места: копия в кэше только занимала бы его дальше.
+            let moved = file.and_then(|file| move_to(&file, &dir).inspect_err(|_| drop(std::fs::remove_file(&file))));
+            match moved {
                 Ok(path) => {
                     sys::scan_file(&path);
                     ok += 1;

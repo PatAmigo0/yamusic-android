@@ -177,6 +177,10 @@ impl St {
             return;
         }
         match res {
+            Ok(d) if d.unsure && e.data.is_some() => {
+                e.outdated = true;
+                return;
+            }
             Ok(mut d) => {
                 if let Some(old) = &e.data {
                     d.keep_choices(old);

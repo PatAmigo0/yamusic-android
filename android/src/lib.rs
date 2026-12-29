@@ -122,6 +122,7 @@ fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
         PollEvent::Main(MainEvent::ConfigChanged { .. }) => {
             if let Some(ui) = UI.get().and_then(|w| w.upgrade()) {
                 profile::apply_theme(&ui);
+                set_top(&ui);
             }
         }
         _ => {}
@@ -137,6 +138,13 @@ fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
     }
 }
 
+/// Отступ под статус-бар: лёжа и в другом масштабе экрана он свой.
+fn set_top(ui: &App) {
+    if let Some(top) = sys::status_bar_height() {
+        ui.global::<T>().set_top(top);
+    }
+}
+
 /// Окно показали или убрали: от этого зависит, как часто опрашивать плеер.
 fn set_hidden(hidden: bool) {
     HIDDEN.set(hidden);
@@ -148,9 +156,7 @@ fn set_hidden(hidden: bool) {
 fn run() -> Result<(), slint::PlatformError> {
     let ui = App::new()?;
     let _ = UI.set(ui.as_weak());
-    if let Some(top) = sys::status_bar_height() {
-        ui.global::<T>().set_top(top);
-    }
+    set_top(&ui);
     look::draw_wave(&ui);
     let shader = match original::Apk::open_installed() {
         Some(mut apk) => {

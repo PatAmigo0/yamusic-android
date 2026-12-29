@@ -29,7 +29,7 @@ impl Cache {
     }
 
     pub(super) fn insert(&mut self, key: Key, data: Rc<PageData>, rev: u64) {
-        if self.0.iter().any(|k| k.key == key && k.rev > rev) {
+        if self.0.iter().any(|k| k.key == key && (k.rev > rev || data.unsure)) {
             return;
         }
         let at = (!data.unsure).then(Instant::now);
@@ -74,6 +74,8 @@ mod tests {
         assert!(cache.contains(&key) && !cache.is_fresh(&key));
         cache.insert(key.clone(), page(true, false), 2);
         assert!(cache.is_fresh(&key));
+        cache.insert(key.clone(), page(false, true), 3);
+        assert!(cache.get(&key).unwrap().head[0].liked, "неполная страница затёрла полную");
     }
 
     #[test]
