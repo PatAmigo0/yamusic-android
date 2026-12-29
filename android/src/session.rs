@@ -124,7 +124,10 @@ pub(super) fn start_login(ui: &App, player: Player) {
         };
         let code = match auth::device_code(env!("APP_NAME"), sys::hostname().as_deref()) {
             Ok(c) => c,
-            Err(e) => return set(String::new(), format!("Не удалось получить код: {e}")),
+            Err(e) => {
+                log(format!("код для входа: {e}"));
+                return set(String::new(), format!("Не удалось получить код: {}", api::for_screen(&e)));
+            }
         };
         set(code.user_code.clone(), "Откройте ya.ru/device и введите этот код. Можно на этом же телефоне.".into());
         let mut interval = code.interval;

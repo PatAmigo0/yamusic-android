@@ -80,6 +80,7 @@ pub fn start(player: Player) {
             // Волна ждёт новую пачку: трека ещё нет, но убрать шторку значит лишиться переднего
             // плана, и система вправе закрыть приложение.
             let Some(t) = s.track.or_else(|| last.take().filter(|_| s.loading)) else {
+                last = None;
                 if shown.take().is_some() {
                     cover_of = None;
                     hide();

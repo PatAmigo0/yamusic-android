@@ -67,6 +67,8 @@ thread_local! {
     static POLL: slint::Timer = slint::Timer::default();
     /// Открыта ли очередь: обложки нужны только тогда.
     static QUEUE_OPEN: Cell<bool> = const { Cell::new(false) };
+    /// Последняя ошибка плеера, о которой уже сказали.
+    static TOLD: Cell<Option<Instant>> = const { Cell::new(None) };
     /// Окно не на экране.
     static HIDDEN: Cell<bool> = const { Cell::new(false) };
 }
@@ -242,6 +244,7 @@ fn run() -> Result<(), slint::PlatformError> {
         });
     }
     ui.on_open_login(|| sys::open_url("https://ya.ru/device"));
+    ui.on_to_background(sys::to_background);
 
     // Плеер шлёт notify на каждое событие, а позиция трека меняется и без событий.
     let refresh = {

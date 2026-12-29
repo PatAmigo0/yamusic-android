@@ -13,7 +13,7 @@ use crate::covers::Images;
 use crate::session::Session;
 use crate::{App, ArtistCard, DeviceRow, Now, Row};
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -24,7 +24,7 @@ use yamusic_core::config::{log, Config};
 use state::*;
 use text::*;
 
-pub use account::{playlist, reload_playlists, set_uid, uid};
+pub use account::{add_to_playlist, playlist, reload_playlists, set_uid, uid};
 pub use artists::{artist_disliked, artist_id, artist_liked, toggle_artist, toggle_artist_dislike, toggle_artist_like};
 pub use devices::{device, load_devices, mark_active_device};
 pub use state::{clear, start};

@@ -40,7 +40,8 @@ pub fn start(ui: &App, api: Arc<Api>, images: Images) {
                 Ok(items) => items,
                 Err(e) => {
                     log(format!("колесо: {e}"));
-                    return false;
+                    // Токен отозван: просить снова незачем.
+                    return api::is_auth_error(&e);
                 }
             };
             let blobs = blob::for_colors(items.iter().map(|w| w.color));

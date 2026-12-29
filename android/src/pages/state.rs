@@ -7,6 +7,8 @@ pub(super) struct Entry {
     pub(super) key: Key,
     pub(super) data: Option<Rc<PageData>>,
     pub(super) error: String,
+    /// На экране старое, а обновление не удалось: повторить, когда вернётся сеть.
+    pub(super) outdated: bool,
     pub(super) scroll: f32,
     /// Что набрано, если это поиск: таких страниц в стеке бывает несколько.
     pub(super) query: SharedString,
@@ -40,8 +42,6 @@ pub(super) struct St {
     pub(super) heard: (String, Source),
     /// Лайки альбомов и плейлистов, на которые сервер ещё не ответил.
     pub(super) likes: Edits<Key, bool>,
-    /// То же для треков из меню: нравится и не нравится.
-    pub(super) track_marks: Edits<String, (bool, bool)>,
 }
 
 thread_local! {
@@ -122,7 +122,7 @@ impl St {
         let is_fresh = self.cache.is_fresh(&key);
         let shown = self.cache.get(&key).or_else(|| self.saved.remove(&key).map(Rc::new));
         let is_shown = shown.is_some();
-        self.stack.push(Entry { id, key: key.clone(), data: shown, error: String::new(), scroll: 0.0, query: SharedString::default(), found: String::new(), liked: self.likes.shown(&key), edited: id, blocks: Rc::new(VecModel::default()), parts: Vec::new() });
+        self.stack.push(Entry { id, key: key.clone(), data: shown, error: String::new(), outdated: false, scroll: 0.0, query: SharedString::default(), found: String::new(), liked: self.likes.shown(&key), edited: id, blocks: Rc::new(VecModel::default()), parts: Vec::new() });
         self.show();
         if !is_fresh {
             self.request(id, key, is_shown);
@@ -191,6 +191,7 @@ impl St {
                 d.mark_artist();
                 self.cache.insert(key, d.clone(), id.max(e.edited));
                 e.error.clear();
+                e.outdated = d.unsure;
                 if e.data.as_ref() == Some(&d) {
                     if is_top {
                         self.reload_images();
@@ -202,9 +203,10 @@ impl St {
             Err(err) => {
                 log(format!("страница {key:?}: {err}"));
                 if e.data.is_some() {
+                    e.outdated = true;
                     return;
                 }
-                e.error = format!("Не удалось загрузить: {err}");
+                e.error = format!("Не удалось загрузить: {}", api::for_screen(&err));
             }
         }
         if is_top {
@@ -331,7 +333,9 @@ impl St {
             (e.liked, e.edited) = (Some(liked), self.serial);
             e.data.as_mut().map(mark);
         }
-        if let Some(mut data) = self.cache.get(key) {
+        // Страницы с диска в памяти нет: без записи опоздавший ответ принёс бы туда старую отметку.
+        let shown = self.stack.iter().find(|e| e.key == *key).and_then(|e| e.data.clone());
+        if let Some(mut data) = self.cache.get(key).or(shown) {
             mark(&mut data);
             self.cache.update(key.clone(), data, self.serial);
         }

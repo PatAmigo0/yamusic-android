@@ -219,6 +219,7 @@ export component App inherits EdgeSwipeGuard {
     callback retry-login();
     // Плеер что-то поменял: перечитать его состояние.
     callback refresh();
+    callback to-background() -> bool;
 
     // Шаг колеса волн: расстояние между центрами соседних карточек.
     out property <length> wheel-spacing: 131px;
@@ -796,7 +797,7 @@ export component App inherits EdgeSwipeGuard {
         }
     }
 
-    // «Назад» закрывает то, что открыто сверху. `false`: закрывать нечего, Android сворачивает приложение.
+    // «Назад» закрывает то, что открыто сверху. `false`: закрывать нечего, приложение сворачивается.
     function go-back() -> bool {
         if Prof.logout-open {
             Prof.logout-open = false;
@@ -842,7 +843,7 @@ export component App inherits EdgeSwipeGuard {
         width: 0;
         height: 0;
         key-pressed(e) => {
-            if e.text == Key.Back && root.go-back() {
+            if e.text == Key.Back && (root.go-back() || root.to-background()) {
                 return accept;
             }
             reject

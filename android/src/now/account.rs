@@ -28,12 +28,18 @@ fn load_marks(api: Arc<Api>, uid: String) {
             }
             let (api, uid, (tx, rx)) = (api.clone(), uid.clone(), std::sync::mpsc::channel());
             crate::session::in_order(move || {
+                let refused = Cell::new(false);
                 let ids = |list: api::Res<Vec<api::Artist>>, what: &str| {
-                    list.inspect_err(|e| log(format!("{what}: {e}"))).ok().map(|list| list.into_iter().map(|a| a.id).collect())
+                    let list = list.inspect_err(|e| {
+                        log(format!("{what}: {e}"));
+                        refused.set(refused.get() || api::is_auth_error(e));
+                    });
+                    list.ok().map(|list| list.into_iter().map(|a| a.id).collect())
                 };
                 let liked: Option<HashSet<String>> = ids(api.liked_artists(&uid), "исполнители в коллекции");
                 let disliked = ids(api.disliked_artists(&uid), "дизлайки исполнителей");
-                let _ = tx.send(liked.is_some() && disliked.is_some());
+                // Токен отозван: просить снова незачем.
+                let _ = tx.send(refused.get() || liked.is_some() && disliked.is_some());
                 session.post(move || {
                     with(|s| s.load_marks(liked, disliked));
                     crate::pages::marks_changed();
@@ -69,7 +75,26 @@ pub fn playlist(i: usize) -> Option<(String, Playlist)> {
     with(|s| s.playlists.get(i).cloned().map(|p| (s.uid.clone(), p))).flatten()
 }
 
-/// Добавили трек в плейлист: число треков в строке поменялось.
+/// Добавить трек в плейлист с номером `i` в списке.
+pub fn add_to_playlist(i: usize, t: Track) {
+    let Some((uid, list, api)) = with(|s| s.playlists.get(i).cloned().map(|p| (s.uid.clone(), p, s.api.clone()))).flatten() else { return };
+    let session = Session::now();
+    std::thread::spawn(move || {
+        let res = api.add_to_playlist(&uid, &list.kind, &[t]);
+        session.post(move || match res {
+            Ok(()) => {
+                crate::toast(format!("Добавлено в «{}»", list.title));
+                // Число треков в строке поменялось.
+                reload_playlists();
+            }
+            Err(e) => {
+                log(format!("добавить в плейлист: {e}"));
+                crate::toast(format!("Не удалось добавить в «{}»", list.title));
+            }
+        });
+    });
+}
+
 pub fn reload_playlists() {
     with(load_playlists);
 }

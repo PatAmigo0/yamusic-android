@@ -206,7 +206,7 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String>
         }
         Key::Album(id) => {
             let (album, liked) = std::thread::scope(|sc| {
-                let liked = sc.spawn(|| api.liked_album_ids(uid).unwrap_or_default());
+                let liked = sc.spawn(|| api.liked_album_ids(uid).ok());
                 (api.album(id), liked.join().unwrap_or_default())
             });
             let (a, tracks) = album?;
@@ -215,7 +215,7 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String>
             let bg = tracks.iter().find_map(|t| t.color);
             // Карточка шапки несёт аватар исполнителя, а для просмотра обложки — исполнителей и год.
             let avatar = LCard { title: a.artists.clone(), subtitle: year, covers: a.artist_cover.iter().cloned().collect(), ..Default::default() };
-            let liked = liked.contains(&a.id);
+            let (unsure, liked) = (liked.is_none(), liked.is_some_and(|ids| ids.contains(&a.id)));
             let head = Block {
                 subtitle: sub,
                 image: a.cover.clone(),
@@ -233,7 +233,7 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String>
             let list = Block { kind: NUMBERED, pos, subtitle: a.artists.clone(), best: true, dates: podcast, ..Block::tracks("", tracks) };
             let cover = LCard { covers: a.cover.iter().cloned().collect(), ..Default::default() };
             let wave = Block { subtitle: a.title.clone(), bg, cards: vec![cover], ..Block::new(WAVE, "Моя волна по альбому") };
-            let mut d = PageData { overlay: true, has_search: true, entity: Entity::Album(a.id.clone()), ..PageData::new(&a.title, vec![head]) };
+            let mut d = PageData { overlay: true, has_search: true, entity: Entity::Album(a.id.clone()), unsure, ..PageData::new(&a.title, vec![head]) };
             match &a.about {
                 Some(about) => {
                     let title = match a.kind.as_str() {
@@ -252,14 +252,14 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String>
         }
         Key::Playlist(u, k) => {
             let (playlist, liked) = std::thread::scope(|sc| {
-                let liked = sc.spawn(|| api.liked_playlist_keys(uid).unwrap_or_default());
+                let liked = sc.spawn(|| api.liked_playlist_keys(uid).ok());
                 (api.playlist(u, k), liked.join().unwrap_or_default())
             });
             let (p, tracks) = playlist?;
             let sub = [p.owner.clone(), tracks_word(tracks.len() as u64)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-            let liked = liked.contains(&format!("playlist:{u}:{k}"));
+            let (unsure, liked) = (liked.is_none(), liked.is_some_and(|keys| keys.contains(&format!("playlist:{u}:{k}"))));
             let head = Block { subtitle: sub, image: p.covers.first().cloned(), text: likes_text(p.likes), liked, ..Block::new(LIST_HEAD, &p.title) };
-            PageData { entity: Entity::Playlist(p.uid.clone(), p.kind.clone()), ..PageData::new(&p.title, vec![head, Block { best: true, ..Block::tracks("", tracks) }]) }
+            PageData { entity: Entity::Playlist(p.uid.clone(), p.kind.clone()), unsure, ..PageData::new(&p.title, vec![head, Block { best: true, ..Block::tracks("", tracks) }]) }
         }
         Key::Likes => {
             let tracks = api.liked_tracks(uid)?;

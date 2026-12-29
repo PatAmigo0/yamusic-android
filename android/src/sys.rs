@@ -1,20 +1,40 @@
 //! То, что на Android даёт система: папки приложения, модель телефона, браузер и путь
 //! к установленным приложениям. Всё, кроме папок, идёт через JNI.
 
-use jni::objects::{JClass, JObject, JString, JValue};
-use jni::JNIEnv;
+use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
+use jni::{JNIEnv, JavaVM};
 use slint::android::AndroidApp;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-static APP: OnceLock<AndroidApp> = OnceLock::new();
+/// Музыка играет и без окна, а указатели из `AndroidApp` живут не дольше него. Поэтому ссылка на окно своя.
+struct Phone {
+    vm: JavaVM,
+    activity: GlobalRef,
+}
 
+static PHONE: OnceLock<Phone> = OnceLock::new();
+static FILES: OnceLock<PathBuf> = OnceLock::new();
+
+/// Звать, пока окно живо: сразу в начале `android_main`.
 pub fn init(app: &AndroidApp) {
-    let _ = APP.set(app.clone());
+    if let Some(files) = app.internal_data_path() {
+        let _ = FILES.set(files);
+    }
+    let hold = || -> jni::errors::Result<Phone> {
+        // SAFETY: `android_main` только начался, окно и оба его указателя ещё живы.
+        let (vm, activity) = unsafe { (JavaVM::from_raw(app.vm_as_ptr().cast())?, JObject::from_raw(app.activity_as_ptr().cast())) };
+        let activity = vm.attach_current_thread_permanently()?.new_global_ref(activity)?;
+        Ok(Phone { vm, activity })
+    };
+    match hold() {
+        Ok(phone) => drop(PHONE.set(phone)),
+        Err(e) => yamusic_core::config::log(format!("Java недоступна: {e}")),
+    }
 }
 
 fn files_dir() -> PathBuf {
-    APP.get().and_then(|a| a.internal_data_path()).unwrap_or_else(|| PathBuf::from("/data/local/tmp"))
+    FILES.get().cloned().unwrap_or_else(|| PathBuf::from("/data/local/tmp"))
 }
 
 /// Папка настроек: личная папка приложения, другим приложениям её не прочесть.
@@ -67,6 +87,11 @@ pub fn hostname() -> Option<String> {
         let model = env.get_static_field("android/os/Build", "MODEL", "Ljava/lang/String;")?.l()?;
         java_string(env, model)
     })
+}
+
+/// Свернуть приложение. Закрытое окно Slint второй раз не откроет, и музыка бы оборвалась.
+pub fn to_background() -> bool {
+    with_env(|env, activity| env.call_method(activity, "moveTaskToBack", "(Z)Z", &[JValue::Bool(true.into())])?.z()).unwrap_or(false)
 }
 
 /// Открыть адрес в браузере.
@@ -265,13 +290,10 @@ const FRAME: i32 = 32;
 
 /// Вызов Java из любого потока. Исключение Java гасится и превращается в None.
 pub(crate) fn with_env<T>(f: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<T>) -> Option<T> {
-    let app = APP.get()?;
-    // SAFETY: указатели на JavaVM и активити живут, пока жив процесс приложения.
-    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }.ok()?;
-    let mut env = vm.attach_current_thread_permanently().ok()?;
-    let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+    let phone = PHONE.get()?;
+    let mut env = phone.vm.attach_current_thread_permanently().ok()?;
     // Потоки Rust в Java не возвращаются: без своего кадра ссылки копились бы до конца процесса.
-    let res = env.with_local_frame(FRAME, |env| f(env, &activity));
+    let res = env.with_local_frame(FRAME, |env| f(env, phone.activity.as_obj()));
     if env.exception_check().unwrap_or(false) {
         let _ = env.exception_clear();
         return None;

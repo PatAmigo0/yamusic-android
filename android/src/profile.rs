@@ -3,7 +3,7 @@
 use crate::{original, sys, App, Prof, T};
 use crate::session::Session;
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedPixelBuffer, SharedString, VecModel};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
@@ -222,10 +222,16 @@ pub fn start(ui: &App, api: Arc<Api>) {
             if !session.is_current() {
                 return true;
             }
-            let about = api.about().inspect_err(|e| log(format!("профиль: {e}"))).ok();
-            let login = api.account().ok().map(|a| a.login);
-            let settings = api.account_settings().ok();
-            let ready = about.is_some() && login.is_some() && settings.is_some();
+            let refused = Cell::new(false);
+            let note = |e: &String| {
+                log(format!("профиль: {e}"));
+                refused.set(refused.get() || api::is_auth_error(e));
+            };
+            let about = api.about().inspect_err(note).ok();
+            let login = api.account().inspect_err(note).ok().map(|a| a.login);
+            let settings = api.account_settings().inspect_err(note).ok();
+            // Токен отозван: просить снова незачем.
+            let ready = refused.get() || about.is_some() && login.is_some() && settings.is_some();
             let weak = weak.clone();
             session.post(move || {
                 let Some(ui) = weak.upgrade() else { return };
@@ -235,7 +241,7 @@ pub fn start(ui: &App, api: Arc<Api>) {
                 }
                 let on = settings.and_then(|v| v.get("aiContentReductionEnabled").and_then(|b| b.as_bool()));
                 // Переключатель уже тронули: ответ, запрошенный раньше, его не отменяет.
-                if let Some(on) = on.filter(|_| LESS_AI.with(|e| e.borrow().shown(&()).is_none())) {
+                if let Some(on) = on.filter(|_| LESS_AI.with(|e| e.borrow().untouched())) {
                     show_less_ai(&ui, on);
                 }
                 if let Some((name, avatar)) = about {

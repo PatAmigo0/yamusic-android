@@ -27,7 +27,6 @@ pub fn start(ui: &App, api: Arc<Api>, player: Player) {
             menu_track: None,
             heard: Default::default(),
             likes: Edits::default(),
-            track_marks: Edits::default(),
         })
     });
     ui.on_tab_clicked(tab);
@@ -161,10 +160,17 @@ pub(super) fn part(shown: i32) -> (usize, usize) {
     with(|s| s.part(shown)).unwrap_or((shown, 0))
 }
 
-/// Появилась сеть: страница с ошибкой загружается заново, остальные добирают обложки.
+/// Появилась сеть: страница с ошибкой загружается заново, старая обновляется, остальные добирают обложки.
 pub fn online() {
     retry();
-    with(|s| s.reload_images());
+    with(|s| {
+        if let Some(e) = s.stack.last_mut().filter(|e| e.outdated) {
+            e.outdated = false;
+            let (id, key) = (e.id, e.key.clone());
+            s.request(id, key, true);
+        }
+        s.reload_images();
+    });
 }
 
 /// Отметки исполнителей поменялись не здесь: перерисовать шапку открытой страницы.
@@ -182,8 +188,14 @@ pub fn marks_changed() {
 
 /// Загрузить заново страницу, которая не открылась.
 pub(super) fn retry() {
-    with(|s| {
-        let failed = s.top().filter(|e| !e.error.is_empty() && e.key != Key::Search).map(|e| e.key.clone());
+    let query = with(|s| {
+        let failed = s.top().filter(|e| !e.error.is_empty()).map(|e| e.key.clone());
+        let query = s.ui.upgrade().map(|ui| ui.global::<Pages>().get_query()).unwrap_or_default();
+        if failed == Some(Key::Search) && !query.trim().is_empty() {
+            s.stack.last_mut()?.error.clear();
+            s.show();
+            return Some(query);
+        }
         if let Some(key) = failed {
             s.stack.pop();
             // `open` запомнит место на странице под этой, а на экране сейчас место этой.
@@ -192,7 +204,11 @@ pub(super) fn retry() {
             }
             s.open(key);
         }
+        None
     });
+    if let Some(query) = query.flatten() {
+        search_edited(query.to_string(), Duration::ZERO);
+    }
 }
 
 /// Сменился трек или источник.

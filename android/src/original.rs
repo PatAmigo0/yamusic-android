@@ -170,7 +170,8 @@ pub fn wave_shader(apk: &mut Apk) -> Option<String> {
         let Some(dex) = apk.read(&name) else { continue };
         if let Some(src) = find_shader(&dex) {
             let _ = std::fs::create_dir_all(crate::config::cache_dir());
-            let _ = std::fs::write(&cached, &src);
+            // Оборванная запись осталась бы вместо шейдера навсегда.
+            let _ = crate::config::replace_file(&cached, src.as_bytes());
             return Some(src);
         }
     }

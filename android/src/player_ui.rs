@@ -83,15 +83,9 @@ pub(super) fn bind_player(ui: &App, player: &Player, sleep: &Rc<RefCell<SleepTim
     });
     let p = player.clone();
     now.on_add_to_playlist(move |i| {
-        let (Some(t), Some((uid, list)), Some(api)) = (p.state().track, now::playlist(i as usize), now::api()) else { return };
-        let session = Session::now();
-        std::thread::spawn(move || match api.add_to_playlist(&uid, &list.kind, &[t]) {
-            Ok(()) => session.post(move || {
-                toast(format!("Добавлено в «{}»", list.title));
-                now::reload_playlists();
-            }),
-            Err(e) => log(format!("добавить в плейлист: {e}")),
-        });
+        if let Some(t) = p.state().track {
+            now::add_to_playlist(i as usize, t);
+        }
     });
     now.on_like_artist(|i| now::toggle_artist_like(i as usize));
     let p = player.clone();
@@ -178,7 +172,10 @@ pub(super) fn bind_player(ui: &App, player: &Player, sleep: &Rc<RefCell<SleepTim
                         }
                         now::mark_active_device(id.as_deref());
                     }
-                    Err(e) => toast(format!("Не удалось переключить: {e}")),
+                    Err(e) => {
+                        log(format!("перевод музыки: {e}"));
+                        toast(format!("Не удалось переключить: {}", api::for_screen(&e)));
+                    }
                 })
             }),
         ));
@@ -264,6 +261,7 @@ pub(super) fn sync(ui: &App, player: &Player, s: &Shared, wave: &Rc<RefCell<Opti
     now::set_uid(&s.uid);
     now::track_changed(s.track.as_ref());
     pages::source_changed(s);
+    pages::sync_menu(player);
     let now = ui.global::<Now>();
     now.set_track_id(s.track.as_ref().map(|t| t.id.as_str()).unwrap_or("").into());
     now.set_playing(s.playing);
@@ -303,10 +301,15 @@ pub(super) fn sync(ui: &App, player: &Player, s: &Shared, wave: &Rc<RefCell<Opti
         Status::Connecting => "Подключаемся…",
         Status::Ready if s.track.is_none() => "Загружаем волну…",
         Status::Ready => "",
-        Status::Failed(e) => e.as_str(),
+        Status::Failed(e) => api::for_screen(e),
     };
     let status = s.error.as_ref().map(|(e, _)| e.as_str()).unwrap_or(status);
     now.set_status(status.into());
+    // На месте этой строки обычно название трека: ошибку иначе не увидят.
+    if let Some((e, at)) = s.error.as_ref().filter(|(_, at)| s.track.is_some() && !HIDDEN.get() && TOLD.get() != Some(*at)) {
+        TOLD.set(Some(*at));
+        toast(e.as_str());
+    }
 
     // Плеер меняет список целиком, только когда очередь стала другой.
     if !Arc::ptr_eq(&queue.borrow(), &s.upcoming) {

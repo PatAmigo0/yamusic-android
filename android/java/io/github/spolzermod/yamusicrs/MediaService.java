@@ -19,6 +19,11 @@ public class MediaService extends Service {
     static final int PLAY = 0, PAUSE = 1, NEXT = 2, PREV = 3, LIKE = 4, DISLIKE = 5, LEAVE = 6, ONLINE = 7;
     /** Сколько ждать плеер после «Слушать», прежде чем отпустить передний план. */
     private static final int PLAY_WAIT_MS = 2000;
+    /**
+     * Сколько после паузы держать передний план. Музыку могут продолжить с другого устройства, а
+     * приложению в фоне Android его уже не вернёт. Столько же ждёт и соединение с Яндексом.
+     */
+    private static final int PAUSED_MS = 5 * 60 * 1000;
 
     static native void action(int code);
 
@@ -36,6 +41,8 @@ public class MediaService extends Service {
     private static boolean inForeground;
     /** Звук забрали ненадолго: музыка продолжится сама. */
     private static boolean resumeOnGain;
+    /** Пауза идёт, и передний план скоро отпустим. */
+    private static boolean leaving;
     /** Нажали «Слушать», а плеер ещё не ответил. */
     private static boolean pendingPlay;
 
@@ -108,29 +115,35 @@ public class MediaService extends Service {
         Shade.show(app, t, buttons);
         if (t.playing) cancelPendingPlay();
         if (t.playing || resumeOnGain || pendingPlay) {
-            if (running != null && inForeground) Shade.post(app);
-            else promote();
+            stayForeground();
+            if (inForeground) {
+                Shade.post(app);
+            } else if (!promote() && t.playing) {
+                // Без переднего плана музыка заглохла бы через минуту, а телефон считал бы, что она играет.
+                pause();
+                return;
+            }
         } else {
-            detach();
+            detachLater();
             Shade.post(app);
         }
         setPlaying(t.playing);
     }
 
-    private static void promote() {
-        if (app == null || inForeground) return;
-        if (running != null) {
-            running.enterForeground();
-            return;
-        }
+    /** Возвращает false, если из фона на передний план не пустили. */
+    private static boolean promote() {
+        if (app == null || inForeground) return true;
+        if (running != null) return running.enterForeground();
         try {
             app.startForegroundService(new Intent(app, MediaService.class));
+            return true;
         } catch (IllegalStateException | SecurityException e) {
             Shade.post(app);
+            return false;
         }
     }
 
-    private void enterForeground() {
+    private boolean enterForeground() {
         Notification n = Shade.shown != null ? Shade.shown : Shade.blank(this);
         try {
             if (Build.VERSION.SDK_INT >= 29) {
@@ -143,19 +156,34 @@ public class MediaService extends Service {
             inForeground = false;
             Shade.post(this);
         }
+        return inForeground;
     }
 
     /** Уведомление остаётся, но процесс система уже вправе закрыть. */
-    private static void detach() {
-        if (running != null && inForeground) {
+    private static final Runnable detach = new Runnable() {
+        public void run() {
+            leaving = false;
+            if (running == null || !inForeground || playing || resumeOnGain || pendingPlay) return;
             running.stopForeground(STOP_FOREGROUND_DETACH);
             inForeground = false;
         }
+    };
+
+    private static void detachLater() {
+        if (leaving || !inForeground) return;
+        leaving = true;
+        main.postDelayed(detach, PAUSED_MS);
+    }
+
+    private static void stayForeground() {
+        leaving = false;
+        main.removeCallbacks(detach);
     }
 
     private void dismiss() {
         // Служба уже уходит: новой музыке нужна новая.
         if (running == this) running = null;
+        stayForeground();
         stopForeground(STOP_FOREGROUND_REMOVE);
         inForeground = false;
         stopSelf();
@@ -200,7 +228,7 @@ public class MediaService extends Service {
         action(PAUSE);
         if (!playing) {
             release();
-            detach();
+            detachLater();
         }
     }
 
@@ -214,7 +242,7 @@ public class MediaService extends Service {
             pendingPlay = false;
             if (!playing && !resumeOnGain) {
                 release();
-                detach();
+                detachLater();
             }
         }
     };
@@ -278,7 +306,7 @@ public class MediaService extends Service {
         } else if (code >= 0) {
             action(code);
         }
-        if (!(playing || resumeOnGain || pendingPlay)) detach();
+        if (!(playing || resumeOnGain || pendingPlay)) detachLater();
         return START_NOT_STICKY;
     }
 

@@ -80,6 +80,8 @@ pub(super) struct PageData {
     pub(super) tabs: Vec<(String, Vec<Block>)>,
     pub(super) tab: usize,
     pub(super) entity: Entity,
+    /// Лайки не ответили: отметка на странице прежняя, и свежей страница не считается.
+    pub(super) unsure: bool,
 }
 
 impl PageData {
@@ -124,6 +126,9 @@ impl PageData {
         }
         if !self.playlists.is_empty() {
             self.tabs = sorted_playlists(&self.playlists, PLAYLIST_SORT.load(Ordering::Relaxed));
+        }
+        if let (true, Some(new), Some(old)) = (self.unsure, self.head.first_mut(), old.head.first()) {
+            new.liked = old.liked;
         }
         for (new, old) in self.head.iter_mut().zip(&old.head) {
             if new.kind == old.kind && new.tabs.len() == old.tabs.len() {

@@ -35,7 +35,7 @@ pub fn load_devices() {
                         Err(e) => {
                             log(format!("устройства ynison: {e}"));
                             s.set_devices(&ui, Vec::new());
-                            now.set_devices_hint(format!("Не удалось загрузить устройства: {e}").into());
+                            now.set_devices_hint(format!("Не удалось загрузить устройства: {}", api::for_screen(&e)).into());
                         }
                     }
                 });

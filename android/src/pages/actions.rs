@@ -37,8 +37,7 @@ pub(super) fn menu(b: usize, i: usize) {
         let id = row.id.clone();
         s.menu_track = Some(t.clone());
         pages.set_menu_track(row.clone());
-        pages.set_menu_liked(s.player.is_liked(&t.id));
-        pages.set_menu_disliked(s.player.is_disliked(&t.id));
+        show_marks(&pages, &s.player, &t.id);
         pages.set_menu_open(true);
         if let Some(uri) = &t.cover {
             let px = ((80.0 * ui.window().scale_factor()).round() as u32).min(1000);
@@ -64,7 +63,7 @@ pub(super) fn menu_action(n: i32) {
             player.send(Cmd::Wave(Source::Seed { station: format!("track:{}", t.id), header: "Моя волна по треку".into(), title: t.title.clone() }));
             player.send(Cmd::Resume);
         }
-        1 => like_from_menu(t, &player),
+        1 => player.send(Cmd::LikeTrack(t, None)),
         2 | 3 => player.send(Cmd::Enqueue { tracks: vec![t], next: n == 2 }),
         4 => sys::share(&crate::track_link(&t)),
         6 => {
@@ -83,41 +82,20 @@ pub(super) fn menu_action(n: i32) {
     }
 }
 
-/// Меню остаётся открытым: отказ сервера должен быть виден и в нём.
-fn like_from_menu(t: Track, player: &Player) {
-    let id = t.id.clone();
-    let Some((number, marks)) = with(|s| {
-        // Плеер мог ещё не дойти до прошлого тапа, а на экране он уже есть.
-        let was = s.track_marks.shown(&id).unwrap_or_else(|| (player.is_liked(&id), player.is_disliked(&id)));
-        // Лайк снимает «Не нравится».
-        let marks = (!was.0, was.1 && was.0);
-        s.show_menu_marks(&id, marks);
-        (s.track_marks.start(&id, was, marks), marks)
-    }) else {
-        return;
-    };
-    let session = Session::now();
-    let done = move |_: &Track, _: bool, res: &api::Res<()>| {
-        let accepted = res.is_ok();
-        session.post(move || {
-            with(|s| {
-                if let Some(saved) = s.track_marks.finish(&id, number, marks, accepted) {
-                    s.show_menu_marks(&id, saved);
-                }
-            });
-        });
-    };
-    player.send(Cmd::LikeTrack(t, Some(Box::new(done))));
+/// Отметки в меню трека: на экране то, что знает плеер, и отказ сервера тоже.
+pub fn sync_menu(player: &Player) {
+    with(|s| {
+        let Some(ui) = s.ui.upgrade() else { return };
+        let pages = ui.global::<Pages>();
+        if let Some(t) = s.menu_track.as_ref().filter(|_| pages.get_menu_open()) {
+            show_marks(&pages, player, &t.id);
+        }
+    });
 }
 
-impl St {
-    /// Отметки трека `id` в меню, если оно открыто на нём.
-    fn show_menu_marks(&self, id: &str, (liked, disliked): (bool, bool)) {
-        let Some(ui) = self.ui.upgrade().filter(|_| self.menu_track.as_ref().is_some_and(|t| t.id == id)) else { return };
-        let pages = ui.global::<Pages>();
-        pages.set_menu_liked(liked);
-        pages.set_menu_disliked(disliked);
-    }
+fn show_marks(pages: &Pages, player: &Player, id: &str) {
+    pages.set_menu_liked(player.is_liked(id));
+    pages.set_menu_disliked(player.is_disliked(id));
 }
 
 thread_local! {
@@ -155,23 +133,19 @@ pub fn about(t: &Track) {
                     pages.set_about_roles(ModelRc::new(VecModel::from(roles)));
                     pages.set_about_names(ModelRc::new(VecModel::from(names)));
                 }
-                Err(e) => pages.set_about_status(format!("Не удалось загрузить: {e}").into()),
+                Err(e) => {
+                    log(format!("о треке: {e}"));
+                    pages.set_about_status(format!("Не удалось загрузить: {}", api::for_screen(&e)).into());
+                }
             }
         });
     });
 }
 
 pub(super) fn pick(i: usize) {
-    let Some((t, api)) = with(|s| s.menu_track.clone().map(|t| (t, s.api.clone()))).flatten() else { return };
-    let Some((uid, list)) = now::playlist(i) else { return };
-    let session = Session::now();
-    std::thread::spawn(move || match api.add_to_playlist(&uid, &list.kind, &[t]) {
-        Ok(()) => session.post(move || {
-            crate::toast(format!("Добавлено в «{}»", list.title));
-            now::reload_playlists();
-        }),
-        Err(e) => log(format!("добавить в плейлист: {e}")),
-    });
+    if let Some(t) = with(|s| s.menu_track.clone()).flatten() {
+        now::add_to_playlist(i, t);
+    }
 }
 
 pub(super) fn more(b: usize) {

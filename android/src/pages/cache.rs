@@ -32,7 +32,8 @@ impl Cache {
         if self.0.iter().any(|k| k.key == key && k.rev > rev) {
             return;
         }
-        self.put(Kept { key, data, at: Some(Instant::now()), rev });
+        let at = (!data.unsure).then(Instant::now);
+        self.put(Kept { key, data, at, rev });
     }
 
     fn put(&mut self, page: Kept) {
@@ -55,5 +56,31 @@ impl Cache {
 
     pub(super) fn is_fresh(&self, key: &Key) -> bool {
         !key.is_edited_here() && self.0.iter().any(|k| k.key == *key && k.at.is_some_and(|at| at.elapsed() < FRESH))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(liked: bool, unsure: bool) -> Rc<PageData> {
+        Rc::new(PageData { unsure, ..PageData::new("Альбом", vec![Block { liked, text: "1".into(), ..Block::new(ALBUM_HEAD, "Альбом") }]) })
+    }
+
+    #[test]
+    fn page_without_likes_is_asked_again() {
+        let (mut cache, key) = (Cache::default(), Key::Album("1".into()));
+        cache.insert(key.clone(), page(false, true), 1);
+        assert!(cache.contains(&key) && !cache.is_fresh(&key));
+        cache.insert(key.clone(), page(true, false), 2);
+        assert!(cache.is_fresh(&key));
+    }
+
+    #[test]
+    fn late_answer_does_not_undo_a_like() {
+        let (mut cache, key) = (Cache::default(), Key::Album("1".into()));
+        cache.update(key.clone(), page(true, false), 5);
+        cache.insert(key.clone(), page(false, false), 3);
+        assert!(cache.get(&key).unwrap().head[0].liked && !cache.is_fresh(&key));
     }
 }
