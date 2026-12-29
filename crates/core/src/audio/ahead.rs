@@ -16,10 +16,8 @@ use super::stream::Interrupt;
 const CHUNK: usize = 1024;
 /// Сколько звука держать готовым: система придерживает фоновые потоки и сеть.
 const AHEAD: Duration = Duration::from_secs(2);
-/// Сколько звуковой поток ждёт опоздавшую порцию, прежде чем уйти в тишину и копить запас.
+/// Сколько тишины сыграть в ожидании опоздавшей порции, прежде чем копить весь запас заново.
 const GRACE: Duration = Duration::from_millis(50);
-/// Как часто он в это время проверяет буфер.
-const POLL: Duration = Duration::from_millis(1);
 /// Дольше этого декодер не спит, даже если его забыли разбудить: запаса хватает с избытком.
 const NAP: Duration = Duration::from_secs(5);
 /// Сколько перемотка ждёт данные. Докачано ли место, плеер проверяет заранее, это на случай ошибки.
@@ -114,7 +112,11 @@ pub struct Ahead<S> {
     interrupt: Option<Interrupt>,
     silent_frames: u64,
     gap: Arc<Gap>,
-    grace: Duration,
+    /// Порция опаздывает: с какого времени и сколько кадров тишины уже сыграно.
+    late: Option<(Instant, u32)>,
+    /// Тест читает быстрее, чем играет музыка: сколько ему ждать данные вместо тишины.
+    #[cfg(test)]
+    patience: Duration,
     channels: u16,
     rate: u32,
     total: Option<Duration>,
@@ -155,17 +157,13 @@ fn decode<S: Source<Item = f32>>(resampler: &Mutex<Resampler<S>>, shared: &Share
 }
 
 impl<S: Source<Item = f32> + Send + 'static> Ahead<S> {
-    pub fn new(inner: S, output_rate: u32, gap: Arc<Gap>) -> Self {
-        Self::with_grace(inner, output_rate, gap, GRACE)
-    }
-
     /// Рубильник источника: с ним перемотка и закрытие не ждут сеть.
     pub fn with_interrupt(mut self, interrupt: Option<Interrupt>) -> Self {
         self.interrupt = interrupt;
         self
     }
 
-    fn with_grace(inner: S, output_rate: u32, gap: Arc<Gap>, grace: Duration) -> Self {
+    pub fn new(inner: S, output_rate: u32, gap: Arc<Gap>) -> Self {
         let (channels, total) = (inner.channels(), inner.total_duration());
         let frame = usize::from(channels.max(1));
         let portion = (CHUNK / frame).max(1) * frame;
@@ -199,7 +197,9 @@ impl<S: Source<Item = f32> + Send + 'static> Ahead<S> {
             interrupt: None,
             silent_frames: 0,
             gap,
-            grace,
+            late: None,
+            #[cfg(test)]
+            patience: Duration::ZERO,
             channels,
             rate: output_rate,
             total,
@@ -230,10 +230,16 @@ impl<S> Ahead<S> {
         }
         // До чтения: иначе последняя порция могла бы прийти между чтением и проверкой.
         let drained = self.shared.is_drained(gen);
-        self.chunk.resize(self.portion, 0.0);
-        let count = self.ring.pop(&mut self.chunk);
-        self.chunk.truncate(count);
+        self.chunk.clear();
         self.at = 0;
+        // Пока звук опаздывает, сюда заходят на каждом кадре: пустой буфер не трогаем.
+        let count = if self.ring.len() == 0 {
+            0
+        } else {
+            self.chunk.resize(self.portion, 0.0);
+            self.ring.pop(&mut self.chunk)
+        };
+        self.chunk.truncate(count);
         if self.shared.napping.load(Ordering::SeqCst) && self.ring.free() >= self.full / 2 {
             self.worker.unpark();
         }
@@ -244,26 +250,36 @@ impl<S> Ahead<S> {
         }
     }
 
-    /// Следующая порция. Звуковой поток нельзя держать дольше `grace`: пока он стоит,
-    /// rodio не может ни остановить трек, ни включить другой.
+    /// Следующая порция. Ждать здесь нельзя: звуковой поток стоял бы, а с ним и вывод системы.
+    /// Опоздавшую порцию ждёт тишина, по кадру за раз.
     fn next_chunk(&mut self) -> Next {
         if self.refilling && !self.refilled() {
             return Next::Late;
         }
         self.refilling = false;
-        let mut deadline = None;
-        loop {
-            let next = self.take_portion();
-            if !matches!(next, Next::Late) {
-                return next;
-            }
-            let now = Instant::now();
-            if now >= *deadline.get_or_insert(now + self.grace) {
-                self.refilling = true;
-                return Next::Late;
-            }
-            thread::sleep(POLL);
+        let next = self.take_portion();
+        #[cfg(test)]
+        let next = self.wait_for(next);
+        if matches!(next, Next::Late) {
+            let (since, frames) = self.late.map_or_else(|| (Instant::now(), 1), |(since, frames)| (since, frames + 1));
+            self.late = Some((since, frames));
+            // Система забирает кадры рывками, быстрее, чем они звучат: одних кадров для срока мало.
+            let is_long = u64::from(frames) * 1000 >= u64::from(self.rate) * GRACE.as_millis() as u64;
+            self.refilling = is_long && since.elapsed() >= GRACE;
+        } else {
+            self.late = None;
         }
+        next
+    }
+
+    #[cfg(test)]
+    fn wait_for(&mut self, mut next: Next) -> Next {
+        let until = Instant::now() + self.patience;
+        while matches!(next, Next::Late) && Instant::now() < until {
+            thread::sleep(Duration::from_millis(1));
+            next = self.take_portion();
+        }
+        next
     }
 
     /// Начать кадр тишины и учесть его в [`Gap`].
@@ -360,6 +376,7 @@ impl<S: Source<Item = f32>> Source for Ahead<S> {
         self.at = 0;
         self.ended = false;
         self.refilling = false;
+        self.late = None;
         // Перемотка застала середину кадра: дополняем его, иначе каналы поменялись бы местами.
         self.silence = if self.channel == 0 { 0 } else { self.channels - self.channel };
         if res.is_ok() {
@@ -379,7 +396,9 @@ mod tests {
 
     /// Тест читает быстрее, чем играет музыка: вместо тишины ждёт данные сколько нужно.
     fn patient<S: Source<Item = f32> + Send + 'static>(inner: S, rate: u32) -> Ahead<S> {
-        Ahead::with_grace(inner, rate, Arc::default(), Duration::from_secs(20))
+        let mut ahead = Ahead::new(inner, rate, Arc::default());
+        ahead.patience = Duration::from_secs(20);
+        ahead
     }
 
     fn stereo_ramp() -> rodio::buffer::SamplesBuffer<f32> {
@@ -525,19 +544,24 @@ mod tests {
         let gap = Arc::new(Gap::default());
         let mut source = Ahead::new(Trickle { allowed, left: 0, next: 0.0 }, 48_000, gap.clone());
         allow.send(CHUNK).unwrap();
+        while source.ring.len() < CHUNK {
+            thread::sleep(Duration::from_millis(1));
+        }
         let heard: Vec<f32> = source.by_ref().take(CHUNK).collect();
         assert_eq!((heard[0], heard[CHUNK - 1]), (1.0, CHUNK as f32));
 
-        // Данных нет: ждём не дольше GRACE, дальше тишина без ожидания.
+        // Данных нет: тишина сразу, звуковой поток не ждёт ни миллисекунды.
         let started = Instant::now();
         assert!(source.by_ref().take(4800).all(|x| x == 0.0));
-        assert!(started.elapsed() < GRACE * 4, "{:?}", started.elapsed());
+        assert!(started.elapsed() < GRACE / 2, "{:?}", started.elapsed());
         assert_eq!(gap.length(), Duration::from_millis(50));
 
-        // Одной порции мало: иначе звук рвался бы на каждой.
+        // Срок вышел и по часам. Одной порции уже мало: иначе звук рвался бы на каждой.
+        thread::sleep(GRACE);
+        assert_eq!((source.next(), source.next()), (Some(0.0), Some(0.0)));
         allow.send(CHUNK).unwrap();
         thread::sleep(Duration::from_millis(30));
-        assert!(source.by_ref().take(480).all(|x| x == 0.0));
+        assert!(source.by_ref().take(478).all(|x| x == 0.0));
 
         // Запас набран: музыка идёт дальше с того же сэмпла.
         allow.send(source.full + CHUNK).unwrap();
@@ -548,6 +572,26 @@ mod tests {
         let from = CHUNK as f32;
         assert_eq!(next, [from + 1.0, from + 2.0, from + 3.0, from + 4.0]);
         assert_eq!(gap.length(), Duration::from_millis(55));
+    }
+
+    #[test]
+    fn a_slightly_late_portion_goes_on_without_a_refill() {
+        let (allow, allowed) = mpsc::channel();
+        let gap = Arc::new(Gap::default());
+        let mut source = Ahead::new(Trickle { allowed, left: 0, next: 0.0 }, 48_000, gap.clone());
+        allow.send(CHUNK).unwrap();
+        while source.ring.len() < CHUNK {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(source.by_ref().take(CHUNK).last(), Some(CHUNK as f32));
+        // 10 мс тишины: до GRACE ещё далеко.
+        assert!(source.by_ref().take(960).all(|x| x == 0.0));
+        allow.send(CHUNK).unwrap();
+        while source.ring.len() < CHUNK {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(source.next(), Some(CHUNK as f32 + 1.0));
+        assert_eq!(gap.length(), Duration::from_millis(10));
     }
 
     #[test]
