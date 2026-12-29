@@ -227,11 +227,11 @@ pub(super) fn tick_sleep(ui: &App, player: &Player, s: &Shared, sleep: &RefCell<
 }
 
 /// Как часто опрашивать плеер. На паузе и в фоне хватает его собственных событий.
-pub(super) fn set_pace(playing: bool, sleeping: bool) {
+pub(super) fn set_pace(playing: bool, sleeping: bool, player_open: bool) {
     let hidden = HIDDEN.get();
     let every = match (hidden, playing, sleeping) {
-        (false, true, _) => Some(POLL_SHOWN),
-        (_, _, true) => Some(POLL_SLOW),
+        (false, true, _) if player_open => Some(POLL_PLAYER),
+        (false, true, _) | (_, _, true) => Some(POLL_SLOW),
         _ => None,
     };
     POLL.with(|t| match every {

@@ -190,6 +190,11 @@ export component App inherits EdgeSwipeGuard {
     // Пятно движется только на экране волны: под страницами и плеером его не видно.
     out property <bool> wave-moving: Prof.wave-motion && root.logged-in && !Pages.shown && !player.open;
     out property <bool> wave-visible: !root.logged-in || (!Pages.shown && !player.open);
+    out property <bool> player-open: player.open;
+    // Ползунку в плеере нужен частый опрос.
+    changed player-open => { root.refresh(); }
+    // Плеер непрозрачный и стоит во весь экран: под ним рисовать нечего.
+    property <bool> player-covers: player.open && player.y == 0px;
     // Светлый фон под системными панелями только у страниц: волна, плеер и вход тёмные.
     out property <bool> light-bars: !T.dark && root.logged-in && Pages.shown && !player.open && !Pages.viewer-open && (!Pages.over-photo || Prof.screen > 0);
     callback light-bars-changed(bool);
@@ -244,7 +249,7 @@ export component App inherits EdgeSwipeGuard {
         y: 0;
         width: root.width - self.x;
         height: root.height - root.nav-height;
-        visible: !Pages.shown;
+        visible: !Pages.shown && !root.player-covers;
         // Нижние карточки колеса не заходят на вкладки (#120).
         clip: true;
 
@@ -642,6 +647,7 @@ export component App inherits EdgeSwipeGuard {
     }
 
     if root.logged-in && Pages.shown: PageView {
+        visible: !root.player-covers;
         x: Pages.viewer-open ? 0px : root.rail-width;
         width: root.width - self.x;
         height: root.height;
@@ -659,6 +665,7 @@ export component App inherits EdgeSwipeGuard {
     }
 
     if root.logged-in && Pages.shown && Now.has-track && !Pages.viewer-open: MiniPlayer {
+        visible: !root.player-covers;
         x: root.rail-width + (root.width - root.rail-width - self.width) / 2;
         y: root.height - root.nav-height - self.height - 8px;
         width: min(root.width - root.rail-width - 16px, 680px);
@@ -666,6 +673,7 @@ export component App inherits EdgeSwipeGuard {
     }
 
     if root.logged-in && !Pages.viewer-open: nav := Rectangle {
+        visible: !root.player-covers;
         x: 0;
         y: root.height - self.height;
         width: root.rail ? root.rail-width : root.width;

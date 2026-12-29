@@ -73,8 +73,9 @@ thread_local! {
     static HIDDEN: Cell<bool> = const { Cell::new(false) };
 }
 
-const POLL_SHOWN: Duration = Duration::from_millis(200);
-/// Когда ползунка не видно, от опроса зависит только таймер сна.
+/// Открыт плеер: ползунок и строка песни идут плавно.
+const POLL_PLAYER: Duration = Duration::from_millis(200);
+/// В остальных местах от опроса зависят тонкая полоска трека и таймер сна. Каждый шаг рисует весь экран заново.
 const POLL_SLOW: Duration = Duration::from_secs(1);
 
 #[no_mangle]
@@ -266,13 +267,13 @@ fn run() -> Result<(), slint::PlatformError> {
                 let s = player.state();
                 sync(&ui, &player, &s, &wave, &queue);
                 let sleeping = tick_sleep(&ui, &player, &s, &sleep);
-                set_pace(s.playing, sleeping);
+                set_pace(s.playing, sleeping, ui.get_player_open());
             }
         }
     };
     ui.on_refresh(refresh.clone());
     ui.on_light_bars_changed(sys::set_light_bars);
-    POLL.with(|t| t.start(slint::TimerMode::Repeated, POLL_SHOWN, refresh));
+    POLL.with(|t| t.start(slint::TimerMode::Repeated, POLL_SLOW, refresh));
 
     ui.run()
 }
