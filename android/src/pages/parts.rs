@@ -53,6 +53,7 @@ pub(super) fn icon_for(name: &str, icons: &Icons) -> Image {
 pub(super) fn pcard(c: &LCard, icons: &Icons) -> PCard {
     let (month, day, weekday) = c.date.clone().unwrap_or_default();
     let icon = c.extra.strip_prefix("icon:").map(|n| icon_for(n, icons));
+    let plate = c.bg.filter(|_| c.covers.is_empty() && c.extra.is_empty());
     PCard {
         title: c.title.clone().into(),
         subtitle: c.subtitle.clone().into(),
@@ -62,8 +63,8 @@ pub(super) fn pcard(c: &LCard, icons: &Icons) -> PCard {
         round: c.round,
         explicit: c.explicit,
         bg: color(c.bg, Color::from_rgb_u8(0x33, 0x33, 0x33)),
-        fg: crate::look::ink_on(c.bg.unwrap_or([0x33; 3]), c.fg.unwrap_or([0xff; 3])),
-        plate: c.covers.is_empty() && c.bg.is_some() && c.extra.is_empty(),
+        fg: plate.map_or_else(|| color(c.fg, Color::from_rgb_u8(0xff, 0xff, 0xff)), |bg| crate::look::ink_on(bg, c.fg.unwrap_or([0xff; 3]))),
+        plate: plate.is_some(),
         month: month.into(),
         day: day.into(),
         weekday: weekday.into(),
