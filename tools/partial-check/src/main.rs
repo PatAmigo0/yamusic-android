@@ -667,3 +667,11 @@ fn a_lost_picture_is_asked_for_once_and_drawn_when_it_comes() {
     assert!(drawing.is_dirty() && picture.is_ready());
     assert!(picture.take_pixels(&image).is_some());
 }
+
+#[cfg(test)]
+#[test]
+fn old_gpus_are_told_from_new_ones() {
+    use i_slint_renderer_skia::opengl_surface::spoils_partial_frames;
+    for bad in ["Mali-T880", "Mali-450 MP", "Adreno (TM) 308"] { assert!(spoils_partial_frames(bad), "{bad}"); }
+    for good in ["Mali-G925-Immortalis MC11", "Mali-G52", "Adreno (TM) 630", "Adreno (TM) 530", "PowerVR Rogue GE8320"] { assert!(!spoils_partial_frames(good), "{good}"); }
+}
