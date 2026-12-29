@@ -442,6 +442,44 @@ pub fn set_whole_frames(whole: bool) {
     WHOLE_FRAMES.set(whole);
 }
 
+/// Tiles of mobile GPUs begin at multiples of this. Some drivers spoil the edges of a damage
+/// region that ends inside of one.
+const TILE: i32 = 32;
+
+/// One rectangle of whole tiles around the region. What is drawn has to stay inside the region
+/// told to the driver, or the whole buffer is lost: with one rectangle that is a plain scissor.
+fn whole_tiles(
+    region: &DirtyRegion,
+    scale_factor: ScaleFactor,
+    size: PhysicalWindowSize,
+) -> DirtyRegion {
+    let bounds = region.bounding_rect();
+    if bounds.is_empty() {
+        return region.clone();
+    }
+    let (width, height) = (size.width as i32, size.height as i32);
+    let pixels = (bounds.to_box2d().cast::<f32>() * scale_factor).round_out().cast::<i32>();
+    let down = |v: i32| v.div_euclid(TILE) * TILE;
+    let up = |v: i32| down(v + TILE - 1);
+    // The tiles are counted from the bottom, as everything in OpenGL.
+    let (top, bottom) = (height - up(height - pixels.min.y), height - down(height - pixels.max.y));
+    let tiles = euclid::Box2D::<f32, PhysicalPx>::new(
+        euclid::point2(down(pixels.min.x).max(0) as f32, top.max(0) as f32),
+        euclid::point2(up(pixels.max.x).min(width) as f32, bottom.min(height) as f32),
+    );
+    LogicalRect::from((tiles / scale_factor).to_rect().cast()).into()
+}
+
+/// The pixels of a rectangle that [`whole_tiles`] made: its edges are whole but for the rounding
+/// of floats, which must not add a row.
+fn exact_pixels(
+    rect: euclid::Box2D<i_slint_core::Coord, i_slint_core::lengths::LogicalPx>,
+    scale_factor: ScaleFactor,
+) -> euclid::Box2D<f32, PhysicalPx> {
+    const ROUNDING: f32 = 0.02;
+    (rect.cast::<f32>() * scale_factor).inflate(-ROUNDING, -ROUNDING).round_out()
+}
+
 /// The rectangles of a region in the pixels of the window, y from the bottom as in OpenGL.
 pub(crate) fn window_rects(
     region: &DirtyRegion,
@@ -452,7 +490,7 @@ pub(crate) fn window_rects(
     region
         .iter()
         .map(|rect| {
-            let rect = (rect.cast::<f32>() * scale_factor).round_out().cast::<i32>();
+            let rect = exact_pixels(rect, scale_factor).cast::<i32>();
             let (left, right) = (rect.min.x.max(0), rect.max.x.min(width));
             let (top, bottom) = (rect.min.y.max(0), rect.max.y.min(height));
             [left, height - bottom, (right - left).max(0), (bottom - top).max(0)]
@@ -1007,6 +1045,8 @@ impl SkiaRenderer {
                     );
                 }
 
+                partial_renderer.dirty_region =
+                    whole_tiles(&partial_renderer.dirty_region, scale_factor, window.size());
                 dirty_region = partial_renderer.dirty_region.clone().into();
 
                 // A frame that starts over is whole by itself and tells nothing. The bounds of
@@ -1023,12 +1063,12 @@ impl SkiaRenderer {
                     matches!(self.dirty_region_debug_mode, DirtyRegionDebugMode::Visualize);
                 if !visualize && partial_renderer.dirty_region.iter().count() == 1 {
                     let dirty_rect = partial_renderer.dirty_region.iter().next().unwrap();
-                    let physical_rect = (dirty_rect * scale_factor).to_rect().round_out();
+                    let physical_rect = exact_pixels(dirty_rect, scale_factor).to_rect();
                     skia_canvas.clip_rect(to_skia_rect(&physical_rect), None, false);
                 } else {
                     let mut clip_path_builder = skia_safe::PathBuilder::new();
                     for dirty_rect in partial_renderer.dirty_region.iter() {
-                        let physical_rect = (dirty_rect * scale_factor).to_rect().round_out();
+                        let physical_rect = exact_pixels(dirty_rect, scale_factor).to_rect();
                         clip_path_builder.add_rect(to_skia_rect(&physical_rect), None, None);
                     }
                     let clip_path = clip_path_builder.detach();
@@ -1038,8 +1078,6 @@ impl SkiaRenderer {
                     }
                 }
 
-                partial_renderer.dirty_region =
-                    partial_renderer.dirty_region.round_out_to_pixels(scale_factor);
                 item_renderer = &mut partial_renderer;
             } else {
                 self.was_whole.set(true);

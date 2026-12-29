@@ -93,6 +93,13 @@ type QuerySurface = unsafe extern "system" fn(
 #[cfg(not(target_vendor = "apple"))]
 const BUFFER_AGE: i32 = 0x313D;
 
+/// GPUs known to show stale or flickering tiles when only a part of the buffer is drawn. Mali-T
+/// and Adreno 3xx are on the list of Firefox for Android for the same reason.
+pub fn spoils_partial_frames(renderer: &str) -> bool {
+    let renderer = renderer.to_ascii_lowercase();
+    ["mali-t", "mali-4", "adreno (tm) 3"].iter().any(|bad| renderer.contains(bad))
+}
+
 /// The region in pixels from the bottom left corner. Empty when that's the whole window: EGL
 /// takes no rectangles for all of it.
 #[cfg(not(target_vendor = "apple"))]
@@ -470,9 +477,13 @@ impl OpenGLSurface {
                 core::mem::transmute::<*const core::ffi::c_void, SetDamageRegion>(address)
             });
         #[cfg(not(target_vendor = "apple"))]
-        let query_age = ["EGL_EXT_buffer_age", "EGL_KHR_partial_update"]
+        // SAFETY: the context is current.
+        let renderer = unsafe { glow::HasContext::get_parameter_string(&gl, glow::RENDERER) };
+        #[cfg(not(target_vendor = "apple"))]
+        let query_age = (["EGL_EXT_buffer_age", "EGL_KHR_partial_update"]
             .iter()
             .any(|name| egl_extension(&glutin_surface, name))
+            && !spoils_partial_frames(&renderer))
             .then(|| current_glutin_context.display().get_proc_address(c"eglQuerySurface"))
             .filter(|address| !address.is_null())
             // SAFETY: a function of EGL itself, with the signature it always had.

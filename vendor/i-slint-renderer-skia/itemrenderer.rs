@@ -724,7 +724,9 @@ impl<'a> SkiaItemRenderer<'a> {
         }
         let Some(origin) = self.translation_origin() else { return false };
         let aligned = skia_safe::Point::new(origin.x.round(), origin.y.round());
-        self.canvas.clip_rect(shape.rect().with_offset(aligned - origin), None, false);
+        // Rounded here: the GPU takes the middle of a pixel now for one side, now for the other.
+        let pixels = skia_safe::Rect::from(shape.rect().with_offset(aligned).round());
+        self.canvas.clip_rect(pixels.with_offset(-origin), None, false);
         true
     }
 
