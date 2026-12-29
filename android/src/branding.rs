@@ -52,16 +52,25 @@ pub(super) fn show_web_assets(ui: &App) {
     set_icons(ui, load_icons(|name| web_icon(&sprite, name)));
 }
 
-/// Зарегистрировать шрифты YS Text из веб-кэша в fontique.
+/// Зарегистрировать шрифты YS Text из веб-кэша в fontique через отображение с диска.
 pub(super) fn register_web_fonts(src: &mut assets::Source) {
-    use slint::fontique_012::fontique;
+    thread_local! {
+        static REGISTERED: RefCell<std::collections::HashSet<&'static str>> = RefCell::default();
+    }
     let mut collection = slint::fontique_012::shared_collection();
+    let dir = crate::config::cache_dir().join("fonts-web");
     for name in assets::FONTS {
-        let Some(sfnt) = src.read(&format!("app/fonts/{name}.woff")).and_then(|w| assets::woff_to_sfnt(&w)) else {
+        if REGISTERED.with(|set| set.borrow().contains(name)) {
+            continue;
+        }
+        let Some(blob) = original::cached_font(&dir, &format!("{name}.ttf"), || {
+            src.read(&format!("app/fonts/{name}.woff")).and_then(|w| assets::woff_to_sfnt(&w))
+        }) else {
             log(format!("шрифт {name} не найден"));
             continue;
         };
-        collection.register_fonts(fontique::Blob::new(Arc::new(sfnt)), None);
+        collection.register_fonts(blob, None);
+        REGISTERED.with(|set| set.borrow_mut().insert(name));
     }
 }
 
@@ -136,6 +145,7 @@ pub(super) const WEB_ICONS: &[(&str, &str)] = &[
 
 pub(super) fn load_icons(mut icon: impl FnMut(&str) -> Option<slint::Image>) -> Icons {
     let mut icon = |name: &str| icon(name).unwrap_or_default();
+    let attention = icon("ui_kit_ic_circle_attention_outline_16");
     Icons {
         logo: icon("ic_yandex_music_logo_ru"),
         search: icon("ic_search_24"),
@@ -161,8 +171,8 @@ pub(super) fn load_icons(mut icon: impl FnMut(&str) -> Option<slint::Image>) -> 
         timer: icon("ic_timer_24"),
         sound: icon("ui_kit_ic_filter_24"),
         listeners: icon("ic_listeners_16"),
-        explicit: icon("ui_kit_ic_circle_attention_outline_16"),
-        info: icon("ui_kit_ic_circle_attention_outline_16"),
+        explicit: attention.clone(),
+        info: attention,
         add: icon("ui_kit_ic_add_24"),
         fullscreen: icon("ui_kit_ic_full_screen_24"),
         arrow_right: icon("ic_arrow_right_small"),

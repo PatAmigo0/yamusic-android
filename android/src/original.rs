@@ -128,6 +128,10 @@ impl Apk {
         names.sort_by_key(|n| std::cmp::Reverse(n.len()));
         names
     }
+
+    fn stamp(&self) -> u64 {
+        self.entries.values().map(|e| e.size).sum()
+    }
 }
 
 const FONTS: &[&str] = &[
@@ -140,15 +144,61 @@ const FONTS: &[&str] = &[
     "res/font/ym_headline_black_font.otf",
 ];
 
+fn map_font(path: &Path) -> Option<slint::fontique_012::fontique::Blob<u8>> {
+    let file = File::open(path).ok()?;
+    if file.metadata().ok()?.len() == 0 {
+        return None;
+    }
+    // SAFETY: файл пишется через `replace_file` (новый inode и rename) и после не меняется;
+    // удаление файла из кэша снимает лишь имя в каталоге, отображённый inode остаётся неизменным.
+    let map = unsafe { memmap2::Mmap::map(&file).ok()? };
+    Some(slint::fontique_012::fontique::Blob::new(std::sync::Arc::new(map)))
+}
+
+/// Прочитать шрифт с диска через `mmap`, при отсутствии распаковать и сохранить в `dir`.
+pub(crate) fn cached_font(
+    dir: &Path,
+    file_name: &str,
+    read: impl FnOnce() -> Option<Vec<u8>>,
+) -> Option<slint::fontique_012::fontique::Blob<u8>> {
+    let path = dir.join(file_name);
+    if let Some(blob) = map_font(&path) {
+        return Some(blob);
+    }
+    let data = read()?;
+    let _ = std::fs::create_dir_all(dir);
+    if crate::config::replace_file(&path, &data).is_ok() {
+        if let Some(blob) = map_font(&path) {
+            return Some(blob);
+        }
+    }
+    Some(slint::fontique_012::fontique::Blob::new(std::sync::Arc::new(data)))
+}
+
+/// Убрать каталоги шрифтов от прежних версий APK.
+fn sweep_font_dirs(keep: &str) {
+    let Ok(entries) = std::fs::read_dir(crate::config::cache_dir()) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name.starts_with("fonts-") && name != keep && name != "fonts-web" {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 /// Семейства «YS Text», «YS Display» и «YS Music Headline» становятся доступны в Slint по имени.
 pub fn register_fonts(apk: &mut Apk) -> bool {
-    use slint::fontique_012::fontique;
     let mut collection = slint::fontique_012::shared_collection();
+    let dir_name = format!("fonts-{:x}", apk.stamp());
+    let dir = crate::config::cache_dir().join(&dir_name);
+    sweep_font_dirs(&dir_name);
     let mut ok = false;
     for name in FONTS {
-        match apk.read(name) {
-            Some(data) => {
-                collection.register_fonts(fontique::Blob::new(std::sync::Arc::new(data)), None);
+        let file_name = name.rsplit('/').next().unwrap_or(name);
+        match cached_font(&dir, file_name, || apk.read(name)) {
+            Some(blob) => {
+                collection.register_fonts(blob, None);
                 ok = true;
             }
             None => log(format!("шрифт {name} не найден")),
@@ -161,8 +211,7 @@ pub fn register_fonts(apk: &mut Apk) -> bool {
 /// поэтому шейдер ищется по своему тексту. Найденный кладётся в кэш, чтобы не разжимать
 /// мегабайты dex при каждом запуске.
 pub fn wave_shader(apk: &mut Apk) -> Option<String> {
-    let stamp = apk.entries.values().map(|e| e.size).sum::<u64>();
-    let cached = crate::config::cache_dir().join(format!("wave-{stamp:x}.frag"));
+    let cached = crate::config::cache_dir().join(format!("wave-{:x}.frag", apk.stamp()));
     if let Ok(s) = std::fs::read_to_string(&cached) {
         return Some(s);
     }

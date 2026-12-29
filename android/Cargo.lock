@@ -4632,6 +4632,7 @@ dependencies = [
  "i-slint-renderer-skia",
  "image",
  "jni 0.21.1",
+ "memmap2",
  "miniz_oxide 0.8.9",
  "serde_json",
  "slint",

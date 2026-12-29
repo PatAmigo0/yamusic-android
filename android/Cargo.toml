@@ -27,6 +27,7 @@ miniz_oxide = "0.8"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 jni = "0.21"
 glow = "0.16"
+memmap2 = "0.9"
 
 [build-dependencies]
 slint-build = "~1.19"
