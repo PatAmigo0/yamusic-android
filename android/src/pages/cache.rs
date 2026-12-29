@@ -67,6 +67,15 @@ impl Cache {
     pub(super) fn is_fresh(&self, key: &Key) -> bool {
         !key.is_edited_here() && self.pages.iter().any(|k| k.key == *key && k.at.is_some_and(|at| at.elapsed() < FRESH))
     }
+
+    /// Оставить не больше `keep` последних страниц.
+    pub(super) fn trim(&mut self, keep: usize) {
+        if self.pages.len() > keep {
+            let drop_count = self.pages.len() - keep;
+            self.pages.drain(..drop_count);
+            self.pages.shrink_to_fit();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -104,5 +113,25 @@ mod tests {
         assert!(!cache.contains(&key), "страницу спросят заново");
         cache.insert(key.clone(), page(true, false), 6);
         assert!(cache.is_fresh(&key));
+    }
+
+    #[test]
+    fn trim_keeps_most_recent_pages_and_ahead_marker() {
+        let mut cache = Cache::default();
+        let keys: Vec<_> = (0..6).map(|i| Key::Album(i.to_string())).collect();
+        for (i, key) in keys.iter().enumerate() {
+            cache.insert(key.clone(), page(false, false), i as u64 + 1);
+        }
+        // Доступ к старой странице поднимает её в конец очереди.
+        assert!(cache.get(&keys[0]).is_some());
+        cache.trim(2);
+        assert!(cache.contains(&keys[0]) && cache.contains(&keys[5]));
+        assert!(!cache.contains(&keys[1]) && !cache.contains(&keys[4]));
+
+        cache.edited_ahead(keys[2].clone(), 10);
+        cache.trim(0);
+        assert!(!cache.contains(&keys[0]) && !cache.contains(&keys[5]));
+        cache.insert(keys[2].clone(), page(false, false), 9);
+        assert!(!cache.contains(&keys[2]));
     }
 }

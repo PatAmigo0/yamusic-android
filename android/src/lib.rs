@@ -91,6 +91,8 @@ thread_local! {
 const POLL_PLAYER: Duration = Duration::from_millis(200);
 /// В остальных местах от опроса зависят тонкая полоска трека и таймер сна.
 const POLL_SLOW: Duration = Duration::from_secs(1);
+/// Столько последних страниц остаётся в памяти при уходе в фон.
+const BG_PAGES: usize = 4;
 
 #[no_mangle]
 fn android_main(app: slint::android::AndroidApp) {
@@ -159,7 +161,9 @@ fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
         write_profile();
     }
     if let PollEvent::Main(stopped @ (MainEvent::Stop | MainEvent::LowMemory)) = event {
-        IMAGES.with(|i| if matches!(stopped, MainEvent::Stop) { i.shrink() } else { i.clear() });
+        let is_stop = matches!(stopped, MainEvent::Stop);
+        IMAGES.with(|i| if is_stop { i.shrink() } else { i.clear() });
+        pages::trim(if is_stop { BG_PAGES } else { 0 });
         allocator::give_back();
     }
 }

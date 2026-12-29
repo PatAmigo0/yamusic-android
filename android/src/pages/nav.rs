@@ -7,6 +7,17 @@ pub fn clear() {
     ST.with(|s| *s.borrow_mut() = None);
 }
 
+/// Урезать кэш страниц в памяти при уходе в фон или нехватке памяти.
+pub fn trim(keep: usize) {
+    with(|s| {
+        s.cache.trim(keep);
+        if keep == 0 {
+            s.saved.clear();
+            s.saved.shrink_to_fit();
+        }
+    });
+}
+
 pub fn start(ui: &App, api: Arc<Api>, player: Player) {
     pub(super) static SESSION: AtomicU64 = AtomicU64::new(0);
     let session = SESSION.fetch_add(1, Ordering::Relaxed) + 1;

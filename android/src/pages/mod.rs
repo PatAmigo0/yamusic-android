@@ -45,5 +45,5 @@ use state::*;
 use text::*;
 
 pub use actions::{about, sync_menu};
-pub use nav::{clear, marks_changed, online, open, open_artists, source_changed, start};
+pub use nav::{clear, marks_changed, online, open, open_artists, source_changed, start, trim};
 pub use text::tracks_word;
