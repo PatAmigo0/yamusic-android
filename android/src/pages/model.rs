@@ -204,7 +204,8 @@ fn a_tapped_card_becomes_the_head_of_its_page() {
 #[cfg(test)]
 #[test]
 pub(super) fn playlist_header_toggles_only_its_own_queue() {
-    let track = api::parse_track(&serde_json::json!({"id": 7, "title": "track"})).unwrap();
+    let reply = api::json::Reply::parse(r#"{"id": 7, "title": "track"}"#.into()).ok().unwrap();
+    let track = api::parse_track(reply.root()).unwrap();
     let mut page = PageData::new("Плейлист", vec![Block::tracks("", vec![track.clone()])]);
     page.entity = Entity::Playlist("10".into(), "2".into());
     let mut now = Shared::default();
@@ -222,7 +223,8 @@ pub(super) fn playlist_header_toggles_only_its_own_queue() {
 #[cfg(test)]
 #[test]
 fn liked_tracks_do_not_answer_for_the_wave() {
-    let track = api::parse_track(&serde_json::json!({"id": 7, "title": "track"})).unwrap();
+    let reply = api::json::Reply::parse(r#"{"id": 7, "title": "track"}"#.into()).ok().unwrap();
+    let track = api::parse_track(reply.root()).unwrap();
     let page = PageData::new("Мне нравится", vec![Block::tracks("", vec![track.clone()])]);
     let list = (ListKind::Likes, "likes".to_string(), page.title.clone());
     let mut now = Shared::default();

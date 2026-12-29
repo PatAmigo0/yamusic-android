@@ -51,7 +51,7 @@ impl Default for Reply {
 
 impl Reply {
     /// Вместе с ошибкой возвращает и текст: по нему видно, что ответил сервер.
-    pub(super) fn parse(text: String) -> Result<Self, (String, serde_json::Error)> {
+    pub fn parse(text: String) -> Result<Self, (String, serde_json::Error)> {
         // Узлов бывает меньше, чем по одному на восемь байт текста. Нетронутый запас памяти не занимает.
         let mut builder = Builder { text: &text, unescaped: String::new(), nodes: Vec::with_capacity(text.len() / 8 + 1) };
         let mut json = serde_json::Deserializer::from_str(&text);
