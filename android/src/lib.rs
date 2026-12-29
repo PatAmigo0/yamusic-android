@@ -1,5 +1,6 @@
 //! Яндекс Музыка RS для Android: окно, системные вызовы и фон «Моей волны» поверх `yamusic-core`.
 
+mod allocator;
 mod blob;
 mod branding;
 mod covers;
@@ -104,6 +105,7 @@ fn android_main(app: slint::android::AndroidApp) {
         // SAFETY: вызов ничего не трогает в процессе, система закрывает его целиком.
         unsafe { _exit(0) }
     }
+    allocator::keep_nothing_big();
     sys::init(&app);
     config::init(config::resolve_app_dir(&sys::config_base()), sys::cache_base().join("yamusic-rs"), Secrets::noop());
     // cpal на Android сам берёт 44,1 кГц. Пока выход не на частоте микшера, sinc не запускается,
@@ -154,24 +156,7 @@ fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
     }
     if let PollEvent::Main(stopped @ (MainEvent::Stop | MainEvent::LowMemory)) = event {
         IMAGES.with(|i| if matches!(stopped, MainEvent::Stop) { i.shrink() } else { i.clear() });
-        give_memory_back();
-    }
-}
-
-/// Аллокатор отдаёт системе всё освобождённое, а не придерживает для себя.
-fn give_memory_back() {
-    /// Android 9.
-    const M_PURGE: i32 = -101;
-    /// Android 14: чистит и то, что припасли другие потоки.
-    const M_PURGE_ALL: i32 = -104;
-    unsafe extern "C" {
-        fn mallopt(param: i32, value: i32) -> i32;
-    }
-    // SAFETY: числа без указателей; незнакомый параметр аллокатор отвергает нулём.
-    unsafe {
-        if mallopt(M_PURGE_ALL, 0) == 0 {
-            mallopt(M_PURGE, 0);
-        }
+        allocator::give_back();
     }
 }
 
