@@ -113,6 +113,11 @@ impl Gaps {
         })
     }
 
+    /// Часть страницы собирает ядро, и чего-то в ней нет.
+    fn note(&self, unsure: bool) {
+        self.0.fetch_or(unsure, Ordering::Relaxed);
+    }
+
     /// Лайки спрашивают по id аккаунта, а при первом входе его может ещё не быть.
     fn likes<T: Default>(&self, uid: &str, ask: impl FnOnce() -> Result<T, String>) -> T {
         self.fill("лайки", if uid.is_empty() { Err("сеть: аккаунт ещё не ответил".into()) } else { ask() })
@@ -405,6 +410,7 @@ fn collection(api: &Api, gaps: &Gaps) -> Result<PageData, String> {
         (api.collection_overview(8), sk.join().unwrap_or_default())
     });
     let c = overview?;
+    gaps.note(c.unsure);
     let heart = sk
         .pointer("/blocks/0/data/tabs/0/blocks")
         .and_then(|b| b.as_array())
@@ -485,6 +491,7 @@ fn artist(api: &Api, id: &str, gaps: &Gaps) -> Result<PageData, String> {
         (api.artist_full(id), brief.join().unwrap_or_default())
     });
     let a = full?;
+    gaps.note(a.unsure);
     let likes = brief.pointer("/artist/likesCount").and_then(|x| x.as_u64()).unwrap_or(0);
     let about = str_at(&brief, "/artist/description/text").to_string();
     let photo = a.cover.clone();

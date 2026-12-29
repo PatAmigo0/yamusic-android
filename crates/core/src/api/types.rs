@@ -257,6 +257,8 @@ pub struct CollectionOverview {
     pub top_artists: Vec<TopArtist>,
     pub playlist_tabs: Vec<(String, Vec<Playlist>)>,
     pub album_tabs: Vec<(String, Vec<Album>)>,
+    /// Часть ответов сорвалась: показывать можно, полной не считать.
+    pub unsure: bool,
 }
 
 /// Блоки страницы «Коллекция» — те же источники, что у официального приложения.
@@ -500,6 +502,8 @@ pub struct SearchLanding {
 /// Страница исполнителя — блоки скелета `artist_web`.
 #[derive(Clone, Debug, Default)]
 pub struct ArtistFull {
+    /// Часть ответов сорвалась: показывать можно, полной не считать.
+    pub unsure: bool,
     pub id: String,
     pub name: String,
     pub cover: Option<String>,

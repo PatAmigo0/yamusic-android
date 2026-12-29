@@ -103,8 +103,8 @@ fn fill(api: &Api, v: &mut Value) -> Res<()> {
                     }
                 }
             }
-            // Без сети день остался бы без части треков, и это сошло бы за всю историю.
-            Err(e) if super::client::is_network_error(&e) => return Err(e),
+            // День остался бы без части треков, и это сошло бы за всю историю.
+            Err(e) if super::client::is_temporary(&e) => return Err(e),
             Err(e) => {
                 crate::config::log(format!("история: {e}"));
                 break;

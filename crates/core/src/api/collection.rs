@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 use super::target;
-use super::client::{joined, now, optional, short, Api};
+use super::client::{joined, now, Optional, short, Api};
 use super::types::{
     album_card, parse_album, parse_artist, parse_pin, parse_playlist, parse_top_artist, parse_track, playlist_card, playlist_entry_track,
     playlist_remove_index, parse_vibe_room, s, str_of, tabs, Artist, Card, Collection, CollectionOverview, Pin, Playlist, Res, Track, VibeRoom,
@@ -63,18 +63,21 @@ impl Api {
 
     /// Блоки, из которых состоит экран телефона. Друг от друга они не зависят и едут вместе.
     pub fn collection_overview(&self, count: u32) -> Res<CollectionOverview> {
+        let page = Optional::default();
         std::thread::scope(|sc| {
-            let top = sc.spawn(|| optional(self.get_raw("/personal/top/artists/month?count=5")));
-            let playlists = sc.spawn(|| optional(self.collection_block("playlists-liked-and-playlists-created", count)));
-            let albums = sc.spawn(|| optional(self.collection_block("albums-liked-and-albums-presaved", count)));
+            let top = sc.spawn(|| page.part(self.get_raw("/personal/top/artists/month?count=5")));
+            let playlists = sc.spawn(|| page.part(self.collection_block("playlists-liked-and-playlists-created", count)));
+            let albums = sc.spawn(|| page.part(self.collection_block("albums-liked-and-albums-presaved", count)));
             let (likes_count, likes_preview) = self.collection_likes()?;
             let top_artists = joined(top)?.get("artists").and_then(Value::as_array).into_iter().flatten().filter_map(parse_top_artist).collect();
+            let (playlists, albums) = (joined(playlists)?, joined(albums)?);
             Ok(CollectionOverview {
                 likes_count,
                 likes_preview,
                 top_artists,
-                playlist_tabs: tabs(&joined(playlists)?, "playlist", parse_playlist),
-                album_tabs: tabs(&joined(albums)?, "album", parse_album),
+                playlist_tabs: tabs(&playlists, "playlist", parse_playlist),
+                album_tabs: tabs(&albums, "album", parse_album),
+                unsure: page.is_unsure(),
             })
         })
     }

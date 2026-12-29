@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use super::client::{is_auth_error, is_network_error, joined, now, optional, sign, Api};
+use super::client::{is_auth_error, is_network_error, joined, now, Optional, sign, Api};
 use super::types::{
     album_card, album_tracks, artist_card, cards, parse_album, parse_artist, parse_credits, parse_lrc, parse_playlist, parse_track,
     plain_text, playlist_card, release_card, results, s, search_history, str_of, Album, Artist, ArtistFull, Card, ChartTrack, Lyrics, Res,
@@ -72,7 +72,8 @@ impl Api {
     }
 
     pub fn search_landing(&self) -> Res<SearchLanding> {
-        let part = |path: &'static str| optional(self.get_raw(path));
+        let page = Optional::default();
+        let part = |path: &'static str| page.part(self.get_raw(path));
         let (sug, chart, mixes, missed, new_playlists, history) = std::thread::scope(|sc| {
             let [sug, chart, missed, new_playlists, history] = [
                 "/search/suggestions/q2v",
@@ -125,15 +126,16 @@ impl Api {
     }
 
     pub fn artist_full(&self, id: &str) -> Res<ArtistFull> {
+        let page = Optional::default();
         let part = |path: &str| self.get_raw(&format!("/artists/{id}/{path}"));
-        let block = |name: &str| optional(part(&format!("blocks/{name}"))).map(|v| cards(&v));
+        let block = |name: &str| page.part(part(&format!("blocks/{name}"))).map(|v| cards(&v));
         // Блоки друг от друга не зависят: страница ждёт самый долгий из них, а не все по очереди.
         let (info, tracks, fam, [studio, albums, playlists, compilations, similar], release) = std::thread::scope(|sc| {
-            let tracks = sc.spawn(|| optional(part("tracks")));
-            let fam = sc.spawn(|| optional(part("familiar-you/info?withWaveInfo=true&withCollectionInfo=true")));
+            let tracks = sc.spawn(|| page.part(part("tracks")));
+            let fam = sc.spawn(|| page.part(part("familiar-you/info?withWaveInfo=true&withCollectionInfo=true")));
             let blocks = ["artist-studio-albums", "artist-albums", "artist-playlists", "artist-compilations", "similar-artists"]
                 .map(|name| sc.spawn(move || block(name)));
-            let release = sc.spawn(|| optional(part("blocks/artist-release")).map(|v| release_card(&v)));
+            let release = sc.spawn(|| page.part(part("blocks/artist-release")).map(|v| release_card(&v)));
             (part("info"), joined(tracks), joined(fam), blocks.map(joined), joined(release))
         });
         let (info, tracks, fam, release) = (info?, tracks?, fam?, release?);
@@ -160,6 +162,7 @@ impl Api {
             compilations,
             similar,
             release,
+            unsure: page.is_unsure(),
         })
     }
 

@@ -302,12 +302,29 @@ pub fn for_screen(err: &str) -> &str {
     }
 }
 
-/// Необязательная часть страницы: отказ сервера оставляет её пустой, а обрыв сети нет.
+/// Необязательные части одной страницы: отказ сервера оставляет их пустыми, а обрыв сети нет.
 /// Иначе страница без половины блоков сошла бы за настоящую.
-pub(super) fn optional(reply: Res<Value>) -> Res<Value> {
-    match reply {
-        Err(e) if is_network_error(&e) => Err(e),
-        reply => Ok(reply.unwrap_or_default()),
+#[derive(Default)]
+pub(super) struct Optional(std::sync::atomic::AtomicBool);
+
+impl Optional {
+    pub(super) fn part(&self, reply: Res<Value>) -> Res<Value> {
+        match reply {
+            Err(e) if is_network_error(&e) => Err(e),
+            Err(e) => {
+                if is_temporary(&e) {
+                    crate::config::log(format!("часть страницы: {e}"));
+                    self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                Ok(Value::default())
+            }
+            reply => reply,
+        }
+    }
+
+    /// Чего-то нет только сейчас: позже сервер это отдаст.
+    pub(super) fn is_unsure(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -959,7 +976,11 @@ mod tests {
 
     #[test]
     fn lost_network_is_not_an_empty_page() {
-        assert!(optional(Err("сеть: обрыв".into())).is_err());
-        assert_eq!(optional(Err("HTTP 404 Not Found: ".into())), Ok(Value::Null));
+        let page = Optional::default();
+        assert!(page.part(Err("сеть: обрыв".into())).is_err());
+        assert_eq!(page.part(Err("HTTP 404 Not Found: ".into())), Ok(Value::Null));
+        assert!(!page.is_unsure(), "404 не пройдёт и через минуту");
+        assert_eq!(page.part(Err("HTTP 502 Bad Gateway: ".into())), Ok(Value::Null));
+        assert!(page.is_unsure());
     }
 }
