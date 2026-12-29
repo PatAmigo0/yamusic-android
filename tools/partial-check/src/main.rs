@@ -6,7 +6,7 @@
 //! `bench-wave` движение волны, `bench-player` открытый плеер.
 use i_slint_core::partial_renderer::DirtyRegion;
 use i_slint_core::renderer::DrawOutcome;
-use i_slint_renderer_skia::{SkiaRenderer, SkiaSharedContext, Surface};
+use i_slint_renderer_skia::{DiscardableImage, Pixels, SkiaRenderer, SkiaSharedContext, Surface};
 use slint::platform::{Platform, PlatformError, PointerEventButton, Renderer, WindowAdapter, WindowEvent};
 use slint::{ComponentHandle, Image, LogicalPosition, Model, ModelRc, PhysicalSize, SharedString, VecModel, Window};
 use std::cell::{Cell, RefCell};
@@ -229,13 +229,34 @@ fn window(partial: bool, size: PhysicalSize) -> (App, Rc<Adapter>) {
 }
 
 fn picture(n: u64) -> Image { picture_of(n, 48) }
+/// Every other one keeps no pixels, as covers in the app.
 fn picture_of(n: u64, side: u32) -> Image {
+    if n % 2 == 1 { return Image::from_rgba8(pixels_of(n, side)); }
+    DiscardableImage::image(pixels_of(n, side), Arc::new(move || Some(pixels_of(n, side))))
+}
+fn pixels_of(n: u64, side: u32) -> Pixels {
     let mut buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(side, side);
     for (i, px) in buffer.make_mut_slice().iter_mut().enumerate() {
         let (x, y) = (i as u64 % side as u64, i as u64 / side as u64);
         *px = slint::Rgba8Pixel { r: (n * 67 + x * 3) as u8, g: (n * 131 + y * 4) as u8, b: (n * 29 + x + y) as u8, a: 255 };
     }
-    Image::from_rgba8(buffer)
+    buffer
+}
+
+thread_local!(static LOST: RefCell<Vec<Image>> = const { RefCell::new(Vec::new()) });
+
+/// Textures hardly fit, so that pictures are lost and made again all the time.
+fn lose_pictures() {
+    i_slint_renderer_skia::set_texture_budget(30_000);
+    i_slint_renderer_skia::set_image_remaker(|image| LOST.with_borrow_mut(|lost| lost.push(image)));
+}
+
+/// What the threads of the app do.
+fn remake_pictures() {
+    for image in LOST.take() {
+        let picture = DiscardableImage::of(&image).unwrap();
+        picture.put((picture.maker())());
+    }
 }
 
 const WORDS: [&str; 9] = ["Трек", "Очень длинное название, которое не влезет в строку никогда", "Йод", "fjord Ägypten", "Группа и друзья", "", "Волна", "Концерт 12", "Q̂j"];
@@ -363,6 +384,7 @@ fn save(name: &str, size: PhysicalSize, data: &[u8]) { image::save_buffer(name, 
 
 /// Both windows draw at the same moments: a list guesses its height from the rows it has drawn.
 fn draw(a: &Adapter, b: &Adapter) {
+    remake_pictures();
     let (x, y) = (a.dirty.take(), b.dirty.take());
     if x || y || a.window.has_active_animations() || b.window.has_active_animations() {
         a.renderer.render().unwrap();
@@ -527,6 +549,7 @@ fn main() {
     let args: Vec<u64> = std::env::args().skip(1).map(|a| a.parse().unwrap()).collect();
     let (first, seeds, steps) = (args[0], args[1], args[2]);
     slint::platform::set_platform(Box::new(Host)).unwrap();
+    lose_pictures();
     let pics: Vec<_> = (0..8).map(picture).collect();
     let mut ms = (0., 0.);
     let (mut bad, mut drift, mut late, mut frames, mut repainted, mut partial) = (0, 0, 0, 0u64, 0., 0u64);
@@ -623,4 +646,24 @@ fn main() {
     }
     if std::env::var_os("GL").is_some() { println!("   window thread: {:.2} ms per partial frame, {:.2} ms per whole one", ms.0 / frames as f64, ms.1 / frames as f64); }
     println!("sum {bad} {frames} {partial} {repainted} {late} {drift}");
+}
+
+#[cfg(test)]
+#[test]
+fn a_lost_picture_is_asked_for_once_and_drawn_when_it_comes() {
+    use i_slint_core::properties::PropertyTracker;
+    lose_pictures();
+    let image = picture(0);
+    let picture = DiscardableImage::of(&image).unwrap();
+    assert!(picture.take_pixels(&image).is_some() && !picture.is_ready());
+
+    let drawing = Box::pin(PropertyTracker::<false, ()>::default());
+    assert!(drawing.as_ref().evaluate(|| picture.take_pixels(&image)).is_none());
+    assert!(picture.take_pixels(&image).is_none());
+    assert_eq!(LOST.with_borrow(|lost| lost.len()), 1);
+    assert!(!drawing.is_dirty());
+
+    remake_pictures();
+    assert!(drawing.is_dirty() && picture.is_ready());
+    assert!(picture.take_pixels(&image).is_some());
 }
