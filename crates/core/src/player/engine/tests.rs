@@ -506,6 +506,7 @@ fn explicit_filter_survives_repeat_and_previous() {
 
 #[test]
 fn pause_releases_the_playback_stream() {
+    let _card = crate::audio::output::sound_card();
     let mut engine = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
     let Some(before) = crate::audio::output::our_playback_streams() else { return };
     if !engine.ensure_audio() {
@@ -539,6 +540,7 @@ fn wave_rejects_list_repeat() {
 
 #[test]
 fn failed_output_keeps_the_track_and_play_opens_it_again() {
+    let _card = crate::audio::output::sound_card();
     let mut engine = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
     let track = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "Track", "durationMs": 120000})).unwrap();
     engine.q.current = Some(track);

@@ -309,6 +309,13 @@ fn peak_hold_rounds_overs_instead_of_sitting_on_the_i16_rail() {
     assert_eq!(sample(-1.2), -sample(1.2));
 }
 
+/// Потоки PipeWire считаются на весь процесс, поэтому тесты открывают звуковую карту по очереди.
+#[cfg(test)]
+pub(crate) fn sound_card() -> std::sync::MutexGuard<'static, ()> {
+    static CARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    CARD.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Сколько потоков воспроизведения PipeWire держит за этим процессом.
 #[cfg(test)]
 pub(crate) fn our_playback_streams() -> Option<usize> {
@@ -326,6 +333,7 @@ pub(crate) fn our_playback_streams() -> Option<usize> {
 #[test]
 fn dropping_the_output_releases_the_device() {
     use rodio::cpal::traits::HostTrait;
+    let _card = sound_card();
     let Some(before) = our_playback_streams() else { return };
     let Some(dev) = cpal::default_host().default_output_device() else { return };
     let Ok(out) = Output::open(&dev) else { return };
