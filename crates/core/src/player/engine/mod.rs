@@ -471,9 +471,10 @@ impl Engine {
             Msg::Claimed { res, done, .. } => {
                 match res {
                     Ok(Some(r)) => {
-                        if self.apply_resume(r, false) {
-                            self.ynison.remote_load = None;
+                        if !self.apply_resume(r, false) {
+                            return done(Err("этот трек здесь не включить".into()));
                         }
+                        self.ynison.remote_load = None;
                     }
                     _ => self.resume(),
                 }

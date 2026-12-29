@@ -319,6 +319,10 @@ impl Engine {
         if let Some(s) = self.sink() {
             s.clear();
         }
+        // Тишина прослушиванием не считается.
+        if let Some(l) = &mut self.wave.listen {
+            l.stop();
+        }
         self.fading = None;
         self.loaded = false;
         self.held_pos = None;

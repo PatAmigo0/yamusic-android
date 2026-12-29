@@ -144,7 +144,7 @@ fn group(it: &Value) -> Group {
         "wave" => {
             let w = fm.get("wave").unwrap_or(&Value::Null);
             g.kind = Kind::Wave;
-            g.target = c.pointer("/data/itemId/seeds/0").and_then(|s| s.as_str()).unwrap_or(crate::api::WAVE).to_string();
+            g.target = format!("station:{}", c.pointer("/data/itemId/seeds/0").and_then(|s| s.as_str()).unwrap_or(crate::api::WAVE));
             g.title = Some(str_of(w, "title")).filter(|t| !t.is_empty()).unwrap_or_else(|| "Моя волна".into());
             g.subtitle = Some(str_of(w, "header")).filter(|t| !t.is_empty()).unwrap_or_else(|| "Моя волна".into());
             g.cover = fm.get("simpleWaveForegroundImageUrl").and_then(|u| u.as_str()).map(String::from);

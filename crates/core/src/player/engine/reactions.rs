@@ -66,7 +66,13 @@ impl Engine {
 
     pub(super) fn write_reaction(&mut self, track: &Track, kind: Reaction, remove: bool, done: Option<LikeCompleted>) {
         // Пока сервер не назвал аккаунт, отметку некуда записать.
-        let (Some(api), false) = (self.api.clone(), self.uid.is_empty()) else { return };
+        let (Some(api), false) = (self.api.clone(), self.uid.is_empty()) else {
+            let refused = Err("нет связи с сервером".to_string());
+            if let Some(done) = done {
+                done(track, !remove, &refused);
+            }
+            return self.error("Отметка не сохранилась: нет связи с сервером");
+        };
         let old = if self.likes.lock().unwrap().contains(&track.id) {
             Some(Reaction::Like)
         } else if self.dislikes.lock().unwrap().contains(&track.id) {

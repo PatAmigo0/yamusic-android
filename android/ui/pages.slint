@@ -1746,6 +1746,8 @@ export component PageView inherits Rectangle {
         y: 0;
         height: root.bar-y + root.bar-h;
         background: root.solid ? T.bg : transparent;
+        // Под непрозрачной шапкой лежат кнопки прокрученной страницы.
+        TouchArea { enabled: root.solid; }
     }
     if !root.page.search: Text {
         x: root.page.root ? 16px : 64px;

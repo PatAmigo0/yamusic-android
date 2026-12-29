@@ -865,3 +865,26 @@ fn restored_list_ends_with_the_wave() {
     assert_eq!(q.pop_next().0.unwrap().id, "2");
     assert!(matches!(q.pop_next(), (None, Some(Source::Wave))));
 }
+
+#[test]
+fn wave_picked_on_pause_does_not_revive_the_old_track() {
+    let mut e = engine_with(&[1, 2]);
+    e.api = Some(Api::local_server("http://127.0.0.1:1".into()));
+    e.current_buf = Some(Buf::from_bytes(include_bytes!("../../../tests/fixtures/silence.mp3")));
+    (e.loaded, e.paused, e.held_pos) = (true, true, Some(40.0));
+    e.cmd(Cmd::Wave(Source::Wave));
+    e.cmd(Cmd::Resume);
+    assert!(!e.paused && !e.loaded && e.q.current.is_none() && e.current_buf.is_none());
+    assert_eq!(e.q.history.last().unwrap().id, "1");
+    assert!(e.sh().loading && e.wave.fetching);
+}
+
+#[test]
+fn waiting_for_the_network_closes_the_output() {
+    let mut e = engine_with(&[1]);
+    let (out, _samples) = Output::for_test();
+    let sink = out.sink();
+    e.audio = Some((out, sink));
+    e.on_load_error(format!("{} обрыв", loading::NETWORK));
+    assert!(e.audio.is_none() && e.load_retry.due().is_some() && !e.paused);
+}

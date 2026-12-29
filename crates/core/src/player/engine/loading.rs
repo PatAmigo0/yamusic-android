@@ -248,6 +248,8 @@ impl Engine {
             self.error("Нет сети. Музыка продолжится, когда она появится");
         }
         self.stop_audio();
+        // Ждать можно и десять минут: открытый выход всё это время будил бы процессор.
+        self.release_output();
         self.load_retry.schedule(network_pause);
         self.sh().loading = true;
         true

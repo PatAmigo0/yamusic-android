@@ -15,10 +15,27 @@ impl Engine {
         self.clear_queue();
         self.q.list = None;
         self.set_source(src);
+        // Стоявший на паузе трек под новой волной не оживает: ждём её треков.
+        if self.paused || !self.loaded {
+            self.drop_current();
+        }
         self.feedback("radioStarted", None, None);
         if fetch {
             self.fetch_batch_with(true);
         }
+    }
+
+    fn drop_current(&mut self) {
+        self.q.push_current_to_history();
+        self.load_retry.reset();
+        self.resume_at = None;
+        self.gen += 1;
+        self.stop_audio();
+        self.release_output();
+        self.current_buf = None;
+        let mut s = self.sh();
+        s.track = None;
+        s.loading = true;
     }
 
     pub(super) fn fetch_batch(&mut self) {
@@ -247,8 +264,11 @@ impl Engine {
             self.cmd(Cmd::Seek(0.0));
             return;
         }
+        let current = self.q.current.clone();
         if let Some(p) = self.q.pop_prev() {
             self.resume_at = None;
+            // Позицию и прогресс запоминают у трека, с которого уходят.
+            self.q.current = current;
             self.end_current(Some("skip"), false, "back_skip");
             self.stop_audio();
             self.q.current = Some(p);

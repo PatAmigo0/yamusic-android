@@ -816,7 +816,9 @@ export component TimerSheet inherits Sheet {
         x: parent.width - 68px;
         y: 112px;
         on: root.end-of-track;
+        opacity: Now.timer-on ? 0.4 : 1;
         TouchArea {
+            enabled: !Now.timer-on;
             clicked => { root.end-of-track = !root.end-of-track; }
         }
     }

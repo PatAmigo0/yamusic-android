@@ -11,6 +11,7 @@ pub(super) fn search_edited(text: String, delay: Duration) {
             s.search_timer.stop();
             if let Some(e) = s.stack.last_mut().filter(|e| e.key == Key::Search) {
                 e.data = s.cache.get(&Key::Search);
+                e.found.clear();
                 e.error.clear();
                 // Подсказок в памяти нет: не пришли сразу или уже забылись.
                 let missing = e.data.is_none().then_some(e.id);
@@ -25,7 +26,7 @@ pub(super) fn search_edited(text: String, delay: Duration) {
         let run = move || {
             let (api, text) = (api.clone(), text.clone());
             std::thread::spawn(move || {
-                let res = fetch(&api, "", &Key::Results(text));
+                let res = fetch(&api, "", &Key::Results(text.clone()));
                 let _ = slint::invoke_from_event_loop(move || {
                     with_session(session, |s| {
                         if s.search_seq != seq {
@@ -35,6 +36,7 @@ pub(super) fn search_edited(text: String, delay: Duration) {
                         match res {
                             Ok(d) => {
                                 e.data = Some(Rc::new(d));
+                                e.found = text;
                                 e.error.clear();
                             }
                             Err(err) => {

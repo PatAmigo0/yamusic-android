@@ -249,7 +249,9 @@ pub(super) fn open_target(target: &str, title: &str) {
         }
         "station" => {
             with(|s| {
-                s.player.send(Cmd::Wave(Source::Seed { station: arg.into(), header: "Моя волна".into(), title: title.into() }));
+                let own = arg == api::WAVE;
+                let source = if own { Source::Wave } else { Source::Seed { station: arg.into(), header: "Моя волна".into(), title: title.into() } };
+                s.player.send(Cmd::Wave(source));
                 s.player.send(Cmd::Resume);
             });
             return;

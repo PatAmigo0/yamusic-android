@@ -65,8 +65,24 @@ pub(super) fn menu_action(n: i32) {
             player.send(Cmd::Resume);
         }
         1 => {
-            let liked = !player.is_liked(&t.id);
-            player.send(Cmd::LikeTrack(t, None));
+            let was = (player.is_liked(&t.id), player.is_disliked(&t.id));
+            let (liked, session) = (!was.0, Session::now());
+            // Меню остаётся открытым: отказ сервера должен быть виден и в нём.
+            let done = move |t: &Track, _: bool, res: &api::Res<()>| {
+                let id = t.id.clone();
+                if res.is_err() {
+                    session.post(move || {
+                        with(|s| {
+                            if let Some(ui) = s.ui.upgrade().filter(|_| s.menu_track.as_ref().is_some_and(|t| t.id == id)) {
+                                let pages = ui.global::<Pages>();
+                                pages.set_menu_liked(was.0);
+                                pages.set_menu_disliked(was.1);
+                            }
+                        });
+                    });
+                }
+            };
+            player.send(Cmd::LikeTrack(t, Some(Box::new(done))));
             with(|s| {
                 if let Some(ui) = s.ui.upgrade() {
                     let pages = ui.global::<Pages>();
@@ -225,10 +241,10 @@ pub(super) fn action(b: usize, n: i32) {
                     s.open(key);
                 }
             }
-            (2, _) if d.is_playing(&s.player.state()) => s.player.send(Cmd::PlayPause),
+            (2, _) if d.is_playing(&s.player.state(), &s.list_source()) => s.player.send(Cmd::PlayPause),
             (7, _) => {
                 let now = s.player.state();
-                if d.is_playing(&now) {
+                if d.is_playing(&now, &s.list_source()) {
                     return s.player.send(Cmd::Shuffle(!now.shuffle));
                 }
                 let tracks = d.tracks().to_vec();

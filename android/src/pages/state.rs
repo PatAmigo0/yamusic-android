@@ -10,6 +10,8 @@ pub(super) struct Entry {
     pub(super) scroll: f32,
     /// Что набрано, если это поиск: таких страниц в стеке бывает несколько.
     pub(super) query: SharedString,
+    /// На какой запрос отвечает то, что на экране.
+    pub(super) found: String,
     /// Лайк, поставленный на этой странице: ответ, запрошенный до него, его не отменяет.
     pub(super) liked: Option<bool>,
     /// Последняя правка страницы, в тех же номерах, что `id`.
@@ -118,7 +120,7 @@ impl St {
         let is_fresh = self.cache.is_fresh(&key);
         let shown = self.cache.get(&key).or_else(|| self.saved.remove(&key).map(Rc::new));
         let is_shown = shown.is_some();
-        self.stack.push(Entry { id, key: key.clone(), data: shown, error: String::new(), scroll: 0.0, query: SharedString::default(), liked: self.likes.shown(&key), edited: id, blocks: Rc::new(VecModel::default()), parts: Vec::new() });
+        self.stack.push(Entry { id, key: key.clone(), data: shown, error: String::new(), scroll: 0.0, query: SharedString::default(), found: String::new(), liked: self.likes.shown(&key), edited: id, blocks: Rc::new(VecModel::default()), parts: Vec::new() });
         self.show();
         if !is_fresh {
             self.request(id, key, is_shown);
@@ -256,7 +258,7 @@ impl St {
     /// Играет ли открытая страница: на кнопке «Слушать» тогда пауза.
     pub(super) fn sync_here(&self, now: &Shared) {
         let Some(ui) = self.ui.upgrade() else { return };
-        let here = self.top().and_then(|e| e.data.as_ref()).is_some_and(|d| d.is_playing(now));
+        let here = self.top().and_then(|e| e.data.as_ref()).is_some_and(|d| d.is_playing(now, &self.list_source()));
         ui.global::<Pages>().set_here(here);
     }
 
@@ -264,8 +266,14 @@ impl St {
     pub(super) fn restore_query(&mut self) {
         self.search_seq += 1;
         let Some((ui, e)) = self.ui.upgrade().zip(self.stack.last()) else { return };
-        if e.key == Key::Search {
-            ui.global::<Pages>().set_query(e.query.clone());
+        if e.key != Key::Search {
+            return;
+        }
+        ui.global::<Pages>().set_query(e.query.clone());
+        let query = e.query.trim().to_string();
+        // Ушли раньше, чем нашлось: на экране ответ на прежний запрос.
+        if e.found != query && !query.is_empty() {
+            let _ = slint::invoke_from_event_loop(move || search_edited(query, Duration::ZERO));
         }
     }
 

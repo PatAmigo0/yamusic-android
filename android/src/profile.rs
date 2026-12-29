@@ -1,6 +1,7 @@
 //! Профиль и настройки.
 
 use crate::{original, sys, App, Prof, T};
+use crate::session::Session;
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedPixelBuffer, SharedString, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -121,10 +122,17 @@ pub fn bind(ui: &App, player: &Player) {
         let on = ui.global::<Prof>().get_less_ai();
         api::LESS_AI.store(on, Relaxed);
         let Some(api) = API.with(|a| a.borrow().clone()) else { return };
-        std::thread::spawn(move || {
-            if let Err(e) = api.set_account_setting("aiContentReductionEnabled", if on { "true" } else { "false" }) {
-                log(format!("меньше ИИ: {e}"));
-            }
+        let (weak, session) = (ui.as_weak(), Session::now());
+        crate::session::in_order(move || {
+            let Err(e) = api.set_account_setting("aiContentReductionEnabled", if on { "true" } else { "false" }) else { return };
+            log(format!("меньше ИИ: {e}"));
+            session.post(move || {
+                // Переключили ещё раз: решит ответ на последний запрос.
+                let Some(ui) = weak.upgrade().filter(|ui| ui.global::<Prof>().get_less_ai() == on) else { return };
+                api::LESS_AI.store(!on, Relaxed);
+                ui.global::<Prof>().set_less_ai(!on);
+                crate::toast("Настройка не сохранилась");
+            });
         });
     });
 
@@ -205,37 +213,46 @@ pub fn bind(ui: &App, player: &Player) {
 pub fn start(ui: &App, api: Arc<Api>) {
     API.with(|a| *a.borrow_mut() = Some(api.clone()));
     let weak = ui.as_weak();
-    let session = crate::session::Session::now();
+    let session = Session::now();
     std::thread::spawn(move || {
-        let about = api.about();
-        let login = api.account().map(|a| a.login).unwrap_or_default();
-        let less_ai = api.account_settings().ok().and_then(|v| v.get("aiContentReductionEnabled").and_then(|b| b.as_bool()));
-        session.post(move || {
-            let Some(ui) = weak.upgrade() else { return };
-            let p = ui.global::<Prof>();
-            p.set_login(login.into());
-            if let Some(on) = less_ai {
-                api::LESS_AI.store(on, Relaxed);
-                p.set_less_ai(on);
+        crate::online::retry(|_| {
+            if !session.is_current() {
+                return true;
             }
-            match about {
-                Ok((name, avatar)) => {
-                    p.set_name(name.into());
-                    if let Some(url) = avatar {
-                        let url = url.replace("islands-retina-50", "islands-200");
-                        let weak = ui.as_weak();
-                        crate::IMAGES.with(|i| {
-                            i.get(&url, 160, move |img| {
-                                if let Some(ui) = weak.upgrade().filter(|_| session.is_current()) {
-                                    ui.global::<Prof>().set_avatar(img.clone());
-                                }
-                            })
-                        });
-                    }
+            let about = api.about().inspect_err(|e| log(format!("профиль: {e}"))).ok();
+            let login = api.account().ok().map(|a| a.login);
+            let settings = api.account_settings().ok();
+            let ready = about.is_some() && login.is_some() && settings.is_some();
+            let weak = weak.clone();
+            session.post(move || {
+                let Some(ui) = weak.upgrade() else { return };
+                let p = ui.global::<Prof>();
+                if let Some(login) = login {
+                    p.set_login(login.into());
                 }
-                Err(e) => log(format!("профиль: {e}")),
+                if let Some(on) = settings.and_then(|v| v.get("aiContentReductionEnabled").and_then(|b| b.as_bool())) {
+                    api::LESS_AI.store(on, Relaxed);
+                    p.set_less_ai(on);
+                }
+                if let Some((name, avatar)) = about {
+                    p.set_name(name.into());
+                    show_avatar(&ui, avatar, session);
+                }
+            });
+            ready
+        })
+    });
+}
+
+fn show_avatar(ui: &App, url: Option<String>, session: Session) {
+    let Some(url) = url else { return };
+    let (url, weak) = (url.replace("islands-retina-50", "islands-200"), ui.as_weak());
+    crate::IMAGES.with(|i| {
+        i.get(&url, 160, move |img| {
+            if let Some(ui) = weak.upgrade().filter(|_| session.is_current()) {
+                ui.global::<Prof>().set_avatar(img.clone());
             }
-        });
+        })
     });
 }
 

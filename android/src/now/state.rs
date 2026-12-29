@@ -30,6 +30,7 @@ pub(super) struct State {
     pub(super) devices: Vec<api::ynison::Device>,
     pub(super) devices_seq: u64,
     pub(super) playlists_seq: u64,
+    pub(super) playlists_failed: bool,
     pub(super) changed_at: Option<Instant>,
     /// Подробности о треке, пока его, может быть, пролистывают.
     pub(super) details: slint::Timer,
@@ -64,6 +65,9 @@ pub(super) fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
     NOW.with(|n| n.borrow_mut().as_mut().map(f))
 }
 
+/// Так в журнале и в `deliver` зовётся текст песни.
+pub(super) const LYRICS: &str = "текст песни";
+
 /// Ответ из фонового потока: применить, только если трек всё ещё тот же.
 pub(super) fn deliver<T: Send + 'static>(session: Session, id: String, res: api::Res<T>, what: &'static str, f: impl FnOnce(&mut State, &App, T) + Send + 'static) {
     session.post(move || {
@@ -76,7 +80,7 @@ pub(super) fn deliver<T: Send + 'static>(session: Session, id: String, res: api:
             Ok(_) => {}
             Err(e) => {
                 log(format!("{what}: {e}"));
-                s.details_missing(&id);
+                s.details_missing(&id, what);
             }
         });
     });
@@ -127,6 +131,7 @@ pub fn start(ui: &App, api: Arc<Api>, images: Images) {
             devices: Vec::new(),
             devices_seq: 0,
             playlists_seq: 0,
+            playlists_failed: false,
             changed_at: None,
             details: slint::Timer::default(),
             details_failed: false,

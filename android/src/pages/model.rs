@@ -146,15 +146,16 @@ impl PageData {
         blocks.filter(|b| matches!(b.kind, TRACKS | NUMBERED)).map(|b| b.tracks.as_slice()).next().unwrap_or_default()
     }
 
-    /// Играет трек с этой страницы, у исполнителя — его волна.
-    pub(super) fn is_playing(&self, now: &Shared) -> bool {
+    /// Играет ли сама страница, у исполнителя — его волна. `list`: чем назовётся очередь, начатая с неё.
+    pub(super) fn is_playing(&self, now: &Shared, list: &(ListKind, String, String)) -> bool {
         if now.track.is_none() { return false; }
         match &self.entity {
             Entity::Artist(id) => matches!(&now.source, Source::Seed { station, .. } if station.strip_prefix("artist:") == Some(id)),
             Entity::Playlist(owner, playlist) => matches!(&now.source, Source::List { kind: ListKind::Playlist, id, .. }
                 if id.split_once(':') == Some((owner.as_str(), playlist.as_str()))),
             Entity::Album(album) => matches!(&now.source, Source::List { kind: ListKind::Album, id, .. } if id == album),
-            Entity::None => now.track.as_ref().is_some_and(|now| self.tracks().iter().any(|t| t.id == now.id)),
+            // Тот же трек мог прийти и из волны: сравниваем очередь, а не его.
+            Entity::None => matches!(&now.source, Source::List { kind, id, title } if (kind, id) == (&list.0, &list.1) && (*kind != ListKind::Tracks || *title == list.2)),
         }
     }
 
@@ -182,8 +183,20 @@ pub(super) fn playlist_header_toggles_only_its_own_queue() {
         (ListKind::Album, "10:2", false),
     ] {
         now.source = Source::List { kind, id: id.into(), title: page.title.clone() };
-        assert_eq!(page.is_playing(&now), expected);
+        assert_eq!(page.is_playing(&now, &(ListKind::Tracks, String::new(), String::new())), expected);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn liked_tracks_do_not_answer_for_the_wave() {
+    let track = api::parse_track(&serde_json::json!({"id": 7, "title": "track"})).unwrap();
+    let page = PageData::new("Мне нравится", vec![Block::tracks("", vec![track.clone()])]);
+    let list = (ListKind::Likes, "likes".to_string(), page.title.clone());
+    let mut now = Shared { track: Some(track), ..Default::default() };
+    assert!(!page.is_playing(&now, &list));
+    now.source = Source::List { kind: ListKind::Likes, id: "likes".into(), title: page.title.clone() };
+    assert!(page.is_playing(&now, &list));
 }
 
 #[cfg(test)]

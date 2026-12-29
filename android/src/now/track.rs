@@ -67,20 +67,22 @@ pub fn online() {
         if s.details_failed {
             s.load_details();
         }
+        if s.playlists_failed {
+            account::load_playlists(s);
+        }
     });
 }
 
 impl State {
     /// Подробности о треке `id` не пришли. Пустой экран текста открывать незачем.
-    pub(super) fn details_missing(&mut self, id: &str) {
+    pub(super) fn details_missing(&mut self, id: &str, what: &str) {
         if self.track.as_ref().is_none_or(|t| t.id != id) {
             return;
         }
         self.details_failed = true;
         let Some(ui) = self.ui.upgrade() else { return };
-        let now = ui.global::<Now>();
-        if now.get_lyrics().row_count() == 0 {
-            now.set_has_lyrics(false);
+        if what == LYRICS {
+            ui.global::<Now>().set_has_lyrics(false);
         }
     }
 
@@ -112,7 +114,7 @@ impl State {
             let (api, id) = (self.api.clone(), t.id.clone());
             std::thread::spawn(move || {
                 let res = api.lyrics(&id);
-                deliver(session, id, res, "текст песни", |s, ui, l| {
+                deliver(session, id, res, LYRICS, |s, ui, l| {
                     let lines: Vec<slint::SharedString> = if l.synced.is_empty() {
                         l.text.iter().map(|x| x.as_str().into()).collect()
                     } else {
@@ -122,6 +124,13 @@ impl State {
                     let now = ui.global::<Now>();
                     now.set_has_lyrics(!lines.is_empty());
                     now.set_lyrics(ModelRc::new(VecModel::from(lines)));
+                    // На паузе опроса плеера нет, а поющуюся строку показать надо.
+                    let weak = s.ui.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.invoke_refresh();
+                        }
+                    });
                 });
             });
         }

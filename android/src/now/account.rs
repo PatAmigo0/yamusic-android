@@ -46,6 +46,7 @@ fn load_marks(api: Arc<Api>, uid: String) {
 
 pub(super) fn load_playlists(s: &mut State) {
     s.playlists_seq += 1;
+    s.playlists_failed = false;
     let seq = s.playlists_seq;
     let (api, uid, session) = (s.api.clone(), s.uid.clone(), Session::now());
     std::thread::spawn(move || {
@@ -55,7 +56,10 @@ pub(super) fn load_playlists(s: &mut State) {
                 // После добавления в плейлист список просят снова: старый ответ мог опоздать.
                 Ok(_) if s.playlists_seq != seq => {}
                 Ok(list) => s.set_playlists(list),
-                Err(e) => log(format!("плейлисты: {e}")),
+                Err(e) => {
+                    log(format!("плейлисты: {e}"));
+                    s.playlists_failed = true;
+                }
             });
         });
     });
