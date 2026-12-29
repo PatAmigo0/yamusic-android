@@ -1,16 +1,61 @@
 //! Загрузка треков: скачивание, префетч следующего и запуск загруженного.
 
+use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::api::{adaptive, Api, Res, StreamUrl, Track};
 use crate::audio::decode::Decoded;
-use crate::audio::stream::Buf;
+use crate::audio::stream::{Buf, Interrupt};
 use crate::config::log;
 use crate::player::{Audio, Msg, PrefetchKey, Repeat};
 
 use super::output::NO_OUTPUT;
 use super::Engine;
+
+#[derive(Default)]
+struct CancelState {
+    cancelled: bool,
+    buf: Option<Weak<Buf>>,
+    interrupt: Option<Interrupt>,
+}
+
+/// Отмена фонового открытия трека: будит `Buf::download` и прерывает чтение в `Decoded::of_reader`.
+#[derive(Clone, Default)]
+pub(super) struct Cancel(Arc<Mutex<CancelState>>);
+
+impl Cancel {
+    pub(super) fn cancel(&self) {
+        let (buf, interrupt) = {
+            let mut st = self.0.lock().unwrap();
+            st.cancelled = true;
+            (st.buf.take().and_then(|b| b.upgrade()), st.interrupt.take())
+        };
+        if let Some(buf) = buf {
+            buf.abandon();
+        }
+        if let Some(interrupt) = interrupt {
+            interrupt.close();
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.0.lock().unwrap().cancelled
+    }
+
+    fn attach(&self, buf: &Arc<Buf>, interrupt: Interrupt) -> bool {
+        let mut st = self.0.lock().unwrap();
+        if st.cancelled {
+            drop(st);
+            buf.abandon();
+            interrupt.close();
+            return false;
+        }
+        st.buf = Some(Arc::downgrade(buf));
+        st.interrupt = Some(interrupt);
+        true
+    }
+}
 
 /// Как часто проверять, не стала ли сеть лимитной.
 const METERED_EVERY: Duration = Duration::from_secs(5);
@@ -38,29 +83,53 @@ pub(super) fn prefetch_pause(tries: u32) -> Duration {
     Duration::from_secs((5 << tries.min(5)).min(120))
 }
 
-pub(super) fn load_track(api: &Api, t: &Track, quality: u8) -> Res<Audio> {
+pub(super) fn load_track(api: &Api, t: &Track, quality: u8, cancel: &Cancel) -> Res<Audio> {
+    if cancel.is_cancelled() {
+        return Err("отменено".into());
+    }
     let link = api.stream_url(&t.id, quality)?;
     if !link.expects_flac() {
-        return open_track(api, t, link);
+        return open_track(api, t, link, cancel);
     }
-    open_track(api, t, link).or_else(|e| {
+    open_track(api, t, link, cancel).or_else(|e| {
+        if cancel.is_cancelled() {
+            return Err(e);
+        }
         log(format!("трек {}: FLAC не открылся ({e}), играет mp3", t.id));
-        open_track(api, t, api.mp3_url(&t.id, quality)?)
+        open_track(api, t, api.mp3_url(&t.id, quality)?, cancel)
     })
 }
 
-fn open_track(api: &Api, t: &Track, link: StreamUrl) -> Res<Audio> {
+fn open_track(api: &Api, t: &Track, link: StreamUrl, cancel: &Cancel) -> Res<Audio> {
+    if cancel.is_cancelled() {
+        return Err("отменено".into());
+    }
     let expect_flac = link.expects_flac();
     let (first, format) = (api.open_from(&link.url, 0)?, link.format.clone());
     let (again, id) = (api.clone(), t.id.clone());
     let buf = Buf::download(first, move |from| again.open_from(&again.stream_again(&id, &link)?, from))?;
-    let dec = Decoded::of(&buf, expect_flac).map_err(|e| format!("не удалось декодировать: {e}"))?;
+    let reader = buf.reader();
+    if !cancel.attach(&buf, reader.interrupt()) {
+        return Err("отменено".into());
+    }
+    let dec = Decoded::of_reader(reader, &buf, expect_flac).map_err(|e| format!("не удалось декодировать: {e}"))?;
+    if cancel.is_cancelled() {
+        buf.abandon();
+        return Err("отменено".into());
+    }
     Ok((buf, dec, format))
 }
 
 impl Engine {
+    pub(super) fn cancel_load(&mut self) {
+        if let Some(cancel) = self.load_cancel.take() {
+            cancel.cancel();
+        }
+    }
+
     pub(super) fn start_current(&mut self) {
         self.gen += 1;
+        self.cancel_load();
         self.loaded = false;
         self.load_retry.reset();
         self.ynison.seek_due = None;
@@ -90,8 +159,7 @@ impl Engine {
         if self.prefetching.as_ref().is_some_and(|key| key.matches(&t.id)) {
             return;
         }
-        self.prefetching = None;
-        self.abandon_prefetch();
+        self.drop_prefetch();
         // «Дальше» жмут несколько раз подряд: качать каждый пролистанный трек незачем.
         let hurried = self.started_at.replace(Instant::now()).is_some_and(|at| at.elapsed() < LEAFING);
         if hurried {
@@ -103,11 +171,14 @@ impl Engine {
 
     pub(super) fn start_download(&mut self) {
         let (Some(api), Some(t)) = (self.api.clone(), self.q.current.clone()) else { return };
+        self.cancel_load();
+        let cancel = Cancel::default();
+        self.load_cancel = Some(cancel.clone());
         let gen = self.gen;
         let tx = self.tx.clone();
         let quality = adaptive::resolve(crate::api::QUALITY.load(std::sync::atomic::Ordering::Relaxed));
         thread::spawn(move || {
-            let res = load_track(&api, &t, quality);
+            let res = load_track(&api, &t, quality, &cancel);
             let _ = tx.send(Msg::Audio { gen, res });
         });
     }
@@ -115,6 +186,9 @@ impl Engine {
     /// Забыть заранее взятый трек вместе с начатой загрузкой: очереди больше нет.
     pub(super) fn drop_prefetch(&mut self) {
         self.abandon_prefetch();
+        if let Some(cancel) = self.prefetch_cancel.take() {
+            cancel.cancel();
+        }
         self.prefetching = None;
         self.prefetch_request = self.prefetch_request.wrapping_add(1);
         self.prefetch_failed = None;
@@ -172,13 +246,18 @@ impl Engine {
         }
         let next = next.clone();
         self.abandon_prefetch();
+        if let Some(cancel) = self.prefetch_cancel.take() {
+            cancel.cancel();
+        }
         let level = adaptive::resolve(key.quality);
         self.prefetch_request = self.prefetch_request.wrapping_add(1);
         let request = self.prefetch_request;
         self.prefetching = Some(key.clone());
+        let cancel = Cancel::default();
+        self.prefetch_cancel = Some(cancel.clone());
         let tx = self.tx.clone();
         thread::spawn(move || {
-            let res = load_track(&api, &next, level).inspect(|(buf, ..)| buf.hold());
+            let res = load_track(&api, &next, level, &cancel).inspect(|(buf, ..)| buf.hold());
             let _ = tx.send(Msg::Prefetch { request, key, res });
         });
     }
@@ -243,15 +322,20 @@ impl Engine {
         if let Some(pos) = resume.filter(|&pos| pos > 0.0) {
             self.seek_to(pos);
         }
-        match self.ynison.remote_load.take() {
+        let saved = match self.ynison.remote_load.take() {
             Some((gen, changed)) if gen == self.gen && self.ynison.session.is_some() => {
                 if changed {
                     self.publish_status();
+                    true
+                } else {
+                    false
                 }
             }
             _ => self.publish_start(),
+        };
+        if !saved {
+            self.remember_place();
         }
-        self.remember_place();
         self.prefetch_next();
     }
 
@@ -356,5 +440,51 @@ impl Engine {
         self.release_output();
         self.paused = true;
         self.sh().loading = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    #[test]
+    fn cancelling_stalled_open_returns_promptly() {
+        let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = server.local_addr().unwrap();
+        let hold = thread::spawn(move || {
+            let (mut sock, _) = server.accept().unwrap();
+            let mut req = Vec::new();
+            let mut buf = [0u8; 256];
+            while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = sock.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                req.extend_from_slice(&buf[..n]);
+            }
+            sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n").unwrap();
+            sock.flush().unwrap();
+            thread::sleep(Duration::from_secs(2));
+        });
+        let api = Api::local_server(format!("http://{addr}"));
+        let first = api.open_from(&format!("http://{addr}/stalled.mp3"), 0).unwrap();
+        let buf = Buf::download(first, |_| Err("сеть: нет ответа".into())).unwrap();
+        let reader = buf.reader();
+        let cancel = Cancel::default();
+        assert!(cancel.attach(&buf, reader.interrupt()));
+        let cancel_bg = cancel.clone();
+        let trigger = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(60));
+            cancel_bg.cancel();
+        });
+        let started = Instant::now();
+        let res = Decoded::of_reader(reader, &buf, false);
+        assert!(res.is_err());
+        assert!(started.elapsed() < Duration::from_millis(500), "stalled open took {:?}", started.elapsed());
+        assert!(buf.is_abandoned());
+        trigger.join().unwrap();
+        drop(hold);
     }
 }

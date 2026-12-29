@@ -66,7 +66,7 @@ fn excellent_quality_opens_flac_and_falls_back_to_playable_mp3() {
             }
         });
         let track = crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id": 7, "title": "track"}).clone())).unwrap();
-        let (_, mut decoder, label) = load_track(&api, &track, 0).unwrap();
+        let (_, mut decoder, label) = load_track(&api, &track, 0, &super::loading::Cancel::default()).unwrap();
         assert_eq!(label, expected);
         assert!(decoder.next().is_some());
         let requests = worker.join().unwrap();

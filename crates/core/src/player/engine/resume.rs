@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
@@ -61,35 +61,59 @@ fn load_at(path: &Path) -> Option<Place> {
     serde_json::from_slice(&std::fs::read(path).ok()?).inspect_err(|e| log(format!("place.json: {e}"))).ok()
 }
 
-/// Все записи и удаление `place.json` идут через один замок: старый фоновый поток не затрёт свежий.
+/// Один фоновый поток и один замок на запись и удаление `place.json`: частые паузы и перемотки
+/// не плодят потоки, а старый снимок не затрёт свежий или удалённый файл.
 struct PlaceLock {
     writing: Mutex<()>,
     latest: AtomicU64,
+    pending: Mutex<Option<(u64, PathBuf, Place)>>,
+    wake: Condvar,
+    worker: OnceLock<()>,
 }
 
 impl PlaceLock {
     const fn new() -> Self {
-        Self { writing: Mutex::new(()), latest: AtomicU64::new(0) }
+        Self {
+            writing: Mutex::new(()),
+            latest: AtomicU64::new(0),
+            pending: Mutex::new(None),
+            wake: Condvar::new(),
+            worker: OnceLock::new(),
+        }
     }
 
-    fn save_later(&'static self, path: PathBuf, place: Place) -> std::thread::JoinHandle<()> {
+    fn save_later(&'static self, path: PathBuf, place: Place) {
+        self.worker.get_or_init(|| {
+            let _ = std::thread::Builder::new().name("place".into()).spawn(move || loop {
+                let task = {
+                    let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+                    while pending.is_none() {
+                        pending = self.wake.wait(pending).unwrap_or_else(PoisonError::into_inner);
+                    }
+                    pending.take().unwrap()
+                };
+                let (number, path, place) = task;
+                let _one = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+                if self.latest.load(Ordering::Relaxed) == number {
+                    save_at(&path, &place);
+                }
+            });
+        });
         let number = self.latest.fetch_add(1, Ordering::Relaxed) + 1;
-        std::thread::spawn(move || {
-            let _one = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
-            if self.latest.load(Ordering::Relaxed) == number {
-                save_at(&path, &place);
-            }
-        })
+        *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = Some((number, path, place));
+        self.wake.notify_one();
     }
 
     fn save_now(&self, path: &Path, place: &Place) {
         self.latest.fetch_add(1, Ordering::Relaxed);
+        *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = None;
         let _one = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
         save_at(path, place);
     }
 
     fn forget(&self, path: &Path) {
         self.latest.fetch_add(1, Ordering::Relaxed);
+        *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = None;
         let _one = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
         let _ = std::fs::remove_file(path);
     }
@@ -323,9 +347,9 @@ mod tests {
             e.place().unwrap()
         };
 
-        // Держим замок, пока старый поток встал в очередь, затем вызываем синхронную запись.
+        // Держим замок, пока старый снимок ждёт в очереди, затем вызываем синхронную запись.
         let guard = LOCK.writing.lock().unwrap();
-        let old = LOCK.save_later(file.clone(), make_place(10));
+        LOCK.save_later(file.clone(), make_place(10));
         let fresh_file = file.clone();
         let fresh_place = make_place(20);
         let sync_save = std::thread::spawn(move || LOCK.save_now(&fresh_file, &fresh_place));
@@ -333,23 +357,24 @@ mod tests {
             std::thread::yield_now();
         }
         drop(guard);
-        old.join().unwrap();
         sync_save.join().unwrap();
+        // Дождаться возможного пробуждения фонового потока: он увидит новый номер и пропустит запись.
+        drop(LOCK.writing.lock().unwrap());
         let kept = load_at(&file).unwrap();
         assert_eq!(kept.tracks[kept.index].id, "20");
 
-        // Та же гонка с выходом из аккаунта: старый поток не должен вернуть удалённый файл.
+        // Та же гонка с выходом из аккаунта: старый снимок не должен вернуть удалённый файл.
         let guard = LOCK.writing.lock().unwrap();
         let before_forget = LOCK.latest.load(Ordering::Relaxed);
-        let stale = LOCK.save_later(file.clone(), make_place(30));
+        LOCK.save_later(file.clone(), make_place(30));
         let del_file = file.clone();
         let forget = std::thread::spawn(move || LOCK.forget(&del_file));
         while LOCK.latest.load(Ordering::Relaxed) < before_forget + 2 {
             std::thread::yield_now();
         }
         drop(guard);
-        stale.join().unwrap();
         forget.join().unwrap();
+        drop(LOCK.writing.lock().unwrap());
         assert!(!file.exists());
     }
 }

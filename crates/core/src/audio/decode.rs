@@ -6,7 +6,7 @@
 //! идут в f32 как есть: в 16 битах, как у rodio, lossless в 24 бита терял бы младшие биты ещё до
 //! эквалайзера.
 
-use super::stream::{Buf, Interrupt};
+use super::stream::{Buf, Interrupt, Reader};
 use rodio::source::SeekError;
 use rodio::Source;
 use std::io::{Read, Seek, SeekFrom};
@@ -72,7 +72,11 @@ pub struct Decoded {
 impl Decoded {
     /// Декодер трека, который ещё качается: ожидание сети можно прервать.
     pub(crate) fn of(buf: &Arc<Buf>, expect_flac: bool) -> Result<Decoded, String> {
-        let reader = buf.reader();
+        Self::of_reader(buf.reader(), buf, expect_flac)
+    }
+
+    /// То же с готовым `Reader`, чтобы вызывающий мог закрыть `Interrupt` до конца открытия.
+    pub(crate) fn of_reader(reader: Reader, buf: &Arc<Buf>, expect_flac: bool) -> Result<Decoded, String> {
         let interrupt = Some(reader.interrupt());
         Ok(Decoded { interrupt, ..Self::open_stream(reader, expect_flac, Some(buf.clone()))? })
     }

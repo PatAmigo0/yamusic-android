@@ -68,12 +68,13 @@ impl Engine {
         self.wave.ynison_now(&self.q, &self.uid, self.playback()?)
     }
 
-    pub(super) fn publish_start(&mut self) {
+    /// Возвращает `true`, если уже вызвал `publish_queue` (и запомнил `place.json`).
+    pub(super) fn publish_start(&mut self) -> bool {
         if self.ynison.session.is_none() {
             if self.paused || !self.loaded {
-                return;
+                return false;
             }
-            let Some(api) = &self.api else { return };
+            let Some(api) = &self.api else { return false };
             let volume = self.ynison.system_volume.unwrap_or(self.volume);
             self.ynison.session = Some(Session::start(api.token().to_owned(), volume, {
                 let tx = self.tx.clone();
@@ -83,6 +84,7 @@ impl Engine {
             }));
         }
         self.publish_queue();
+        true
     }
 
     pub(super) fn publish_queue(&mut self) {
@@ -131,6 +133,8 @@ impl Engine {
     }
 
     pub(super) fn leave(&mut self, done: Sender<()>) {
+        self.cancel_load();
+        self.drop_prefetch();
         self.remember_place_now();
         let reply = match self.progress_job(false) {
             Some(job) => {

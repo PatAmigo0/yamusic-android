@@ -125,6 +125,8 @@ pub(super) struct Engine {
     prefetch: Option<(PrefetchKey, Audio)>,
     prefetching: Option<PrefetchKey>,
     prefetch_request: u64,
+    load_cancel: Option<loading::Cancel>,
+    prefetch_cancel: Option<loading::Cancel>,
     /// Следующий трек не загрузился: когда пробовать снова и какая это попытка.
     prefetch_failed: Option<(PrefetchKey, Instant, u32)>,
     errors_in_row: u32,
@@ -190,6 +192,8 @@ impl Engine {
             prefetch: None,
             prefetching: None,
             prefetch_request: 0,
+            load_cancel: None,
+            prefetch_cancel: None,
             prefetch_failed: None,
             errors_in_row: 0,
             load_retry: Retry::default(),
@@ -324,6 +328,7 @@ impl Engine {
         self.stop_audio();
         self.release_output();
         self.gen += 1;
+        self.cancel_load();
         self.wave.reset(self.api.clone(), &self.bg);
         self.q.reset();
         self.drop_prefetch();
@@ -637,10 +642,13 @@ impl Engine {
             }
             Msg::Audio { gen, res } => {
                 if gen == self.gen {
+                    self.load_cancel = None;
                     match res {
                         Ok(b) => self.play_loaded(b),
                         Err(e) => self.on_load_error(e),
                     }
+                } else if let Ok((buf, ..)) = res {
+                    buf.abandon();
                 }
             }
             Msg::Prefetch { request, key, res } => {
@@ -654,6 +662,7 @@ impl Engine {
                     return refuse(res);
                 }
                 self.prefetching = None;
+                self.prefetch_cancel = None;
                 let id = &key.id;
                 let waiting = !self.loaded && self.q.current.as_ref().is_some_and(|t| t.id == *id);
                 if !key.matches(id) {

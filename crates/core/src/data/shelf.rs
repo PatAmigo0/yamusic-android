@@ -12,8 +12,10 @@ use std::time::{Duration, SystemTime};
 
 /// Через столько описание спрашивают снова: обложку или название могли поменять.
 const FRESH: Duration = Duration::from_secs(7 * 24 * 3600);
-/// Больше треков не храним: первыми уходят те, что спрашивали давно.
-const MOST: usize = 20_000;
+/// Сколько отдельных корзин на диске: обновление пачки трогает только свои корзины, а не 20 000 треков.
+const BUCKETS: usize = 32;
+/// Предел треков в одной корзине: в сумме около 20 000.
+const PER_BUCKET: usize = 625;
 
 #[derive(Serialize, Deserialize)]
 struct Kept {
@@ -22,14 +24,26 @@ struct Kept {
     track: Track,
 }
 
+fn bucket_of(id: &str) -> usize {
+    let mut hash = 0x811c_9dc5u32;
+    for &b in id.as_bytes() {
+        hash = (hash ^ u32::from(b)).wrapping_mul(0x0100_0193);
+    }
+    (hash as usize) % BUCKETS
+}
+
 pub(crate) struct TrackShelf<'a> {
     store: &'a ReplyStore,
-    key: ReplyKey,
+    token: &'a str,
 }
 
 impl<'a> TrackShelf<'a> {
-    pub(crate) fn new(store: &'a ReplyStore, token: &str) -> Self {
-        Self { store, key: ReplyKey::named(token, "tracks") }
+    pub(crate) fn new(store: &'a ReplyStore, token: &'a str) -> Self {
+        Self { store, token }
+    }
+
+    fn key(&self, bucket: usize) -> ReplyKey {
+        ReplyKey::named(self.token, &format!("tracks-{bucket:02x}"))
     }
 
     /// Все известные треки из `ids`, даже давние.
@@ -47,27 +61,40 @@ impl<'a> TrackShelf<'a> {
         /// Две страницы, пришедшие вместе, не должны затереть друг друга.
         static WRITING: Mutex<()> = Mutex::new(());
         // Место в подкасте или книге меняется без нас: такие треки всегда берём у сервера.
-        let mut lasting = tracks.iter().filter(|t| !t.remember_position && t.stream_progress.is_none()).peekable();
-        if lasting.peek().is_none() {
+        let mut by_bucket: HashMap<usize, Vec<&Track>> = HashMap::new();
+        for t in tracks.iter().filter(|t| !t.remember_position && t.stream_progress.is_none()) {
+            by_bucket.entry(bucket_of(&t.id)).or_default().push(t);
+        }
+        if by_bucket.is_empty() {
             return;
         }
         let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
-        let (mut all, at) = (self.load(), now());
-        all.extend(lasting.map(|t| (t.id.clone(), Kept { at, track: t.clone() })));
-        forget_oldest(&mut all, MOST);
-        if let Ok(text) = serde_json::to_string(&all) {
-            self.store.write(&self.key, &text);
+        let at = now();
+        for (bucket, batch) in by_bucket {
+            let mut all = self.load_bucket(bucket);
+            all.extend(batch.into_iter().map(|t| (t.id.clone(), Kept { at, track: t.clone() })));
+            forget_oldest(&mut all, PER_BUCKET);
+            if let Ok(text) = serde_json::to_string(&all) {
+                self.store.write(&self.key(bucket), &text);
+            }
         }
     }
 
     fn pick(&self, ids: &[String], is_wanted: impl Fn(&Kept) -> bool) -> Vec<Track> {
-        let mut all = self.load();
-        ids.iter().filter_map(|id| all.remove(id).filter(&is_wanted)).map(|kept| kept.track).collect()
+        let mut buckets: HashMap<usize, HashMap<String, Kept>> = HashMap::new();
+        for id in ids {
+            let b = bucket_of(id);
+            buckets.entry(b).or_insert_with(|| self.load_bucket(b));
+        }
+        ids.iter()
+            .filter_map(|id| buckets.get_mut(&bucket_of(id))?.remove(id).filter(&is_wanted))
+            .map(|kept| kept.track)
+            .collect()
     }
 
     /// Файл прошлой версии с другими полями читается как пустой: треки приедут заново.
-    fn load(&self) -> HashMap<String, Kept> {
-        self.store.read(&self.key).and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    fn load_bucket(&self, bucket: usize) -> HashMap<String, Kept> {
+        self.store.read(&self.key(bucket)).and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
     }
 }
 
@@ -111,12 +138,27 @@ mod tests {
         let store = ReplyStore::of(DiskCache::new(dir.0.clone(), 1 << 20));
         let shelf = TrackShelf::new(&store, "one");
         let old = now() - FRESH.as_secs() - 1;
-        let all = HashMap::from([("1", Kept { at: old, track: track(1) }), ("2", Kept { at: now(), track: track(2) })]);
-        store.write(&shelf.key, &serde_json::to_string(&all).unwrap());
+        for (id, at) in [("1", old), ("2", now())] {
+            let b = bucket_of(id);
+            let mut map = shelf.load_bucket(b);
+            map.insert(id.into(), Kept { at, track: track(id.parse().unwrap()) });
+            store.write(&shelf.key(b), &serde_json::to_string(&map).unwrap());
+        }
         let asked = ["2".to_string(), "1".into(), "3".into()];
         assert_eq!(ids(&shelf.known(&asked)), ["2", "1"]);
         assert_eq!(ids(&shelf.fresh(&asked)), ["2"]);
         assert!(TrackShelf::new(&store, "two").known(&asked).is_empty(), "чужой аккаунт");
+    }
+
+    #[test]
+    fn adding_one_track_writes_only_its_bucket() {
+        let dir = TempDir::new("shelf-bucket");
+        let store = ReplyStore::of(DiskCache::new(dir.0.clone(), 1 << 20));
+        let shelf = TrackShelf::new(&store, "one");
+        shelf.add(&[track(42)]);
+        let files = std::fs::read_dir(&dir.0).unwrap().count();
+        assert_eq!(files, 1);
+        assert_eq!(ids(&shelf.fresh(&["42".into()])), ["42"]);
     }
 
     #[test]
