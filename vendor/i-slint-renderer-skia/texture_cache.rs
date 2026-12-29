@@ -123,8 +123,13 @@ impl TextureCache {
             return Some(texture);
         }
         // The system shows the last picture of the window until the first frame: better a little
-        // later than with holes in it.
-        let pixels = if self.was_lost.get() { picture.pixels() } else { picture.take_pixels(image) };
+        // later than with holes in it. Fall back to `take_pixels` if sync decode returns `None` so
+        // the item still subscribes to `arrivals`.
+        let pixels = if self.was_lost.get() {
+            picture.pixels().or_else(|| picture.take_pixels(image))
+        } else {
+            picture.take_pixels(image)
+        };
         let pixels = pixels?;
         let bytes = pixels.as_bytes().len();
         let texture = upload(pixels)?;

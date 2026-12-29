@@ -308,6 +308,7 @@ impl PartialRendererCache {
         self.slab.clear();
         self.generation += 1;
         self.tree_screen_rects.clear();
+        self.has_backdrop_blur = false;
     }
 }
 
@@ -577,7 +578,11 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
         let is_full = {
             let mut cache = self.cache.borrow_mut();
             let known = core::mem::replace(&mut cache.item_trees, item_trees);
-            known != item_trees || cache.has_backdrop_blur
+            let full = known != item_trees || cache.has_backdrop_blur;
+            if full {
+                cache.has_backdrop_blur = false;
+            }
+            full
         };
         let transform = euclid::Transform2D::translation(origin.x as f32, origin.y as f32);
         let state = ComputeDirtyRegionState {

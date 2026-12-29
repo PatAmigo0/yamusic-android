@@ -520,96 +520,99 @@ impl<'a> SkiaItemRenderer<'a> {
             Brush::SolidColor(color) if color.alpha() != 0 => Some(*color),
             _ => None,
         };
+        let baked = !colorize.is_transparent() && !matches!(colorize, Brush::SolidColor(_));
+        let source = item.source();
 
-        let skia_image = self.image_cache.get_or_update_cache_entry_unless(
-            item_rc,
-            || {
-                let image = item.source();
-                let brush = item.colorize();
-                let baked = !brush.is_transparent() && !matches!(brush, Brush::SolidColor(_));
-                if let Some(picture) = i_slint_core::graphics::DiscardableImage::of(&image)
-                    && let Some(texture_cache) = self.texture_cache
-                    && self.canvas.direct_context().is_some()
-                    && !baked
-                {
-                    return texture_cache.get_or_take(&image, &picture, |pixels| {
-                        super::cached_image::image_buffer_to_skia_image(
-                            &i_slint_core::graphics::SharedImageBuffer::RGBA8(pixels),
+        // Keep `DiscardableImage` owned solely by `TextureCache` so eviction actually frees VRAM
+        // and visible covers refresh their recency on every draw.
+        let skia_image = if let Some(picture) = i_slint_core::graphics::DiscardableImage::of(&source)
+            && let Some(texture_cache) = self.texture_cache
+            && self.canvas.direct_context().is_some()
+            && !baked
+        {
+            texture_cache.get_or_take(&source, &picture, |pixels| {
+                super::cached_image::image_buffer_to_skia_image(
+                    &i_slint_core::graphics::SharedImageBuffer::RGBA8(pixels),
+                )
+                .map(|image| self.upload(image))
+            })
+        } else {
+            self.image_cache.get_or_update_cache_entry_unless(
+                item_rc,
+                || {
+                    let image = source.clone();
+                    let brush = colorize.clone();
+                    // Pictures made from pixels have no key in Slint's own image cache.
+                    if let i_slint_core::ImageInner::EmbeddedImage {
+                        buffer,
+                        cache_key: i_slint_core::graphics::ImageCacheKey::Invalid,
+                    } = <&i_slint_core::ImageInner>::from(&image)
+                        && let Some(texture_cache) = self.texture_cache
+                        && self.canvas.direct_context().is_some()
+                        && !baked
+                    {
+                        return texture_cache.get_or_insert(buffer, || {
+                            super::cached_image::image_buffer_to_skia_image(buffer)
+                                .map(|image| self.upload(image))
+                        });
+                    }
+                    if let Some(texture_cache) = self.texture_cache
+                        && !baked
+                        && let Some((id, target_size)) = super::cached_image::svg_target(
+                            &image,
+                            &|| item.target_size(),
+                            image_fit(),
+                            scale_factor,
+                            transform_scale,
                         )
-                        .map(|image| self.upload(image))
-                    });
-                }
-                // Pictures made from pixels have no key in Slint's own image cache.
-                if let i_slint_core::ImageInner::EmbeddedImage {
-                    buffer,
-                    cache_key: i_slint_core::graphics::ImageCacheKey::Invalid,
-                } = <&i_slint_core::ImageInner>::from(&image)
-                    && let Some(texture_cache) = self.texture_cache
-                    && self.canvas.direct_context().is_some()
-                    && !baked
-                {
-                    return texture_cache.get_or_insert(buffer, || {
-                        super::cached_image::image_buffer_to_skia_image(buffer)
-                            .map(|image| self.upload(image))
-                    });
-                }
-                if let Some(texture_cache) = self.texture_cache
-                    && !baked
-                    && let Some((id, target_size)) = super::cached_image::svg_target(
-                        &image,
+                    {
+                        return texture_cache.get_or_render_svg(
+                            &image,
+                            id,
+                            target_size.width,
+                            target_size.height,
+                            || {
+                                super::cached_image::rasterize_svg(&image, target_size)
+                                    .map(|image| self.upload(image))
+                            },
+                        );
+                    }
+                    super::cached_image::as_skia_image(
+                        image,
                         &|| item.target_size(),
                         image_fit(),
                         scale_factor,
                         transform_scale,
+                        self.canvas,
+                        self.surface,
                     )
-                {
-                    return texture_cache.get_or_render_svg(
-                        &image,
-                        id,
-                        target_size.width,
-                        target_size.height,
-                        || {
-                            super::cached_image::rasterize_svg(&image, target_size)
-                                .map(|image| self.upload(image))
-                        },
-                    );
-                }
-                super::cached_image::as_skia_image(
-                    image,
-                    &|| item.target_size(),
-                    image_fit(),
-                    scale_factor,
-                    transform_scale,
-                    self.canvas,
-                    self.surface,
-                )
-                .and_then(|skia_image| {
-                    if baked {
-                        self.colorize_image(skia_image, brush)
-                    } else {
-                        Some(self.upload(skia_image))
-                    }
-                })
-            },
-            // An SVG magnified more than when it was cached is rasterized again (#10903).
-            |cached| {
-                cached.as_ref().is_some_and(|cached| {
-                    i_slint_core::graphics::svg_needs_rasterizing_again(
-                        i_slint_core::graphics::IntSize::new(
-                            cached.width() as _,
-                            cached.height() as _,
-                        ),
-                        &item.source(),
-                        image_fit(),
-                        item.target_size(),
-                        scale_factor,
-                        Default::default(),
-                        transform_scale,
-                    )
-                })
-            },
-        );
-        let source = item.source();
+                    .and_then(|skia_image| {
+                        if baked {
+                            self.colorize_image(skia_image, brush)
+                        } else {
+                            Some(self.upload(skia_image))
+                        }
+                    })
+                },
+                // An SVG magnified more than when it was cached is rasterized again (#10903).
+                |cached| {
+                    cached.as_ref().is_some_and(|cached| {
+                        i_slint_core::graphics::svg_needs_rasterizing_again(
+                            i_slint_core::graphics::IntSize::new(
+                                cached.width() as _,
+                                cached.height() as _,
+                            ),
+                            &source,
+                            image_fit(),
+                            item.target_size(),
+                            scale_factor,
+                            Default::default(),
+                            transform_scale,
+                        )
+                    })
+                },
+            )
+        };
 
         let Some(skia_image) = skia_image else { return };
         let source_size = source.size();

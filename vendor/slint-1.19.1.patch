@@ -1624,7 +1624,15 @@ diff -ruN a/i-slint-core/partial_renderer.rs b/i-slint-core/partial_renderer.rs
      }
  }
  
-@@ -355,6 +411,24 @@
+@@ -252,6 +308,7 @@
+         self.slab.clear();
+         self.generation += 1;
+         self.tree_screen_rects.clear();
++        self.has_backdrop_blur = false;
+     }
+ }
+ 
+@@ -355,6 +412,24 @@
          ret
      }
  
@@ -1649,7 +1657,7 @@ diff -ruN a/i-slint-core/partial_renderer.rs b/i-slint-core/partial_renderer.rs
      fn draw_intersects(&self, clipped_geom: LogicalRect) -> bool {
          let b = clipped_geom.to_box2d();
          self.iter().any(|r| r.intersects(&b))
-@@ -437,6 +511,44 @@
+@@ -437,6 +512,44 @@
      backdrop_blurs: alloc::vec::Vec<LogicalRect>,
  }
  
@@ -1694,7 +1702,7 @@ diff -ruN a/i-slint-core/partial_renderer.rs b/i-slint-core/partial_renderer.rs
  impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
      /// Create a new PartialRenderer
      fn new(
-@@ -454,266 +566,294 @@
+@@ -454,266 +567,298 @@
          }
      }
  
@@ -1741,7 +1749,11 @@ diff -ruN a/i-slint-core/partial_renderer.rs b/i-slint-core/partial_renderer.rs
 +        let is_full = {
 +            let mut cache = self.cache.borrow_mut();
 +            let known = core::mem::replace(&mut cache.item_trees, item_trees);
-+            known != item_trees || cache.has_backdrop_blur
++            let full = known != item_trees || cache.has_backdrop_blur;
++            if full {
++                cache.has_backdrop_blur = false;
++            }
++            full
 +        };
 +        let transform = euclid::Transform2D::translation(origin.x as f32, origin.y as f32);
 +        let state = ComputeDirtyRegionState {
@@ -2225,7 +2237,7 @@ diff -ruN a/i-slint-core/partial_renderer.rs b/i-slint-core/partial_renderer.rs
      }
  
      /// Adds everything that each backdrop blur reading from `region` reads,
-@@ -746,11 +886,7 @@
+@@ -746,11 +891,7 @@
      ) {
          let mut cache = cache.borrow_mut();
          if let Some(entry) = rendering_data.get_entry(&mut cache) {
@@ -2238,7 +2250,7 @@ diff -ruN a/i-slint-core/partial_renderer.rs b/i-slint-core/partial_renderer.rs
          } else {
              // This item was created between the computation of the dirty region and the actual rendering.
              // Register a dependency to the geometry since this wasn't done before
-@@ -799,6 +935,14 @@
+@@ -799,6 +940,14 @@
  }
  
  impl<T: ItemRenderer + ItemRendererFeatures> ItemRenderer for PartialRenderer<'_, T> {
@@ -2253,7 +2265,7 @@ diff -ruN a/i-slint-core/partial_renderer.rs b/i-slint-core/partial_renderer.rs
      fn filter_item(
          &mut self,
          item_rc: &ItemRc,
-@@ -928,6 +1072,7 @@
+@@ -928,6 +1077,7 @@
      force_dirty: RefCell<DirtyRegion>,
      /// Force a redraw in the next frame, no matter what's dirty. Use only as a last resort.
      force_screen_refresh: Cell<bool>,
@@ -2261,7 +2273,7 @@ diff -ruN a/i-slint-core/partial_renderer.rs b/i-slint-core/partial_renderer.rs
  }
  
  impl PartialRenderingState {
-@@ -966,7 +1111,9 @@
+@@ -966,7 +1116,9 @@
          partial_renderer.dirty_region =
              partial_renderer.dirty_region.union(&self.force_dirty.take());
  
@@ -3092,88 +3104,148 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
      fn brush_to_shader(
          mut paint: skia_safe::Paint,
          brush: Brush,
-@@ -416,11 +515,65 @@
+@@ -416,48 +515,104 @@
          let transform_scale = self.canvas.local_to_device_as_3x3().max_scale();
          let scale_factor = self.scale_factor;
  
 -        // TODO: avoid doing creating an SkImage multiple times when the same source is used in multiple image elements
+-        let skia_image = self.image_cache.get_or_update_cache_entry_unless(
+-            item_rc,
+-            || {
+-                let image = item.source();
+-                super::cached_image::as_skia_image(
+-                    image,
+-                    &|| item.target_size(),
+-                    image_fit(),
+-                    scale_factor,
+-                    transform_scale,
+-                    self.canvas,
+-                    self.surface,
 +        let colorize = item.colorize();
 +        let solid_tint = match &colorize {
 +            Brush::SolidColor(color) if color.alpha() != 0 => Some(*color),
 +            _ => None,
 +        };
++        let baked = !colorize.is_transparent() && !matches!(colorize, Brush::SolidColor(_));
++        let source = item.source();
 +
-         let skia_image = self.image_cache.get_or_update_cache_entry_unless(
-             item_rc,
-             || {
-                 let image = item.source();
-+                let brush = item.colorize();
-+                let baked = !brush.is_transparent() && !matches!(brush, Brush::SolidColor(_));
-+                if let Some(picture) = i_slint_core::graphics::DiscardableImage::of(&image)
-+                    && let Some(texture_cache) = self.texture_cache
-+                    && self.canvas.direct_context().is_some()
-+                    && !baked
-+                {
-+                    return texture_cache.get_or_take(&image, &picture, |pixels| {
-+                        super::cached_image::image_buffer_to_skia_image(
-+                            &i_slint_core::graphics::SharedImageBuffer::RGBA8(pixels),
-+                        )
-+                        .map(|image| self.upload(image))
-+                    });
-+                }
-+                // Pictures made from pixels have no key in Slint's own image cache.
-+                if let i_slint_core::ImageInner::EmbeddedImage {
-+                    buffer,
-+                    cache_key: i_slint_core::graphics::ImageCacheKey::Invalid,
-+                } = <&i_slint_core::ImageInner>::from(&image)
-+                    && let Some(texture_cache) = self.texture_cache
-+                    && self.canvas.direct_context().is_some()
-+                    && !baked
-+                {
-+                    return texture_cache.get_or_insert(buffer, || {
-+                        super::cached_image::image_buffer_to_skia_image(buffer)
-+                            .map(|image| self.upload(image))
-+                    });
-+                }
-+                if let Some(texture_cache) = self.texture_cache
-+                    && !baked
-+                    && let Some((id, target_size)) = super::cached_image::svg_target(
-+                        &image,
-+                        &|| item.target_size(),
-+                        image_fit(),
-+                        scale_factor,
-+                        transform_scale,
-+                    )
-+                {
-+                    return texture_cache.get_or_render_svg(
-+                        &image,
-+                        id,
-+                        target_size.width,
-+                        target_size.height,
-+                        || {
-+                            super::cached_image::rasterize_svg(&image, target_size)
-+                                .map(|image| self.upload(image))
-+                        },
-+                    );
-+                }
-                 super::cached_image::as_skia_image(
-                     image,
-                     &|| item.target_size(),
-@@ -431,11 +584,10 @@
-                     self.surface,
++        // Keep `DiscardableImage` owned solely by `TextureCache` so eviction actually frees VRAM
++        // and visible covers refresh their recency on every draw.
++        let skia_image = if let Some(picture) = i_slint_core::graphics::DiscardableImage::of(&source)
++            && let Some(texture_cache) = self.texture_cache
++            && self.canvas.direct_context().is_some()
++            && !baked
++        {
++            texture_cache.get_or_take(&source, &picture, |pixels| {
++                super::cached_image::image_buffer_to_skia_image(
++                    &i_slint_core::graphics::SharedImageBuffer::RGBA8(pixels),
                  )
-                 .and_then(|skia_image| {
+-                .and_then(|skia_image| {
 -                    let brush = item.colorize();
 -                    if !brush.is_transparent() {
-+                    if baked {
-                         self.colorize_image(skia_image, brush)
-                     } else {
+-                        self.colorize_image(skia_image, brush)
+-                    } else {
 -                        Some(skia_image)
-+                        Some(self.upload(skia_image))
++                .map(|image| self.upload(image))
++            })
++        } else {
++            self.image_cache.get_or_update_cache_entry_unless(
++                item_rc,
++                || {
++                    let image = source.clone();
++                    let brush = colorize.clone();
++                    // Pictures made from pixels have no key in Slint's own image cache.
++                    if let i_slint_core::ImageInner::EmbeddedImage {
++                        buffer,
++                        cache_key: i_slint_core::graphics::ImageCacheKey::Invalid,
++                    } = <&i_slint_core::ImageInner>::from(&image)
++                        && let Some(texture_cache) = self.texture_cache
++                        && self.canvas.direct_context().is_some()
++                        && !baked
++                    {
++                        return texture_cache.get_or_insert(buffer, || {
++                            super::cached_image::image_buffer_to_skia_image(buffer)
++                                .map(|image| self.upload(image))
++                        });
                      }
-                 })
-             },
-@@ -492,12 +644,17 @@
+-                })
+-            },
+-            // An SVG magnified more than when it was cached is rasterized again (#10903).
+-            |cached| {
+-                cached.as_ref().is_some_and(|cached| {
+-                    i_slint_core::graphics::svg_needs_rasterizing_again(
+-                        i_slint_core::graphics::IntSize::new(
+-                            cached.width() as _,
+-                            cached.height() as _,
+-                        ),
+-                        &item.source(),
++                    if let Some(texture_cache) = self.texture_cache
++                        && !baked
++                        && let Some((id, target_size)) = super::cached_image::svg_target(
++                            &image,
++                            &|| item.target_size(),
++                            image_fit(),
++                            scale_factor,
++                            transform_scale,
++                        )
++                    {
++                        return texture_cache.get_or_render_svg(
++                            &image,
++                            id,
++                            target_size.width,
++                            target_size.height,
++                            || {
++                                super::cached_image::rasterize_svg(&image, target_size)
++                                    .map(|image| self.upload(image))
++                            },
++                        );
++                    }
++                    super::cached_image::as_skia_image(
++                        image,
++                        &|| item.target_size(),
+                         image_fit(),
+-                        item.target_size(),
+                         scale_factor,
+-                        Default::default(),
+                         transform_scale,
++                        self.canvas,
++                        self.surface,
+                     )
+-                })
+-            },
+-        );
+-        let source = item.source();
++                    .and_then(|skia_image| {
++                        if baked {
++                            self.colorize_image(skia_image, brush)
++                        } else {
++                            Some(self.upload(skia_image))
++                        }
++                    })
++                },
++                // An SVG magnified more than when it was cached is rasterized again (#10903).
++                |cached| {
++                    cached.as_ref().is_some_and(|cached| {
++                        i_slint_core::graphics::svg_needs_rasterizing_again(
++                            i_slint_core::graphics::IntSize::new(
++                                cached.width() as _,
++                                cached.height() as _,
++                            ),
++                            &source,
++                            image_fit(),
++                            item.target_size(),
++                            scale_factor,
++                            Default::default(),
++                            transform_scale,
++                        )
++                    })
++                },
++            )
++        };
+ 
+         let Some(skia_image) = skia_image else { return };
+         let source_size = source.size();
+@@ -492,12 +647,17 @@
              .collect()
          };
  
@@ -3194,7 +3266,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
              let src = skia_safe::IRect::from_xywh(
                  skia_image.width() * fit.clip_rect.origin.x / source_size.width as i32,
                  skia_image.height() * fit.clip_rect.origin.y / source_size.height as i32,
-@@ -513,6 +670,8 @@
+@@ -513,6 +673,8 @@
                  .into();
  
              if let Some(tiled_offset) = fit.tiled {
@@ -3203,7 +3275,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
                  let matrix = Matrix::translate(((fit.offset.x as i32), (fit.offset.y as i32)))
                      * Matrix::scale((
                          fit.source_to_target_x * source_size.width as f32
-@@ -553,23 +712,20 @@
+@@ -553,23 +715,20 @@
                  if let Some(shader) = tile.and_then(|i| {
                      i.to_shader((TileMode::Repeat, TileMode::Repeat), filter_mode, &matrix)
                  }) {
@@ -3237,7 +3309,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          }
      }
  
-@@ -589,6 +745,50 @@
+@@ -589,6 +748,50 @@
          RenderingResult::ContinueRenderingWithoutChildren
      }
  
@@ -3288,7 +3360,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
      // Snap the alignment anchor; the caller restores the canvas when this returns true.
      fn save_canvas_and_pixel_align_origin(&self, anchor: PhysicalPoint) -> bool {
          let local_to_device = self.canvas.local_to_device_as_3x3();
-@@ -956,7 +1156,12 @@
+@@ -956,7 +1159,12 @@
              return;
          };
          self.canvas.save();
@@ -3302,7 +3374,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          let paint = Self::backdrop_layer_paint(self.current_state.alpha);
          let layer = skia_safe::canvas::SaveLayerRec::default()
              .bounds(&bounds)
-@@ -970,16 +1175,50 @@
+@@ -970,16 +1178,50 @@
      fn combine_clip(&mut self, rect: LogicalRect, radius: LogicalBorderRadius) -> bool {
          let rounded_rect =
              to_skia_rrect(&(rect * self.scale_factor), &(radius * self.scale_factor));
@@ -3356,7 +3428,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          let distance = distance * self.scale_factor;
          self.canvas.translate(skia_safe::Vector::from((distance.x, distance.y)));
      }
-@@ -992,11 +1231,13 @@
+@@ -992,11 +1234,13 @@
          self.current_state.transform =
              self.current_state.transform.pre_rotate(euclid::Angle::degrees(angle_in_degrees));
          self.canvas.rotate(angle_in_degrees, None);
@@ -3370,7 +3442,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
      }
  
      fn apply_opacity(&mut self, opacity: f32) {
-@@ -1004,13 +1245,27 @@
+@@ -1004,13 +1248,27 @@
      }
  
      fn save_state(&mut self) {
@@ -3402,7 +3474,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
      }
  
      fn scale_factor(&self) -> ScaleFactor {
-@@ -1105,26 +1360,15 @@
+@@ -1105,26 +1363,15 @@
                  paint.set_alpha_f(opacity);
                  paint
              };
@@ -3433,7 +3505,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
      }
  
      fn visit_layer(
-@@ -1183,6 +1427,8 @@
+@@ -1183,6 +1430,8 @@
              self.text_layout_cache,
              self.box_shadow_cache,
          );
@@ -3442,7 +3514,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          sub_renderer.translate(-bounding_rect.origin.to_vector());
  
          i_slint_core::item_rendering::render_item_children(
-@@ -1196,32 +1442,49 @@
+@@ -1196,32 +1445,49 @@
      }
  }
  
@@ -3505,7 +3577,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
      }
  
      fn platform_text_stroke_brush(
-@@ -1230,19 +1493,16 @@
+@@ -1230,19 +1496,16 @@
          physical_stroke_width: f32,
          size: LogicalSize,
      ) -> Option<Self::PlatformBrush> {
@@ -3529,7 +3601,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
              }
              None => None,
          }
-@@ -1268,11 +1528,18 @@
+@@ -1268,11 +1531,18 @@
          y_offset: sharedparley::PhysicalLength,
          glyphs_it: &mut dyn Iterator<Item = sharedparley::parley::layout::Glyph>,
      ) {
@@ -3549,7 +3621,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          let mut font = skia_safe::Font::from_typeface(type_face, font_size.get());
          font.set_subpixel(true);
          // The typeface itself is cached (keyed on blob + variation settings, not synthesis), so
-@@ -1284,21 +1551,35 @@
+@@ -1284,21 +1554,35 @@
          if let Some(skew_degrees) = synthesis.skew() {
              // Skia skews text left/right relative to the y-axis; a negative skew leans glyphs
              // to the right, matching the forward lean of real italic/oblique faces.
@@ -3598,7 +3670,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
      }
  
      fn fill_rectangle(
-@@ -1315,6 +1596,7 @@
+@@ -1315,6 +1599,7 @@
              physical_rect.height(),
          );
  
@@ -3606,7 +3678,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          if radius.get() <= 0.0 && border.is_none() {
              self.canvas.draw_rect(rect, &paint);
              return;
-@@ -1323,9 +1605,10 @@
+@@ -1323,9 +1608,10 @@
          let rrect = skia_safe::RRect::new_rect_xy(rect, radius.get(), radius.get());
          self.canvas.draw_rrect(rrect, &paint);
  
@@ -4584,7 +4656,7 @@ diff -ruN a/i-slint-renderer-skia/text_blobs.rs b/i-slint-renderer-skia/text_blo
 diff -ruN a/i-slint-renderer-skia/texture_cache.rs b/i-slint-renderer-skia/texture_cache.rs
 --- i-slint-renderer-skia/texture_cache.rs
 +++ i-slint-renderer-skia/texture_cache.rs
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,171 @@
 +// Copyright © SixtyFPS GmbH <info@slint.dev>
 +// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
 +
@@ -4710,8 +4782,13 @@ diff -ruN a/i-slint-renderer-skia/texture_cache.rs b/i-slint-renderer-skia/textu
 +            return Some(texture);
 +        }
 +        // The system shows the last picture of the window until the first frame: better a little
-+        // later than with holes in it.
-+        let pixels = if self.was_lost.get() { picture.pixels() } else { picture.take_pixels(image) };
++        // later than with holes in it. Fall back to `take_pixels` if sync decode returns `None` so
++        // the item still subscribes to `arrivals`.
++        let pixels = if self.was_lost.get() {
++            picture.pixels().or_else(|| picture.take_pixels(image))
++        } else {
++            picture.take_pixels(image)
++        };
 +        let pixels = pixels?;
 +        let bytes = pixels.as_bytes().len();
 +        let texture = upload(pixels)?;
