@@ -8,6 +8,16 @@ pub(super) fn card(b: usize, i: usize) {
     }
 }
 
+/// Палец на карточке: её страницу просим уже сейчас, до отпускания проходит десятая доля секунды.
+pub(super) fn touched(b: usize, i: usize) {
+    with(|s| {
+        let Some(target) = s.block(b).and_then(|b| b.shown_cards().get(i)).map(|c| c.target.clone()) else { return };
+        if let Some(key @ (Key::Album(_) | Key::Artist(_) | Key::Playlist(..))) = page_of(&target, "") {
+            s.ask_ahead(key);
+        }
+    });
+}
+
 pub(super) fn track(b: usize, i: usize) {
     with(|s| {
         let Some(block) = s.block(b) else { return };

@@ -124,32 +124,66 @@ impl Gaps {
     }
 }
 
-/// Все блоки грузятся параллельно, порядок — как в скелете.
-fn load_blocks(api: &Api, defs: &[landing::BlockDef], gaps: &Gaps) -> Vec<Block> {
+/// Блоки, у которых пришли все соседи сверху: страница растёт вниз и не прыгает под пальцем.
+#[derive(Default)]
+struct Arrived {
+    blocks: Vec<Option<Option<Block>>>,
+    shown: usize,
+}
+
+impl Arrived {
+    /// Начало страницы, если с этим блоком оно стало длиннее. Всю страницу отдаст `load_blocks`.
+    fn add(&mut self, at: usize, block: Option<Block>) -> Option<Vec<Block>> {
+        self.blocks[at] = Some(block.filter(is_shown_block));
+        let ready = self.blocks.iter().take_while(|b| b.is_some()).count();
+        let start: Vec<_> = self.blocks[..ready].iter().flatten().flatten().cloned().collect();
+        let is_longer = start.len() > self.shown && ready < self.blocks.len();
+        self.shown = self.shown.max(start.len());
+        is_longer.then_some(start)
+    }
+}
+
+fn is_shown_block(b: &Block) -> bool {
+    !b.is_empty() && b.kind != 0
+}
+
+/// Все блоки грузятся параллельно, порядок — как в скелете. `on_part` получает начало страницы,
+/// пока остальное едет.
+fn load_blocks(api: &Api, defs: &[landing::BlockDef], gaps: &Gaps, on_part: &(dyn Fn(Vec<Block>) + Sync)) -> Vec<Block> {
+    let arrived = std::sync::Mutex::new(Arrived { blocks: vec![None; defs.len()], shown: 0 });
+    let load = |at: usize, d: &landing::BlockDef| {
+        let block = load_block(api, d, gaps);
+        // Под замком: иначе более короткое начало могло бы уйти на экран последним.
+        let mut arrived = arrived.lock().unwrap();
+        if let Some(start) = arrived.add(at, block) {
+            on_part(start);
+        }
+    };
     std::thread::scope(|sc| {
-        let handles: Vec<_> = defs
-            .iter()
-            .map(|d| {
-                sc.spawn(move || {
-                    let uri = d.uri.as_deref()?;
-                    let v = gaps.fill(&d.kind, api.get_raw(uri).map(Some))?;
-                    let b = landing_block(&d.kind, &d.title, d.more, uri, landing::parse_block(&d.kind, &v));
-                    if b.is_empty() {
-                        log(format!("пустой блок {} {uri}: {}", d.kind, v.to_string().chars().take(1500).collect::<String>()));
-                    }
-                    Some(b)
-                })
-            })
-            .collect();
-        handles.into_iter().filter_map(|h| h.join().ok().flatten()).filter(|b| !b.is_empty() && b.kind != 0).collect()
-    })
+        for (at, d) in defs.iter().enumerate() {
+            let load = &load;
+            sc.spawn(move || load(at, d));
+        }
+    });
+    arrived.into_inner().unwrap().blocks.into_iter().flatten().flatten().collect()
+}
+
+fn load_block(api: &Api, d: &landing::BlockDef, gaps: &Gaps) -> Option<Block> {
+    let uri = d.uri.as_deref()?;
+    let v = gaps.fill(&d.kind, api.get_raw(uri).map(Some))?;
+    let b = landing_block(&d.kind, &d.title, d.more, uri, landing::parse_block(&d.kind, &v));
+    if b.is_empty() {
+        log(format!("пустой блок {} {uri}: {}", d.kind, v.to_string().chars().take(1500).collect::<String>()));
+    }
+    Some(b)
 }
 
 pub(super) fn shortcut(title: &str, icon: &str, target: &str, bg: [u8; 3], fg: [u8; 3]) -> LCard {
     LCard { title: title.into(), extra: format!("icon:{icon}"), target: target.into(), bg: Some(bg), fg: Some(fg), ..Default::default() }
 }
 
-pub(super) fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String> {
+/// `on_part` получает начало страницы, если она собирается из многих ответов.
+pub(super) fn fetch(api: &Api, uid: &str, key: &Key, on_part: &(dyn Fn(PageData) + Sync)) -> Result<PageData, String> {
     let gaps = Gaps::default();
     let d = match key {
         Key::Home => {
@@ -165,13 +199,16 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String>
                     shortcut("Подкасты", "podcast", "landing:non_music:1", [0x1f, 0xb5, 0x4a], [0x9b, 0xe8, 0x5a]),
                 ],
             )];
-            head.extend(load_blocks(api, &defs, &gaps));
-            PageData { has_search: true, ..PageData::new("Что послушать", head) }
+            let page = |head| PageData { has_search: true, unsure: true, ..PageData::new("Что послушать", head) };
+            let blocks = load_blocks(api, &defs, &gaps, &|start| on_part(page(head.iter().cloned().chain(start).collect())));
+            head.extend(blocks);
+            page(head)
         }
         Key::Landing(skel, tab, title) => {
             let (mut defs, tabs) = skeleton(api, skel)?;
             defs.extend(tabs.get(*tab).or(tabs.first()).map(|t| t.1.clone()).unwrap_or_default());
-            PageData { has_search: true, ..PageData::new(title, load_blocks(api, &defs, &gaps)) }
+            let page = |head| PageData { has_search: true, unsure: true, ..PageData::new(title, head) };
+            page(load_blocks(api, &defs, &gaps, &|start| on_part(page(start))))
         }
         Key::Tag(id) => {
             let (title, cards) = api.tag_playlists(id)?;
@@ -201,8 +238,17 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String>
             let titles: Vec<(String, Vec<LCard>)> = tabs.iter().map(|t| (t.0.clone(), Vec::new())).collect();
             d.head.push(Block { tabs: titles, ..Block::new(CHIPS, "") });
             d.tabs = std::thread::scope(|sc| {
-                let loading: Vec<_> = tabs.iter().map(|(t, defs)| (t.clone(), sc.spawn(|| load_blocks(api, defs, &gaps)))).collect();
-                loading.into_iter().map(|(t, blocks)| (t, blocks.join().unwrap_or_default())).collect()
+                let loading: Vec<_> = tabs.iter().map(|(t, defs)| (t.clone(), sc.spawn(|| load_blocks(api, defs, &gaps, &|_| {})))).collect();
+                let mut ready: Vec<(String, Vec<Block>)> = Vec::new();
+                for (at, (title, blocks)) in loading.into_iter().enumerate() {
+                    ready.push((title, blocks.join().unwrap_or_default()));
+                    // Открыта первая вкладка: ждать остальные ей незачем.
+                    if at == 0 {
+                        let rest = tabs.iter().skip(1).map(|(t, _)| (t.clone(), Vec::new()));
+                        on_part(PageData { tabs: ready.iter().cloned().chain(rest).collect(), unsure: true, ..d.clone() });
+                    }
+                }
+                ready
             });
             d
         }
@@ -524,4 +570,16 @@ fn artist(api: &Api, id: &str, gaps: &Gaps) -> Result<PageData, String> {
     }
     blocks.push(Block::cards(ARTISTS, "Похожие исполнители", a.similar.iter().map(lcard_from).collect()).more(Key::Similar(id.into())));
     Ok(PageData { overlay: true, has_search: true, entity: Entity::Artist(id.into()), ..PageData::new(&a.name, blocks) })
+}
+
+#[cfg(test)]
+#[test]
+fn a_page_grows_downwards_and_never_shrinks() {
+    let block = |n: &str| Some(Block { text: n.into(), ..Block::new(TEXT, n) });
+    let names = |part: Option<Vec<Block>>| part.map(|p| p.into_iter().map(|b| b.title).collect::<Vec<_>>());
+    let mut page = Arrived { blocks: vec![None; 4], shown: 0 };
+    assert_eq!(names(page.add(1, block("1"))), None, "верхний ещё едет");
+    assert_eq!(names(page.add(0, None)).unwrap(), ["1"], "сорвавшийся блок остальных не держит");
+    assert_eq!(names(page.add(3, block("3"))), None);
+    assert_eq!(names(page.add(2, block("2"))), None, "дальше страница целая, её покажут и так");
 }

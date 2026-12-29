@@ -26,7 +26,7 @@ pub(super) fn search_edited(text: String, delay: Duration) {
         let run = move || {
             let (api, text) = (api.clone(), text.clone());
             std::thread::spawn(move || {
-                let res = fetch(&api, "", &Key::Results(text.clone()));
+                let res = fetch(&api, "", &Key::Results(text.clone()), &|_| {});
                 let _ = slint::invoke_from_event_loop(move || {
                     with_session(session, |s| {
                         if s.search_seq != seq {

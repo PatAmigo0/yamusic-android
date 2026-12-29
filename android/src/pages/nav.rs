@@ -27,6 +27,7 @@ pub fn start(ui: &App, api: Arc<Api>, player: Player) {
             menu_track: None,
             heard: Default::default(),
             likes: Edits::default(),
+            ahead: None,
         })
     });
     ui.on_tab_clicked(tab);
@@ -36,6 +37,10 @@ pub fn start(ui: &App, api: Arc<Api>, player: Player) {
     p.on_card(|b, i| {
         let (b, first) = part(b);
         card(b, first + i as usize);
+    });
+    p.on_touched(|b, i| {
+        let (b, first) = part(b);
+        touched(b, first + i as usize);
     });
     p.on_track(|b, i| {
         let (b, first) = part(b);
@@ -232,13 +237,14 @@ pub fn open(target: &str) {
     open_target(target, "", None);
 }
 
-pub(super) fn open_target(target: &str, title: &str, card: Option<&LCard>) {
+/// Страница, на которую ведёт карточка. `None`: карточка открывает не страницу.
+pub(super) fn page_of(target: &str, title: &str) -> Option<Key> {
     let (kind, arg) = target.split_once(':').unwrap_or((target, ""));
-    let key = match kind {
+    Some(match kind {
         "album" => Key::Album(arg.into()),
         "playlist" => match arg.split_once(':') {
             Some((u, k)) => Key::Playlist(u.into(), k.into()),
-            None => return,
+            None => return None,
         },
         "artist" if !arg.is_empty() => Key::Artist(arg.into()),
         "likes" => Key::Likes,
@@ -254,6 +260,16 @@ pub(super) fn open_target(target: &str, title: &str, card: Option<&LCard>) {
             Key::Landing(skel, tab, title.into())
         }
         "tag" => Key::Tag(arg.into()),
+        _ => return None,
+    })
+}
+
+pub(super) fn open_target(target: &str, title: &str, card: Option<&LCard>) {
+    let (kind, arg) = target.split_once(':').unwrap_or((target, ""));
+    if let Some(key) = page_of(target, title) {
+        return push_from(key, card);
+    }
+    match kind {
         "query" => {
             let q = arg;
             with(|s| {
@@ -264,7 +280,6 @@ pub(super) fn open_target(target: &str, title: &str, card: Option<&LCard>) {
                 }
             });
             search_edited(q.to_string(), Duration::ZERO);
-            return;
         }
         "station" => {
             with(|s| {
@@ -273,11 +288,9 @@ pub(super) fn open_target(target: &str, title: &str, card: Option<&LCard>) {
                 s.player.send(Cmd::Wave(source));
                 s.player.send(Cmd::Resume);
             });
-            return;
         }
-        "url" => return sys::open_url(arg),
-        "concert" => return sys::open_url(&format!("https://music.yandex.ru/concert/{arg}")),
-        _ => return,
-    };
-    push_from(key, card);
+        "url" => sys::open_url(arg),
+        "concert" => sys::open_url(&format!("https://music.yandex.ru/concert/{arg}")),
+        _ => {}
+    }
 }

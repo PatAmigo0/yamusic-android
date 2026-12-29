@@ -44,7 +44,20 @@ pub(super) struct St {
     pub(super) heard: (String, Source),
     /// Лайки альбомов и плейлистов, на которые сервер ещё не ответил.
     pub(super) likes: Edits<Key, bool>,
+    /// Страница, которую попросили, пока палец ещё на карточке.
+    pub(super) ahead: Option<Ahead>,
 }
+
+/// Запрос страницы, которую вот-вот откроют.
+pub(super) struct Ahead {
+    key: Key,
+    /// Станет номером записи в стеке.
+    id: u64,
+    at: Instant,
+}
+
+/// Дольше этого палец на карточке не держат: страница могла устареть.
+const AHEAD: Duration = Duration::from_secs(10);
 
 thread_local! {
     pub(super) static ST: RefCell<Option<St>> = const { RefCell::new(None) };
@@ -68,7 +81,7 @@ pub(super) fn preload(api: &Api, session: u64) {
     let api = api.replaying();
     std::thread::spawn(move || {
         for key in [Key::Collection, Key::Home] {
-            let Ok(saved) = fetch(&api, "", &key) else { continue };
+            let Ok(saved) = fetch(&api, "", &key, &|_| {}) else { continue };
             let _ = slint::invoke_from_event_loop(move || {
                 with_session(session, |s| {
                     if !s.cache.contains(&key) {
@@ -124,21 +137,52 @@ impl St {
             // Ответ на запрос с прошлого раза сюда уже не относится.
             self.search_seq += 1;
         }
-        self.serial += 1;
-        let id = self.serial;
         let is_fresh = self.cache.is_fresh(&key);
+        let asked = self.ahead.take().filter(|a| a.key == key && a.at.elapsed() < AHEAD).map(|a| a.id);
+        let id = asked.unwrap_or_else(|| {
+            self.serial += 1;
+            self.serial
+        });
         let shown = self.cache.get(&key).or_else(|| self.saved.remove(&key).map(Rc::new));
         let is_shown = shown.is_some();
         let preview = card.filter(|_| !is_shown).and_then(|card| preview(&key, card)).map(Rc::new);
         let is_preview = preview.is_some();
         self.stack.push(Entry { id, key: key.clone(), data: shown.or(preview), is_preview, error: String::new(), outdated: false, scroll: 0.0, query: SharedString::default(), found: String::new(), liked: self.likes.shown(&key), edited: id, blocks: Rc::new(VecModel::default()), parts: Vec::new() });
         self.show();
-        if !is_fresh {
+        if !is_shown {
+            self.request_saved(id, key.clone());
+        }
+        if !is_fresh && asked.is_none() {
             self.request(id, key, is_shown);
         }
     }
 
-    /// Запросить страницу для записи `id`; `is_shown`: на экране уже что-то есть.
+    /// Попросить страницу, которую сейчас откроют.
+    pub(super) fn ask_ahead(&mut self, key: Key) {
+        let is_known = self.cache.is_fresh(&key) || self.top().is_some_and(|e| e.key == key);
+        if is_known || self.ahead.as_ref().is_some_and(|a| a.key == key && a.at.elapsed() < AHEAD) {
+            return;
+        }
+        self.serial += 1;
+        let id = self.serial;
+        self.ahead = Some(Ahead { key: key.clone(), id, at: Instant::now() });
+        self.request(id, key, true);
+    }
+
+    /// Страница с прошлого раза. Читается рядом с запросом, а не перед ним: свежая диск не ждёт.
+    fn request_saved(&self, id: u64, key: Key) {
+        if !key.is_kept() {
+            return;
+        }
+        let (api, uid, session) = (self.api.replaying(), now::uid(), self.session);
+        std::thread::spawn(move || {
+            if let Ok(saved) = fetch(&api, &uid, &key, &|_| {}) {
+                let _ = slint::invoke_from_event_loop(move || with_session(session, |s| s.show_saved(id, saved)));
+            }
+        });
+    }
+
+    /// Запросить страницу для записи `id`; `is_shown`: на экране уже вся она, хоть и прежняя.
     pub(super) fn request(&self, id: u64, key: Key, is_shown: bool) {
         let (api, player, mut uid, session) = (self.api.clone(), self.player.clone(), now::uid(), self.session);
         // До потока: ответ на запрос, отправленный до выхода из аккаунта, на диск не попадёт.
@@ -147,18 +191,36 @@ impl St {
             if uid.is_empty() && key.needs_uid() {
                 uid = wait_uid(&player);
             }
-            if !is_shown && key.is_kept() {
-                // Рядом с запросом, а не перед ним: свежая страница диск не ждёт.
-                let (api, uid, key) = (api.replaying(), uid.clone(), key.clone());
-                std::thread::spawn(move || {
-                    if let Ok(saved) = fetch(&api, &uid, &key) {
-                        let _ = slint::invoke_from_event_loop(move || with_session(session, |s| s.show_saved(id, saved)));
-                    }
-                });
-            }
-            let res = fetch(&network, &uid, &key);
+            let show_part = |part| {
+                if !is_shown {
+                    let _ = slint::invoke_from_event_loop(move || with_session(session, |s| s.show_part(id, part)));
+                }
+            };
+            let res = fetch(&network, &uid, &key, &show_part);
             let _ = slint::invoke_from_event_loop(move || with_session(session, |s| s.loaded(id, key, res)));
         });
+    }
+
+    /// Начало страницы: остальные её блоки ещё едут. Целой она станет в `loaded`.
+    fn show_part(&mut self, id: u64, part: PageData) {
+        let is_top = self.stack.last().is_some_and(|e| e.id == id);
+        let query = self.ui.upgrade().map(|ui| ui.global::<Pages>().get_query()).unwrap_or_default();
+        let Some(e) = self.stack.iter_mut().find(|e| e.id == id && (e.data.is_none() || e.is_preview)) else { return };
+        // Уже ищут: на экране найденное, а не подсказки.
+        if e.key == Key::Search && !query.trim().is_empty() {
+            return;
+        }
+        let mut part = part;
+        if let Some(old) = &e.data {
+            part.keep_choices(old);
+        }
+        e.is_preview = true;
+        let old = e.data.replace(Rc::new(part));
+        match old {
+            _ if !is_top => {}
+            Some(old) => self.refresh(&old),
+            None => self.show(),
+        }
     }
 
     /// Страница с прошлого раза, пока свежая ещё едет. В `cache` не кладётся: она не свежая.
@@ -183,6 +245,8 @@ impl St {
         let scroll = self.ui.upgrade().map(|ui| ui.global::<Pages>().get_scroll());
         let is_top = self.stack.last().is_some_and(|e| e.id == id);
         let Some(e) = self.stack.iter_mut().find(|e| e.id == id) else {
+            // Палец с карточки убрали или ответ опередил нажатие. Отказ запоминать незачем: спросим снова.
+            self.ahead.take_if(|a| a.id == id);
             if let Ok(d) = res {
                 self.cache.insert(key, Rc::new(d), id);
             }

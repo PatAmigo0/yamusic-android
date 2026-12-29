@@ -71,6 +71,8 @@ export global Pages {
     in-out property <length> scroll;
     in-out property <string> query;
     callback card(int, int);
+    // Палец опустился на карточку, но ещё не отпустил.
+    callback touched(int, int);
     callback track(int, int);
     // Блок появился на экране: пора грузить его картинки.
     // Верх страницы занят фото: значки статус-бара поверх него светлые.
@@ -200,6 +202,7 @@ component CardsRow inherits Flickable {
     in property <bool> round;
     in property <bool> center;
     callback clicked(int);
+    callback touched(int);
     height: self.size + (self.center ? 54px : 58px);
     content-width: 16px + self.cards.length * (self.size + 12px) + 4px;
     for c[i] in root.cards: Rectangle {
@@ -242,6 +245,7 @@ component CardsRow inherits Flickable {
         }
         TouchArea {
             clicked => { root.clicked(i); }
+            pointer-event(e) => { if e.kind == PointerEventKind.down { root.touched(i); } }
         }
     }
 }
@@ -701,6 +705,7 @@ component Grid inherits Rectangle {
     in property <[PCard]> cards;
     in property <int> columns: 2;
     callback clicked(int);
+    callback touched(int);
     property <length> cell: (self.width - 32px - (self.columns - 1) * 12px) / self.columns;
     height: ceil(self.cards.length / self.columns) * (self.cell + 64px);
     for c[i] in root.cards: Rectangle {
@@ -736,6 +741,7 @@ component Grid inherits Rectangle {
         }
         TouchArea {
             clicked => { root.clicked(i); }
+            pointer-event(e) => { if e.kind == PointerEventKind.down { root.touched(i); } }
         }
     }
 }
@@ -745,6 +751,7 @@ component ConcertGrid inherits Rectangle {
     in property <[PCard]> cards;
     in property <int> columns: 2;
     callback clicked(int);
+    callback touched(int);
     property <length> cell: (self.width - 32px - (self.columns - 1) * 12px) / self.columns;
     property <length> h: self.cell * 1.4;
     height: ceil(self.cards.length / self.columns) * (self.h + 88px);
@@ -801,6 +808,7 @@ component ConcertGrid inherits Rectangle {
         }
         TouchArea {
             clicked => { root.clicked(i); }
+            pointer-event(e) => { if e.kind == PointerEventKind.down { root.touched(i); } }
         }
     }
 }
@@ -879,6 +887,7 @@ component BlockView inherits Rectangle {
         round: root.kind == K.artists;
         center: root.kind == K.artists;
         clicked(i) => { Pages.card(root.index, i); }
+        touched(i) => { Pages.touched(root.index, i); }
     }
     if root.kind == K.mixes: CardsRow {
         y: root.top;
@@ -886,6 +895,7 @@ component BlockView inherits Rectangle {
         size: 96px;
         center: true;
         clicked(i) => { Pages.card(root.index, i); }
+        touched(i) => { Pages.touched(root.index, i); }
     }
     if root.kind == K.tracks || root.kind == K.numbered: VerticalLayout {
         y: root.top;
@@ -934,6 +944,7 @@ component BlockView inherits Rectangle {
             }
             TouchArea {
                 clicked => { Pages.card(root.index, i); }
+                pointer-event(e) => { if e.kind == PointerEventKind.down { Pages.touched(root.index, i); } }
             }
         }
     }
@@ -983,6 +994,7 @@ component BlockView inherits Rectangle {
             }
             TouchArea {
                 clicked => { Pages.card(root.index, i); }
+                pointer-event(e) => { if e.kind == PointerEventKind.down { Pages.touched(root.index, i); } }
             }
         }
     }
@@ -1059,6 +1071,7 @@ component BlockView inherits Rectangle {
             }
             TouchArea {
                 clicked => { Pages.card(root.index, i); }
+                pointer-event(e) => { if e.kind == PointerEventKind.down { Pages.touched(root.index, i); } }
             }
         }
     }
@@ -1159,6 +1172,7 @@ component BlockView inherits Rectangle {
             }
             TouchArea {
                 clicked => { Pages.card(root.index, i); }
+                pointer-event(e) => { if e.kind == PointerEventKind.down { Pages.touched(root.index, i); } }
             }
         }
     }
@@ -1229,6 +1243,7 @@ component BlockView inherits Rectangle {
         columns: root.columns;
         cards: root.block.cards;
         clicked(i) => { Pages.card(root.index, i); }
+        touched(i) => { Pages.touched(root.index, i); }
     }
     if root.kind == K.shortcuts: Rectangle {
         y: root.top;
@@ -1261,6 +1276,7 @@ component BlockView inherits Rectangle {
             }
             TouchArea {
                 clicked => { Pages.card(root.index, i); }
+                pointer-event(e) => { if e.kind == PointerEventKind.down { Pages.touched(root.index, i); } }
             }
         }
     }
@@ -1402,6 +1418,7 @@ component BlockView inherits Rectangle {
             }
             TouchArea {
                 clicked => { Pages.card(root.index, i); }
+                pointer-event(e) => { if e.kind == PointerEventKind.down { Pages.touched(root.index, i); } }
             }
         }
     }
@@ -1433,6 +1450,7 @@ component BlockView inherits Rectangle {
             }
             TouchArea {
                 clicked => { Pages.card(root.index, i); }
+                pointer-event(e) => { if e.kind == PointerEventKind.down { Pages.touched(root.index, i); } }
             }
         }
     }
@@ -1532,6 +1550,7 @@ component BlockView inherits Rectangle {
             }
             TouchArea {
                 clicked => { Pages.card(root.index, i); }
+                pointer-event(e) => { if e.kind == PointerEventKind.down { Pages.touched(root.index, i); } }
             }
         }
     }
@@ -1602,6 +1621,7 @@ component BlockView inherits Rectangle {
             }
             TouchArea {
                 clicked => { Pages.card(root.index, i); }
+                pointer-event(e) => { if e.kind == PointerEventKind.down { Pages.touched(root.index, i); } }
             }
         }
     }
@@ -1610,6 +1630,7 @@ component BlockView inherits Rectangle {
         columns: root.columns;
         cards: root.block.cards;
         clicked(i) => { Pages.card(root.index, i); }
+        touched(i) => { Pages.touched(root.index, i); }
     }
     txt := Text {
         visible: root.kind == K.text;
