@@ -348,7 +348,71 @@ diff -ruN a/i-slint-core/input.rs b/i-slint-core/input.rs
 diff -ruN a/i-slint-core/item_rendering.rs b/i-slint-core/item_rendering.rs
 --- i-slint-core/item_rendering.rs
 +++ i-slint-core/item_rendering.rs
-@@ -251,34 +251,38 @@
+@@ -26,6 +26,48 @@
+ use std::collections::HashMap;
+ use vtable::VRc;
+ 
++#[cfg(feature = "std")]
++#[derive(Default, Clone, Copy)]
++struct FastBuildHasher;
++
++#[cfg(feature = "std")]
++struct FastHasher(u64);
++
++#[cfg(feature = "std")]
++impl core::hash::BuildHasher for FastBuildHasher {
++    type Hasher = FastHasher;
++    #[inline]
++    fn build_hasher(&self) -> FastHasher {
++        FastHasher(0)
++    }
++}
++
++#[cfg(feature = "std")]
++impl core::hash::Hasher for FastHasher {
++    #[inline]
++    fn finish(&self) -> u64 {
++        self.0 ^ (self.0 >> 32)
++    }
++    #[inline]
++    fn write(&mut self, bytes: &[u8]) {
++        for &b in bytes {
++            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
++        }
++    }
++    #[inline]
++    fn write_u32(&mut self, i: u32) {
++        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517c_c1b7_2722_0a95);
++    }
++    #[inline]
++    fn write_u64(&mut self, i: u64) {
++        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517c_c1b7_2722_0a95);
++    }
++    #[inline]
++    fn write_usize(&mut self, i: usize) {
++        self.write_u64(i as u64);
++    }
++}
++
+ /// A per-item cache.
+ ///
+ /// Cache rendering information for a given item.
+@@ -37,7 +79,13 @@
+ #[cfg(feature = "std")]
+ pub struct ItemCache<T> {
+     /// The pointer is a pointer to a component
+-    map: RefCell<HashMap<*const vtable::Dyn, HashMap<u32, crate::graphics::CachedGraphicsData<T>>>>,
++    map: RefCell<
++        HashMap<
++            *const vtable::Dyn,
++            HashMap<u32, crate::graphics::CachedGraphicsData<T>, FastBuildHasher>,
++            FastBuildHasher,
++        >,
++    >,
+     /// Track if the window scale factor changes; used to clear the cache if necessary.
+     window_scale_factor_tracker: Pin<Box<crate::properties::PropertyTracker>>,
+ }
+@@ -251,34 +299,38 @@
  ) {
      let mut actual_visitor =
          |component: &ItemTreeRc, index: u32, item: Pin<ItemRef>| -> VisitChildrenResult {
@@ -414,7 +478,7 @@ diff -ruN a/i-slint-core/item_rendering.rs b/i-slint-core/item_rendering.rs
  
              if matches!(render_result, RenderingResult::ContinueRenderingChildren) {
                  render_item_children(renderer, component, index as isize, window_adapter);
-@@ -840,6 +844,11 @@
+@@ -840,6 +892,11 @@
  
      fn draw_image_direct(&mut self, image: crate::graphics::Image);
  
@@ -1521,7 +1585,31 @@ diff -ruN a/i-slint-core/model/repeater.rs b/i-slint-core/model/repeater.rs
  
          let model = self.model();
          let row_count = model.row_count();
-@@ -1297,11 +1300,11 @@
+@@ -1212,11 +1215,19 @@
+ /// Ensures that the children of the instances are instantiated.
+ /// Returns whether any of them changed.
+ fn ensure_children_instantiated(inner: &RefCell<RepeaterInner>) -> bool {
+-    // We can't keep inner borrowed because instantiating a child might modify the model
+-    let instances: Vec<_> = inner.borrow().instances.iter().flat_map(|x| x.1.clone()).collect();
++    // We can't keep inner borrowed because instantiating a child might modify the model.
+     let mut changed = false;
+-    for instance in instances {
+-        changed |= crate::item_tree::ensure_item_tree_instantiated(&instance);
++    let mut i = 0;
++    loop {
++        let instance = {
++            let borrowed = inner.borrow();
++            let Some((_, instance)) = borrowed.instances.get(i) else { break };
++            instance.clone()
++        };
++        i += 1;
++        if let Some(instance) = instance {
++            changed |= crate::item_tree::ensure_item_tree_instantiated(&instance);
++        }
+     }
+     changed
+ }
+@@ -1297,11 +1308,11 @@
          let changed = if !model {
              self.instance.take().is_some()
          } else if self.instance.borrow().is_none() {
@@ -2327,7 +2415,7 @@ diff -ruN a/i-slint-core/partial_renderer.rs b/i-slint-core/partial_renderer.rs
 diff -ruN a/i-slint-core/properties.rs b/i-slint-core/properties.rs
 --- i-slint-core/properties.rs
 +++ i-slint-core/properties.rs
-@@ -27,6 +27,110 @@
+@@ -27,6 +27,117 @@
          value: T,
      }
  
@@ -2345,12 +2433,31 @@ diff -ruN a/i-slint-core/properties.rs b/i-slint-core/properties.rs
 +        const KEEP: usize = 16 * 1024;
 +
 +        /// A stack of free blocks, linked through their first word.
-+        pub(super) struct Free {
++        pub(in super::super) struct Free {
 +            top: Cell<*mut *mut u8>,
 +            len: Cell<usize>,
 +        }
 +
 +        impl Free {
++            pub(in super::super) const fn new() -> Self {
++                Self { top: Cell::new(null_mut()), len: Cell::new(0) }
++            }
++
++            /// # Safety
++            /// `layout` must be [`BLOCK`]; returned pointer must go back through [`push`]/[`free`].
++            #[inline]
++            pub(super) unsafe fn pop_block(&self) -> *mut u8 {
++                let block = self.top.get();
++                if !block.is_null() {
++                    // SAFETY: a linked block holds the pointer to the next one.
++                    self.top.set(unsafe { (*block).cast() });
++                    self.len.set(self.len.get() - 1);
++                    return block.cast::<u8>();
++                }
++                // SAFETY: `BLOCK` is non-zero sized.
++                unsafe { alloc::alloc::alloc(BLOCK) }
++            }
++
 +            /// # Safety
 +            /// `block` must come from [`alloc`] with [`BLOCK`] layout, and nothing may use it anymore.
 +            #[inline]
@@ -2382,47 +2489,33 @@ diff -ruN a/i-slint-core/properties.rs b/i-slint-core/properties.rs
 +            }
 +        }
 +
-+        std::thread_local! {
-+            static FREE: Free = const { Free { top: Cell::new(null_mut()), len: Cell::new(0) } };
-+        }
-+
 +        /// Runs `f` with the thread-local free list if TLS is still available.
 +        #[inline]
 +        pub(super) fn with_free<R>(f: impl FnOnce(&Free) -> R) -> Option<R> {
-+            FREE.try_with(f).ok()
++            super::super::current_binding_storage::try_with_free(f)
 +        }
 +
 +        /// # Safety
 +        /// `layout` must not be zero sized, and the block goes back through [`free`] only.
 +        pub unsafe fn alloc(layout: Layout) -> *mut u8 {
-+            let recycled = || {
-+                FREE.try_with(|free| {
-+                    let block = free.top.get();
-+                    if block.is_null() {
-+                        return None;
-+                    }
-+                    // Safety: a linked block holds the pointer to the next one.
-+                    free.top.set(unsafe { (*block).cast() });
-+                    free.len.set(free.len.get() - 1);
-+                    Some(block.cast::<u8>())
-+                })
-+                .ok()
-+                .flatten()
-+            };
++            if layout == BLOCK
++                && let Some(ptr) = with_free(|free| unsafe { free.pop_block() })
++            {
++                return ptr;
++            }
 +            // Safety: the caller promised a layout that is not zero sized.
-+            (layout == BLOCK).then(recycled).flatten().unwrap_or_else(|| unsafe { alloc::alloc::alloc(layout) })
++            unsafe { alloc::alloc::alloc(layout) }
 +        }
 +
 +        /// # Safety
 +        /// `block` must come from [`alloc`] with the same `layout`, and nothing may use it anymore.
 +        pub unsafe fn free(block: *mut u8, layout: Layout) {
 +            if layout == BLOCK
-+                && FREE
-+                    .try_with(|free| {
-+                        // SAFETY: caller guarantees `block` was allocated with `BLOCK` and is unused.
-+                        unsafe { free.push(block) };
-+                    })
-+                    .is_ok()
++                && with_free(|free| {
++                    // SAFETY: caller guarantees `block` was allocated with `BLOCK` and is unused.
++                    unsafe { free.push(block) };
++                })
++                .is_some()
 +            {
 +                return;
 +            }
@@ -2430,6 +2523,8 @@ diff -ruN a/i-slint-core/properties.rs b/i-slint-core/properties.rs
 +            unsafe { alloc::alloc::dealloc(block, layout) };
 +        }
 +    }
++    #[cfg(feature = "std")]
++    pub(super) use pool::Free as PoolFree;
 +    #[cfg(not(feature = "std"))]
 +    mod pool {
 +        pub use alloc::alloc::{alloc, dealloc as free};
@@ -2438,7 +2533,7 @@ diff -ruN a/i-slint-core/properties.rs b/i-slint-core/properties.rs
      pub struct SingleLinkedListPinHead<T>(NodePtr<T>);
      impl<T> Default for SingleLinkedListPinHead<T> {
          fn default() -> Self {
-@@ -38,16 +142,34 @@
+@@ -38,16 +149,34 @@
          fn drop(&mut self) {
              // Iterative drop to avoid stack overflow on long lists.
              let mut cur = self.0.take();
@@ -2477,7 +2572,7 @@ diff -ruN a/i-slint-core/properties.rs b/i-slint-core/properties.rs
                  }
              }
          }
-@@ -59,7 +181,7 @@
+@@ -59,7 +188,7 @@
              // Safety: raw allocation, written once and never moved
              let ptr = unsafe {
                  let layout = core::alloc::Layout::new::<SingleLinkedListPinNode<T>>();
@@ -2486,7 +2581,36 @@ diff -ruN a/i-slint-core/properties.rs b/i-slint-core/properties.rs
                  assert!(!mem.is_null(), "allocation failed");
                  core::ptr::write(mem, node);
                  NonNull::new_unchecked(mem)
-@@ -107,6 +229,24 @@
+@@ -69,6 +198,28 @@
+             unsafe { Pin::new_unchecked(&(*ptr.as_ptr()).value) }
+         }
+ 
++        /// Same as [`Self::push_front`], reusing an already-fetched thread-local free list.
++        #[cfg(feature = "std")]
++        #[inline]
++        pub fn push_front_with(&mut self, value: T, free: &pool::Free) -> Pin<&T> {
++            let node = SingleLinkedListPinNode { next: self.0.take(), value };
++            let layout = core::alloc::Layout::new::<SingleLinkedListPinNode<T>>();
++            // SAFETY: raw allocation of `SingleLinkedListPinNode<T>`, written once and never moved.
++            let ptr = unsafe {
++                let mem = if layout == pool::BLOCK {
++                    free.pop_block()
++                } else {
++                    alloc::alloc::alloc(layout)
++                } as *mut SingleLinkedListPinNode<T>;
++                assert!(!mem.is_null(), "allocation failed");
++                core::ptr::write(mem, node);
++                NonNull::new_unchecked(mem)
++            };
++            self.0 = Some(ptr);
++            // SAFETY: the value is pinned because we never move it out of the allocation.
++            unsafe { Pin::new_unchecked(&(*ptr.as_ptr()).value) }
++        }
++
+         #[allow(unused)]
+         pub fn iter(&self) -> impl Iterator<Item = Pin<&T>> {
+             struct I<'a, T>(&'a NodePtr<T>);
+@@ -107,6 +258,24 @@
          );
      }
      #[test]
@@ -2511,13 +2635,168 @@ diff -ruN a/i-slint-core/properties.rs b/i-slint-core/properties.rs
      fn big_list() {
          // should not stack overflow
          let mut head = SingleLinkedListPinHead::default();
-@@ -1383,6 +1523,21 @@
+@@ -378,32 +547,74 @@
+     }
+ }
+ 
+-/// Stores a raw pointer to the binding currently being evaluated.
++/// Stores a raw pointer to the binding currently being evaluated alongside the node free list
++/// so dependency registration does one TLS lookup instead of two.
+ mod current_binding_storage {
+     use super::BindingHolder;
+     use core::cell::Cell;
+ 
+     #[cfg(feature = "std")]
++    struct PropertyTls {
++        current_binding: Cell<*const BindingHolder>,
++        free: super::single_linked_list_pin::PoolFree,
++    }
++
++    #[cfg(feature = "std")]
+     std::thread_local! {
+-        static CURRENT_BINDING: Cell<*const BindingHolder> = const { Cell::new(core::ptr::null()) };
++        static TLS: PropertyTls = const {
++            PropertyTls {
++                current_binding: Cell::new(core::ptr::null()),
++                free: super::single_linked_list_pin::PoolFree::new(),
++            }
++        };
+     }
+ 
+     #[cfg(feature = "std")]
+     pub(super) fn set<T>(value: Option<*const BindingHolder>, f: impl FnOnce() -> T) -> T {
+-        CURRENT_BINDING.with(|cell| {
+-            let old = cell.replace(value.unwrap_or(core::ptr::null()));
+-            let res = f();
+-            cell.set(old);
+-            res
+-        })
++        struct Restore<'a>(&'a Cell<*const BindingHolder>, *const BindingHolder);
++        impl Drop for Restore<'_> {
++            #[inline]
++            fn drop(&mut self) {
++                self.0.set(self.1);
++            }
++        }
++        let mut f = Some(f);
++        match TLS.try_with(|tls| {
++            let old = tls.current_binding.replace(value.unwrap_or(core::ptr::null()));
++            let _restore = Restore(&tls.current_binding, old);
++            // SAFETY/invariant: `try_with` runs this closure at most once.
++            f.take().unwrap()()
++        }) {
++            Ok(res) => res,
++            Err(_) => f.take().unwrap()(),
++        }
+     }
+ 
+     #[cfg(feature = "std")]
+     pub(super) fn with<T>(f: impl FnOnce(Option<*const BindingHolder>) -> T) -> T {
+-        CURRENT_BINDING.with(|cell| {
+-            let ptr = cell.get();
+-            f(if ptr.is_null() { None } else { Some(ptr) })
+-        })
++        let ptr = TLS.try_with(|tls| tls.current_binding.get()).unwrap_or(core::ptr::null());
++        f(if ptr.is_null() { None } else { Some(ptr) })
++    }
++
++    #[cfg(feature = "std")]
++    #[inline]
++    pub(super) fn with_binding_and_free(
++        f: impl FnOnce(Option<*const BindingHolder>, &super::single_linked_list_pin::PoolFree),
++    ) {
++        let _ = TLS.try_with(|tls| {
++            let ptr = tls.current_binding.get();
++            if !ptr.is_null() {
++                f(Some(ptr), &tls.free);
++            }
++        });
++    }
++
++    #[cfg(feature = "std")]
++    #[inline]
++    pub(super) fn try_with_free<T>(
++        f: impl FnOnce(&super::single_linked_list_pin::PoolFree) -> T,
++    ) -> Option<T> {
++        TLS.try_with(|tls| f(&tls.free)).ok()
+     }
+ 
+     #[cfg(all(not(feature = "std"), feature = "unsafe-single-threaded"))]
+@@ -464,6 +675,7 @@
+ 
+ impl BindingHolder {
+     /// Registers this binding as a dependency of the given property.
++    #[cfg(not(feature = "std"))]
+     fn register_self_as_dependency(
+         self_ptr: *const BindingHolder,
+         property_that_will_notify: *mut DependencyListHead,
+@@ -477,6 +689,23 @@
+             DependencyListHead::append(&*property_that_will_notify, node);
+         }
+     }
++
++    #[cfg(feature = "std")]
++    #[inline]
++    fn register_self_as_dependency_with(
++        self_ptr: *const BindingHolder,
++        property_that_will_notify: *mut DependencyListHead,
++        free: &single_linked_list_pin::PoolFree,
++        #[cfg(slint_debug_property)] _other_debug_name: &str,
++    ) {
++        let node = DependencyNode::new(self_ptr);
++        // SAFETY: `self_ptr` is valid and pinned; `free` is the current thread's pool.
++        unsafe {
++            let dep_nodes = &mut *(*self_ptr).dep_nodes.get();
++            let node = dep_nodes.push_front_with(node, free);
++            DependencyListHead::append(&*property_that_will_notify, node);
++        }
++    }
+ }
+ 
+ fn alloc_binding_holder<T, B: BindingCallable<T> + 'static>(binding: B) -> *mut BindingHolder {
+@@ -799,6 +1028,22 @@
+         self: Pin<&Self>,
+         #[cfg(slint_debug_property)] debug_name: &str,
+     ) {
++        #[cfg(feature = "std")]
++        current_binding_storage::with_binding_and_free(|cur_binding, free| {
++            if let Some(cur_binding) = cur_binding {
++                let dependencies = self.dependencies();
++                if unsafe { *(dependencies as *mut *mut ()) } != const_sentinel() {
++                    BindingHolder::register_self_as_dependency_with(
++                        cur_binding,
++                        dependencies,
++                        free,
++                        #[cfg(slint_debug_property)]
++                        debug_name,
++                    );
++                }
++            }
++        });
++        #[cfg(not(feature = "std"))]
+         current_binding_storage::with(|cur_binding| {
+             if let Some(cur_binding) = cur_binding {
+                 let dependencies = self.dependencies();
+@@ -1383,12 +1628,54 @@
          self.holder.debug_name = debug_name;
      }
  
 +    /// The same for a tracker without dependencies: what it learns to depend on later makes
 +    /// the current binding dirty as well.
 +    pub(crate) fn link_to_current_binding(self: Pin<&Self>) {
++        #[cfg(feature = "std")]
++        current_binding_storage::with_binding_and_free(|cur_binding, free| {
++            if let Some(cur_binding) = cur_binding {
++                BindingHolder::register_self_as_dependency_with(
++                    cur_binding,
++                    self.holder.dependencies.as_ptr() as *mut DependencyListHead,
++                    free,
++                    #[cfg(slint_debug_property)]
++                    &self.holder.debug_name,
++                );
++            }
++        });
++        #[cfg(not(feature = "std"))]
 +        current_binding_storage::with(|cur_binding| {
 +            if let Some(cur_binding) = cur_binding {
 +                BindingHolder::register_self_as_dependency(
@@ -2533,7 +2812,27 @@ diff -ruN a/i-slint-core/properties.rs b/i-slint-core/properties.rs
      /// Registers this property tracker as a dependency to the current binding being evaluated.
      pub fn register_as_dependency_to_current_binding(self: Pin<&Self>) {
          // Safety: only reading dep_nodes, not moving it
-@@ -1438,6 +1593,18 @@
+         if !NEEDS_SET_DIRTY && unsafe { (*self.holder.dep_nodes.get()).is_empty() } {
+             return;
+         }
++        #[cfg(feature = "std")]
++        current_binding_storage::with_binding_and_free(|cur_binding, free| {
++            if let Some(cur_binding) = cur_binding {
++                debug_assert!(self.holder.dependencies.get() != const_sentinel());
++                BindingHolder::register_self_as_dependency_with(
++                    cur_binding,
++                    self.holder.dependencies.as_ptr() as *mut DependencyListHead,
++                    free,
++                    #[cfg(slint_debug_property)]
++                    &self.holder.debug_name,
++                );
++            }
++        });
++        #[cfg(not(feature = "std"))]
+         current_binding_storage::with(|cur_binding| {
+             if let Some(cur_binding) = cur_binding {
+                 debug_assert!(self.holder.dependencies.get() != const_sentinel());
+@@ -1438,6 +1725,18 @@
          r
      }
  
@@ -2572,6 +2871,98 @@ diff -ruN a/i-slint-core/textlayout/sharedparley/cache.rs b/i-slint-core/textlay
      /// Returns the cached content widths of `item_rc`, computing them on a miss.
      ///
      /// The entry is invalidated by the properties `compute` reads, so it must read the
+diff -ruN a/i-slint-core/timers.rs b/i-slint-core/timers.rs
+--- i-slint-core/timers.rs
++++ i-slint-core/timers.rs
+@@ -296,6 +296,8 @@
+ pub struct TimerList {
+     timers: slab::Slab<TimerData>,
+     active_timers: Vec<ActiveTimer>,
++    /// Reusable buffer for [`Self::activate_expired`] so periodic ticks avoid heap churn.
++    expired_scratch: Vec<ActiveTimer>,
+     /// Set while [`TimerList::activate_expired`] walks the timers, so a re-entrant call skips it.
+     activating: bool,
+     /// This list's index in [`ThreadTimers::lists`], assigned the first time a timer id naming it
+@@ -373,44 +375,36 @@
+         timers.borrow_mut().activating = true;
+         let _activating = ActivationGuard(timers);
+ 
+-        // Re-register all timers that expired but are repeating, as well as all that haven't expired yet. This is
+-        // done in one shot to ensure a consistent state by the time the callbacks are invoked.
+-        let expired_timers = {
++        // Re-register all timers that expired but are repeating while leaving future timers in place.
++        // This preserves `active_timers`'s allocation across ticks.
++        let mut expired_timers = {
+             let mut timers = timers.borrow_mut();
+ 
+-            // Empty active_timers and rebuild it, to preserve insertion order across expired and not expired timers.
+-            let mut active_timers = core::mem::take(&mut timers.active_timers);
+-
+             let expired_vs_remaining_timers_partition_point =
+-                active_timers.partition_point(|active_timer| active_timer.timeout <= now);
++                timers.active_timers.partition_point(|active_timer| active_timer.timeout <= now);
+ 
+-            let (expired_timers, timers_not_activated_this_time) =
+-                active_timers.split_at(expired_vs_remaining_timers_partition_point);
++            let mut expired = core::mem::take(&mut timers.expired_scratch);
++            expired.clear();
++            expired.extend(timers.active_timers.drain(..expired_vs_remaining_timers_partition_point));
+ 
+-            for expired_timer in expired_timers {
++            for expired_timer in &expired {
+                 let timer = &mut timers.timers[expired_timer.id];
+                 assert!(!timer.being_activated);
+                 timer.being_activated = true;
+ 
+                 if matches!(timers.timers[expired_timer.id].mode, TimerMode::Repeated) {
+-                    timers.activate_timer(expired_timer.id);
++                    timers.activate_timer_at(expired_timer.id, now);
+                 } else {
+                     timers.timers[expired_timer.id].running = false;
+                 }
+             }
+ 
+-            for future_timer in timers_not_activated_this_time.iter() {
+-                timers.register_active_timer(*future_timer);
+-            }
+-
+-            // turn `expired_timers` slice into a truncated vec.
+-            active_timers.truncate(expired_vs_remaining_timers_partition_point);
+-            active_timers
++            expired
+         };
+ 
+         let any_activated = !expired_timers.is_empty();
+ 
+-        for active_timer in expired_timers.into_iter() {
++        for active_timer in expired_timers.drain(..) {
+             let mut callback = {
+                 let mut timers = timers.borrow_mut();
+ 
+@@ -449,6 +443,7 @@
+                 t.being_activated = false;
+             }
+         }
++        timers.borrow_mut().expired_scratch = expired_timers;
+         any_activated
+     }
+ 
+@@ -494,9 +489,14 @@
+     }
+ 
+     fn activate_timer(&mut self, id: usize) {
++        let now = self.now();
++        self.activate_timer_at(id, now);
++    }
++
++    fn activate_timer_at(&mut self, id: usize, now: Instant) {
+         self.register_active_timer(ActiveTimer {
+             id,
+-            timeout: self.now() + self.timers[id].duration,
++            timeout: now + self.timers[id].duration,
+         });
+     }
+ 
 diff -ruN a/i-slint-core/window.rs b/i-slint-core/window.rs
 --- i-slint-core/window.rs
 +++ i-slint-core/window.rs
@@ -2950,12 +3341,69 @@ diff -ruN a/i-slint-renderer-skia/cached_image.rs b/i-slint-renderer-skia/cached
 diff -ruN a/i-slint-renderer-skia/font_cache.rs b/i-slint-renderer-skia/font_cache.rs
 --- i-slint-renderer-skia/font_cache.rs
 +++ i-slint-renderer-skia/font_cache.rs
-@@ -16,7 +16,24 @@
-     // Use HashedBlob in key to keep strong reference to font data blob,
-     // preventing eviction from fontique's shared cache (see commit 30a03cf).
-     // The u64 is a hash of variation settings (0 for base typefaces).
+@@ -2,26 +2,83 @@
+ // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
+ 
+ use clru::CLruCache;
+-use i_slint_common::sharedfontique::HashedBlob;
+ use i_slint_core::textlayout::sharedparley::{fontique, parley};
+ use std::cell::RefCell;
+-use std::collections::hash_map::DefaultHasher;
+-use std::hash::{Hash, Hasher};
++use std::hash::{BuildHasher, Hasher};
+ use std::num::NonZeroUsize;
+ 
+ const FONT_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(64).unwrap();
+ 
++#[derive(Default, Clone, Copy)]
++struct FastBuildHasher;
++
++struct FastHasher(u64);
++
++impl BuildHasher for FastBuildHasher {
++    type Hasher = FastHasher;
++    #[inline]
++    fn build_hasher(&self) -> FastHasher {
++        FastHasher(0)
++    }
++}
++
++impl Hasher for FastHasher {
++    #[inline]
++    fn finish(&self) -> u64 {
++        self.0 ^ (self.0 >> 32)
++    }
++    #[inline]
++    fn write(&mut self, bytes: &[u8]) {
++        for &b in bytes {
++            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
++        }
++    }
++    #[inline]
++    fn write_u32(&mut self, i: u32) {
++        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517c_c1b7_2722_0a95);
++    }
++    #[inline]
++    fn write_u64(&mut self, i: u64) {
++        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517c_c1b7_2722_0a95);
++    }
++}
++
++struct CachedFont {
++    // Keep a strong reference to font data blob so fontique's shared cache does not evict it
++    // (see commit 30a03cf), without cloning the blob on every cache hit.
++    _blob: fontique::Blob<u8>,
++    font: Option<Font>,
++}
++
+ pub struct FontCache {
+     font_mgr: skia_safe::FontMgr,
+-    // Use HashedBlob in key to keep strong reference to font data blob,
+-    // preventing eviction from fontique's shared cache (see commit 30a03cf).
+-    // The u64 is a hash of variation settings (0 for base typefaces).
 -    fonts: CLruCache<(HashedBlob, u32, u64), Option<skia_safe::Typeface>>,
-+    fonts: CLruCache<(HashedBlob, u32, u64), Option<Font>>,
++    // Keyed by (blob_id, face_index, variations_hash) for zero-clone lookups.
++    fonts: CLruCache<(u64, u32, u64), CachedFont, FastBuildHasher>,
 +}
 +
 +#[derive(Clone)]
@@ -2976,7 +3424,16 @@ diff -ruN a/i-slint-renderer-skia/font_cache.rs b/i-slint-renderer-skia/font_cac
  }
  
  impl Default for FontCache {
-@@ -30,7 +47,7 @@
+     fn default() -> Self {
+-        Self { font_mgr: skia_safe::FontMgr::new(), fonts: CLruCache::new(FONT_CACHE_CAPACITY) }
++        Self {
++            font_mgr: skia_safe::FontMgr::new(),
++            fonts: CLruCache::with_hasher(FONT_CACHE_CAPACITY, FastBuildHasher),
++        }
+     }
+ }
+ 
+@@ -30,23 +87,23 @@
          &mut self,
          font: &parley::FontData,
          synthesis: &fontique::Synthesis,
@@ -2985,25 +3442,58 @@ diff -ruN a/i-slint-renderer-skia/font_cache.rs b/i-slint-renderer-skia/font_cac
          let variation_settings = synthesis.variation_settings();
  
          let mut variations_hash = 0u64;
-@@ -72,8 +89,9 @@
+         if !variation_settings.is_empty() {
+-            let mut hasher = DefaultHasher::new();
++            let mut hasher = FastHasher(0);
+             for &(tag, value) in variation_settings {
+-                tag.to_be_bytes().hash(&mut hasher);
+-                value.to_bits().hash(&mut hasher);
++                hasher.write_u32(u32::from_be_bytes(tag.to_be_bytes()));
++                hasher.write_u32(value.to_bits());
+             }
+             variations_hash = hasher.finish();
+         }
+ 
+-        let key = (font.data.clone().into(), font.index, variations_hash);
++        let key = (font.data.id(), font.index, variations_hash);
+ 
+         if let Some(cached) = self.fonts.get(&key) {
+-            return cached.clone();
++            return cached.font.clone();
+         }
+ 
+         let mut typeface = self.load_typeface_internal(font);
+@@ -72,8 +129,9 @@
              });
          }
  
 -        self.fonts.put(key, typeface.clone());
 -        typeface
-+        let font = typeface.map(Font::from);
-+        self.fonts.put(key, font.clone());
-+        font
++        let loaded = typeface.map(Font::from);
++        self.fonts.put(key, CachedFont { _blob: font.data.clone(), font: loaded.clone() });
++        loaded
      }
  
      fn load_typeface_internal(&self, font: &parley::FontData) -> Option<skia_safe::Typeface> {
 diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemrenderer.rs
 --- i-slint-renderer-skia/itemrenderer.rs
 +++ i-slint-renderer-skia/itemrenderer.rs
-@@ -30,6 +30,59 @@
+@@ -3,6 +3,7 @@
+ 
+ // cSpell: ignore rrect skpath
+ 
++use std::cell::RefCell;
+ use std::pin::Pin;
+ 
+ use super::{PhysicalBorderRadius, PhysicalLength, PhysicalPoint, PhysicalRect, PhysicalSize};
+@@ -30,6 +31,63 @@
  struct RenderState {
      alpha: f32,
      transform: i_slint_core::lengths::ItemTransform,
++    /// Mirror of `canvas.local_to_device_as_3x3()` in physical pixels, avoiding 10 C++ FFI calls
++    /// per drawn primitive on affine 2D canvases.
++    device_transform: euclid::Transform2D<f32, PhysicalPx, PhysicalPx>,
++    has_perspective: bool,
 +    /// The clip in the coordinates of the current item, once somebody asked: every item does, and
 +    /// Skia inverts the canvas matrix for each answer.
 +    /// In the coordinates of the item. Asking Skia for it costs more than moving it along.
@@ -3011,7 +3501,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
 +}
 +
 +/// The corners a rounded clip cuts off, as they were before its content was drawn.
-+struct CutCorners {
++pub(crate) struct CutCorners {
 +    /// The clip ends together with this level of the state stack.
 +    level: usize,
 +    /// The clip and the part of it that can be drawn to, in pixels of the top layer.
@@ -3054,13 +3544,13 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
 +    }
 +}
 +
-+struct SavedState {
++pub(crate) struct SavedState {
 +    state: RenderState,
 +    canvas_save_count: usize,
  }
  
  pub struct SkiaItemRenderer<'a> {
-@@ -37,16 +90,45 @@
+@@ -37,20 +95,103 @@
      pub scale_factor: ScaleFactor,
      pub window: &'a i_slint_core::api::Window,
      surface: Option<&'a dyn crate::Surface>,
@@ -3068,6 +3558,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
 +    state_stack: Vec<SavedState>,
      current_state: RenderState,
 +    cut_corners: Vec<CutCorners>,
++    return_buffers: Option<(&'a RefCell<Vec<SavedState>>, &'a RefCell<Vec<CutCorners>>)>,
      image_cache: &'a ItemCache<Option<skia_safe::Image>>,
      layer_cache: &'a ItemCache<Option<(PhysicalPoint, skia_safe::Image)>>,
      path_cache: &'a ItemCache<Option<(Vector2D<f32, PhysicalPx>, skia_safe::Path)>>,
@@ -3104,27 +3595,160 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
 +        .unwrap_or(image)
 +    }
 +
++    #[cfg(debug_assertions)]
++    fn assert_device_transform(&self) {
++        if self.current_state.has_perspective {
++            return;
++        }
++        let real = self.canvas.local_to_device_as_3x3();
++        let t = self.current_state.device_transform;
++        let eps = 1e-2;
++        assert!(
++            (t.m11 - real.scale_x()).abs() <= eps
++                && (t.m12 - real.skew_y()).abs() <= eps
++                && (t.m21 - real.skew_x()).abs() <= eps
++                && (t.m22 - real.scale_y()).abs() <= eps
++                && (t.m31 - real.translate_x()).abs() <= eps
++                && (t.m32 - real.translate_y()).abs() <= eps,
++            "tracked device_transform {t:?} diverged from Skia canvas {real:?}"
++        );
++    }
++
++    #[inline]
++    fn device_is_translate(&self) -> bool {
++        let t = self.current_state.device_transform;
++        !self.current_state.has_perspective
++            && t.m11 == 1.0
++            && t.m12 == 0.0
++            && t.m21 == 0.0
++            && t.m22 == 1.0
++    }
++
      /// The device position of the item's origin, when the canvas only translates the item.
      fn translation_origin(&self) -> Option<skia_safe::Point> {
-         let transform = self.canvas.local_to_device_as_3x3();
-@@ -63,21 +145,27 @@
+-        let transform = self.canvas.local_to_device_as_3x3();
+-        transform.is_translate().then(|| transform.map_point(skia_safe::Point::default()))
++        #[cfg(debug_assertions)]
++        self.assert_device_transform();
++        if self.current_state.has_perspective {
++            let transform = self.canvas.local_to_device_as_3x3();
++            return transform.is_translate().then(|| transform.map_point(skia_safe::Point::default()));
++        }
++        let t = self.current_state.device_transform;
++        self.device_is_translate().then(|| skia_safe::Point::new(t.m31, t.m32))
++    }
++
++    fn transform_max_scale(&self) -> f32 {
++        #[cfg(debug_assertions)]
++        self.assert_device_transform();
++        if self.current_state.has_perspective {
++            return self.canvas.local_to_device_as_3x3().max_scale();
++        }
++        let t = self.current_state.device_transform;
++        if t.m12 == 0.0 && t.m21 == 0.0 {
++            if t.m11 == 1.0 && t.m22 == 1.0 {
++                1.0
++            } else {
++                t.m11.abs().max(t.m22.abs())
++            }
++        } else {
++            self.canvas.local_to_device_as_3x3().max_scale()
++        }
+     }
+ 
+     pub fn new(
+@@ -63,21 +204,100 @@
          text_layout_cache: &'a sharedparley::TextLayoutCache,
          box_shadow_cache: &'a SkiaBoxShadowCache,
      ) -> Self {
++        Self::create(
++            canvas,
++            window,
++            surface,
++            image_cache,
++            layer_cache,
++            path_cache,
++            text_layout_cache,
++            box_shadow_cache,
++            Vec::new(),
++            Vec::new(),
++            None,
++        )
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    pub(crate) fn new_with_buffers(
++        canvas: &'a skia_safe::Canvas,
++        window: &'a i_slint_core::api::Window,
++        surface: Option<&'a dyn crate::Surface>,
++        image_cache: &'a ItemCache<Option<skia_safe::Image>>,
++        layer_cache: &'a ItemCache<Option<(PhysicalPoint, skia_safe::Image)>>,
++        path_cache: &'a ItemCache<Option<(Vector2D<f32, PhysicalPx>, skia_safe::Path)>>,
++        text_layout_cache: &'a sharedparley::TextLayoutCache,
++        box_shadow_cache: &'a SkiaBoxShadowCache,
++        state_stack_buf: &'a RefCell<Vec<SavedState>>,
++        cut_corners_buf: &'a RefCell<Vec<CutCorners>>,
++    ) -> Self {
++        let mut state_stack = state_stack_buf.take();
++        let mut cut_corners = cut_corners_buf.take();
++        state_stack.clear();
++        cut_corners.clear();
++        Self::create(
++            canvas,
++            window,
++            surface,
++            image_cache,
++            layer_cache,
++            path_cache,
++            text_layout_cache,
++            box_shadow_cache,
++            state_stack,
++            cut_corners,
++            Some((state_stack_buf, cut_corners_buf)),
++        )
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    fn create(
++        canvas: &'a skia_safe::Canvas,
++        window: &'a i_slint_core::api::Window,
++        surface: Option<&'a dyn crate::Surface>,
++        image_cache: &'a ItemCache<Option<skia_safe::Image>>,
++        layer_cache: &'a ItemCache<Option<(PhysicalPoint, skia_safe::Image)>>,
++        path_cache: &'a ItemCache<Option<(Vector2D<f32, PhysicalPx>, skia_safe::Path)>>,
++        text_layout_cache: &'a sharedparley::TextLayoutCache,
++        box_shadow_cache: &'a SkiaBoxShadowCache,
++        state_stack: Vec<SavedState>,
++        cut_corners: Vec<CutCorners>,
++        return_buffers: Option<(&'a RefCell<Vec<SavedState>>, &'a RefCell<Vec<CutCorners>>)>,
++    ) -> Self {
 +        let scale_factor = ScaleFactor::new(window.scale_factor());
++        let m = canvas.local_to_device_as_3x3();
++        let device_transform = euclid::Transform2D::new(
++            m.scale_x(),
++            m.skew_y(),
++            m.skew_x(),
++            m.scale_y(),
++            m.translate_x(),
++            m.translate_y(),
++        );
          Self {
              canvas,
 -            scale_factor: ScaleFactor::new(window.scale_factor()),
 +            scale_factor,
              window,
              surface,
-             state_stack: Vec::new(),
+-            state_stack: Vec::new(),
++            state_stack,
              current_state: RenderState {
                  alpha: 1.0,
                  transform: i_slint_core::lengths::ItemTransform::identity(),
++                device_transform,
++                has_perspective: m.has_perspective(),
 +                clip: Self::clip_of(canvas, scale_factor),
              },
-+            cut_corners: Vec::new(),
++            cut_corners,
++            return_buffers,
              image_cache,
              layer_cache,
              path_cache,
@@ -3136,7 +3760,24 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          }
      }
  
-@@ -281,18 +369,31 @@
+@@ -103,7 +323,15 @@
+     /// Skia leaves anti-aliasing off by default, which keeps an upright rectangle's edges crisp.
+     /// A transform that tilts the rectangle turns those edges into stair steps instead.
+     fn needs_anti_alias(&self) -> bool {
+-        !self.canvas.local_to_device_as_3x3().preserves_axis_alignment()
++        #[cfg(debug_assertions)]
++        self.assert_device_transform();
++        if self.current_state.has_perspective {
++            return !self.canvas.local_to_device_as_3x3().preserves_axis_alignment();
++        }
++        let t = self.current_state.device_transform;
++        let axis_aligned = (t.m12 == 0.0 && t.m21 == 0.0 && t.m11 != 0.0 && t.m22 != 0.0)
++            || (t.m11 == 0.0 && t.m22 == 0.0 && t.m12 != 0.0 && t.m21 != 0.0);
++        !axis_aligned
+     }
+ 
+     fn render_drop_shadow_image(
+@@ -281,18 +509,31 @@
          width: PhysicalLength,
          height: PhysicalLength,
      ) -> Option<skia_safe::Paint> {
@@ -3175,13 +3816,14 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
      fn brush_to_shader(
          mut paint: skia_safe::Paint,
          brush: Brush,
-@@ -411,53 +512,131 @@
+@@ -411,53 +652,131 @@
          dest_rect: PhysicalRect,
      ) {
          let tiling = item.tiling();
 -        let image_fit =
 -            || if tiling != Default::default() { ImageFit::Preserve } else { item.image_fit() };
-         let transform_scale = self.canvas.local_to_device_as_3x3().max_scale();
+-        let transform_scale = self.canvas.local_to_device_as_3x3().max_scale();
++        let transform_scale = self.transform_max_scale();
          let scale_factor = self.scale_factor;
  
 -        // TODO: avoid doing creating an SkImage multiple times when the same source is used in multiple image elements
@@ -3344,10 +3986,34 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
  
          let Some(skia_image) = skia_image else { return };
          let source_size = source.size();
-@@ -492,12 +671,17 @@
-             .collect()
-         };
- 
+@@ -467,37 +786,23 @@
+             // source size.
+             return;
+         }
+-        let fits = if let i_slint_core::ImageInner::NineSlice(nine) =
+-            <&i_slint_core::ImageInner>::from(&source)
+-        {
+-            i_slint_core::graphics::fit9slice(
+-                source_size.cast(),
+-                nine.1,
+-                dest_rect.size,
+-                self.scale_factor,
+-                item.alignment(),
+-                tiling,
+-            )
+-            .collect::<Vec<_>>()
+-        } else {
+-            i_slint_core::graphics::fit(
+-                item.image_fit(),
+-                dest_rect.size,
+-                item.source_clip().unwrap_or_else(|| euclid::Rect::from_size(source_size.cast())),
+-                self.scale_factor,
+-                item.alignment(),
+-                tiling,
+-            )
+-            .into_iter()
+-            .collect()
+-        };
 +        let mut paint = self.default_paint().unwrap_or_default();
 +        if let Some(color) = solid_tint {
 +            paint.set_color_filter(skia_safe::color_filters::blend(
@@ -3355,26 +4021,59 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
 +                skia_safe::BlendMode::SrcIn,
 +            ));
 +        }
-+
-         let _saved_canvas = self.pixel_align_origin_auto_restore();
-         for fit in fits {
+ 
+-        let _saved_canvas = self.pixel_align_origin_auto_restore();
+-        for fit in fits {
 -            self.canvas.save();
--
++        let filter_mode: skia_safe::sampling_options::SamplingOptions = match item.rendering() {
++            ImageRendering::Pixelated => skia_safe::sampling_options::FilterMode::Nearest,
++            ImageRendering::Smooth | _ => skia_safe::sampling_options::FilterMode::Linear,
++        }
++        .into();
+ 
++        let _saved_canvas = self.pixel_align_origin_auto_restore();
++        let draw_fit = |canvas: &skia_safe::Canvas, fit: i_slint_core::graphics::FitResult| {
              let dst = to_skia_rect(&PhysicalRect::new(fit.offset, fit.size));
 -            self.canvas.clip_rect(dst, None, None);
              let src = skia_safe::IRect::from_xywh(
                  skia_image.width() * fit.clip_rect.origin.x / source_size.width as i32,
                  skia_image.height() * fit.clip_rect.origin.y / source_size.height as i32,
-@@ -513,6 +697,8 @@
-                 .into();
+@@ -505,14 +810,9 @@
+                 skia_image.height() * fit.clip_rect.size.height / source_size.height as i32,
+             );
  
+-            let filter_mode: skia_safe::sampling_options::SamplingOptions =
+-                match item.rendering() {
+-                    ImageRendering::Pixelated => skia_safe::sampling_options::FilterMode::Nearest,
+-                    ImageRendering::Smooth | _ => skia_safe::sampling_options::FilterMode::Linear,
+-                }
+-                .into();
+-
              if let Some(tiled_offset) = fit.tiled {
-+                self.canvas.save();
-+                self.canvas.clip_rect(dst, None, None);
++                canvas.save();
++                canvas.clip_rect(dst, None, None);
                  let matrix = Matrix::translate(((fit.offset.x as i32), (fit.offset.y as i32)))
                      * Matrix::scale((
                          fit.source_to_target_x * source_size.width as f32
-@@ -553,23 +739,20 @@
+@@ -530,7 +830,7 @@
+                 } else {
+                     skia_image
+                         .make_subset(
+-                            self.canvas
++                            canvas
+                                 .recording_context()
+                                 .as_mut()
+                                 .map(|c| c.as_recorder() as &mut dyn skia_safe::Recorder),
+@@ -540,7 +840,7 @@
+                         .or_else(|| {
+                             skia_image
+                                 .make_raster_image(
+-                                    self.canvas.direct_context().as_mut(),
++                                    canvas.direct_context().as_mut(),
+                                     skia_safe::image::CachingHint::Allow,
+                                 )?
+                                 .make_subset(
+@@ -553,23 +853,43 @@
                  if let Some(shader) = tile.and_then(|i| {
                      i.to_shader((TileMode::Repeat, TileMode::Repeat), filter_mode, &matrix)
                  }) {
@@ -3383,7 +4082,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
 -                    self.canvas.draw_paint(&paint);
 +                    let mut tiled_paint = paint.clone();
 +                    tiled_paint.set_shader(shader);
-+                    self.canvas.draw_paint(&tiled_paint);
++                    canvas.draw_paint(&tiled_paint);
                  }
 -            } else if let Some(transform) =
 -                skia_safe::Matrix::rect_2_rect(skia_safe::Rect::from(src), dst, None)
@@ -3392,9 +4091,9 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
 -                self.canvas.draw_image_with_sampling_options(
 -                    skia_image.clone(),
 -                    skia_safe::Point::default(),
-+                self.canvas.restore();
++                canvas.restore();
 +            } else if !src.is_empty() {
-+                self.canvas.draw_image_rect_with_sampling_options(
++                canvas.draw_image_rect_with_sampling_options(
 +                    &skia_image,
 +                    Some((&skia_safe::Rect::from(src), skia_safe::canvas::SrcRectConstraint::Fast)),
 +                    dst,
@@ -3403,15 +4102,50 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
 +                    &paint,
                  );
              }
--
++        };
+ 
 -            self.canvas.restore();
++        if let i_slint_core::ImageInner::NineSlice(nine) = <&i_slint_core::ImageInner>::from(&source)
++        {
++            for fit in i_slint_core::graphics::fit9slice(
++                source_size.cast(),
++                nine.1,
++                dest_rect.size,
++                self.scale_factor,
++                item.alignment(),
++                tiling,
++            ) {
++                draw_fit(self.canvas, fit);
++            }
++        } else if let Some(fit) = i_slint_core::graphics::fit(
++            item.image_fit(),
++            dest_rect.size,
++            item.source_clip().unwrap_or_else(|| euclid::Rect::from_size(source_size.cast())),
++            self.scale_factor,
++            item.alignment(),
++            tiling,
++        ) {
++            draw_fit(self.canvas, fit);
          }
      }
  
-@@ -589,6 +772,50 @@
+@@ -577,6 +897,8 @@
+         if let Some((layer_offset, layer_image)) =
+             i_slint_core::item_rendering::render_layer(self, item_rc)
+         {
++            self.current_state.device_transform =
++                self.current_state.device_transform.pre_translate(layer_offset.to_vector());
+             self.canvas.translate(skia_safe::Vector::from((layer_offset.x, layer_offset.y)));
+             let _saved_canvas = self.pixel_align_origin_auto_restore();
+             self.canvas.draw_image_with_sampling_options(
+@@ -589,46 +911,110 @@
          RenderingResult::ContinueRenderingWithoutChildren
      }
  
+-    // Snap the alignment anchor; the caller restores the canvas when this returns true.
+-    fn save_canvas_and_pixel_align_origin(&self, anchor: PhysicalPoint) -> bool {
+-        let local_to_device = self.canvas.local_to_device_as_3x3();
+-        if !local_to_device.is_translate() {
 +    /// Inside an anti-aliased clip Skia's software rasterizer blends everything row by row, several
 +    /// times slower than in a plain rectangle. With access to the pixels, clip to the rectangle and
 +    /// put its corners back in `restore_state`. Returns false when that's not possible.
@@ -3420,8 +4154,9 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
 +        let Some(origin) = self.translation_origin() else { return false };
 +        let Some(layer) = self.canvas.access_top_layer_pixels() else { return false };
 +        if layer.info.bytes_per_pixel() != 4 || radii.iter().any(|radius| *radius != radii[0]) {
-+            return false;
-+        }
+             return false;
+         }
+-        let Some(device_to_local) = local_to_device.invert() else {
 +        // The same whole pixels an image inside of the clip is aligned to.
 +        let aligned = skia_safe::Point::new(origin.x.round(), origin.y.round());
 +        self.canvas.clip_rect(shape.rect().with_offset(aligned - origin), None, false);
@@ -3446,7 +4181,9 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
 +    /// edge leaves a seam next to it, which differs when only a part of the window is repainted.
 +    fn clip_to_pixels(&self, shape: &skia_safe::RRect) -> bool {
 +        if !shape.is_rect() {
-+            return false;
+             return false;
+-        };
+-        let mut target_point = local_to_device.map_point(to_skia_point(anchor));
 +        }
 +        let Some(origin) = self.translation_origin() else { return false };
 +        let aligned = skia_safe::Point::new(origin.x.round(), origin.y.round());
@@ -3455,11 +4192,114 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
 +        self.canvas.clip_rect(pixels.with_offset(-origin), None, false);
 +        true
 +    }
+ 
+-        target_point.x = target_point.x.round();
+-        target_point.y = target_point.y.round();
++    // Snap the alignment anchor; the caller restores canvas and `device_transform` when Some.
++    fn save_canvas_and_pixel_align_origin(
++        &mut self,
++        anchor: PhysicalPoint,
++    ) -> Option<euclid::Transform2D<f32, PhysicalPx, PhysicalPx>> {
++        #[cfg(debug_assertions)]
++        self.assert_device_transform();
++        if !self.device_is_translate() {
++            return None;
++        }
++        let prev = self.current_state.device_transform;
++        let target_x = prev.m31 + anchor.x;
++        let target_y = prev.m32 + anchor.y;
++        let dx = target_x.round() - target_x;
++        let dy = target_y.round() - target_y;
+ 
+         self.canvas.save();
++        self.canvas.translate((dx, dy));
++        self.current_state.device_transform.m31 += dx;
++        self.current_state.device_transform.m32 += dy;
+ 
+-        self.canvas.translate(device_to_local.map_point(target_point) - to_skia_point(anchor));
+-
+-        true
++        Some(prev)
+     }
+ 
+     fn pixel_align_origin_auto_restore(&self) -> Option<skia_safe::canvas::AutoRestoredCanvas<'_>> {
+-        let local_to_device = self.canvas.local_to_device_as_3x3();
+-        if !local_to_device.is_translate() || local_to_device.is_identity() {
++        #[cfg(debug_assertions)]
++        self.assert_device_transform();
++        if !self.device_is_translate() {
+             return None;
+         }
+-        let device_to_local = local_to_device.invert()?;
+-        let mut target_point = local_to_device.map_point(skia_safe::Point::default());
+-
+-        target_point.x = target_point.x.round();
+-        target_point.y = target_point.y.round();
++        let t = self.current_state.device_transform;
++        if t.m31 == 0.0 && t.m32 == 0.0 {
++            return None;
++        }
++        let dx = t.m31.round() - t.m31;
++        let dy = t.m32.round() - t.m32;
+ 
+         let restore_point = skia_safe::AutoCanvasRestore::guard(self.canvas, true);
+-
+-        self.canvas.translate(device_to_local.map_point(target_point));
+-
++        self.canvas.translate((dx, dy));
+         Some(restore_point)
+     }
+ }
+ 
++impl Drop for SkiaItemRenderer<'_> {
++    fn drop(&mut self) {
++        if let Some((states_buf, corners_buf)) = self.return_buffers {
++            let mut states = std::mem::take(&mut self.state_stack);
++            let mut corners = std::mem::take(&mut self.cut_corners);
++            states.clear();
++            corners.clear();
++            if states.capacity() > 0 {
++                *states_buf.borrow_mut() = states;
++            }
++            if corners.capacity() > 0 {
++                *corners_buf.borrow_mut() = corners;
++            }
++        }
++    }
++}
 +
-     // Snap the alignment anchor; the caller restores the canvas when this returns true.
-     fn save_canvas_and_pixel_align_origin(&self, anchor: PhysicalPoint) -> bool {
-         let local_to_device = self.canvas.local_to_device_as_3x3();
-@@ -824,7 +1051,7 @@
+ impl ItemRenderer for SkiaItemRenderer<'_> {
+     fn global_alpha_transparent(&self) -> bool {
+         self.current_state.alpha == 0.0
+@@ -736,10 +1122,11 @@
+             horizontal,
+             vertical,
+         );
+-        let restore = self.save_canvas_and_pixel_align_origin(anchor);
++        let prev_transform = self.save_canvas_and_pixel_align_origin(anchor);
+         sharedparley::draw_text(self, text, Some(self_rc), size, Some(self.text_layout_cache));
+-        if restore {
++        if let Some(prev) = prev_transform {
+             self.canvas.restore();
++            self.current_state.device_transform = prev;
+         }
+     }
+ 
+@@ -754,10 +1141,11 @@
+             text_input.horizontal_alignment(),
+             text_input.vertical_alignment(),
+         );
+-        let restore = self.save_canvas_and_pixel_align_origin(anchor);
++        let prev_transform = self.save_canvas_and_pixel_align_origin(anchor);
+         sharedparley::draw_text_input(self, text_input, self_rc, size, self.text_layout_cache);
+-        if restore {
++        if let Some(prev) = prev_transform {
+             self.canvas.restore();
++            self.current_state.device_transform = prev;
+         }
+     }
+ 
+@@ -824,7 +1212,7 @@
                  None => return,
              };
  
@@ -3468,7 +4308,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
  
          let anti_alias = path.anti_alias();
  
-@@ -956,7 +1183,12 @@
+@@ -956,7 +1344,12 @@
              return;
          };
          self.canvas.save();
@@ -3482,7 +4322,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          let paint = Self::backdrop_layer_paint(self.current_state.alpha);
          let layer = skia_safe::canvas::SaveLayerRec::default()
              .bounds(&bounds)
-@@ -970,16 +1202,50 @@
+@@ -970,17 +1363,53 @@
      fn combine_clip(&mut self, rect: LogicalRect, radius: LogicalBorderRadius) -> bool {
          let rounded_rect =
              to_skia_rrect(&(rect * self.scale_factor), &(radius * self.scale_factor));
@@ -3534,23 +4374,33 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          self.current_state.transform = self.current_state.transform.pre_translate(distance.cast());
 +        self.current_state.clip = self.current_state.clip.translate(-distance);
          let distance = distance * self.scale_factor;
++        self.current_state.device_transform =
++            self.current_state.device_transform.pre_translate(distance);
          self.canvas.translate(skia_safe::Vector::from((distance.x, distance.y)));
      }
-@@ -992,11 +1258,13 @@
+ 
+@@ -991,12 +1420,20 @@
+     fn rotate(&mut self, angle_in_degrees: f32) {
          self.current_state.transform =
              self.current_state.transform.pre_rotate(euclid::Angle::degrees(angle_in_degrees));
++        self.current_state.device_transform = self
++            .current_state
++            .device_transform
++            .pre_rotate(euclid::Angle::degrees(angle_in_degrees));
          self.canvas.rotate(angle_in_degrees, None);
 +        self.current_state.clip = self.clip_from_canvas();
      }
  
      fn scale(&mut self, x_factor: f32, y_factor: f32) {
          self.current_state.transform = self.current_state.transform.pre_scale(x_factor, y_factor);
++        self.current_state.device_transform =
++            self.current_state.device_transform.pre_scale(x_factor, y_factor);
          self.canvas.scale((x_factor, y_factor));
 +        self.current_state.clip = self.clip_from_canvas();
      }
  
      fn apply_opacity(&mut self, opacity: f32) {
-@@ -1004,13 +1272,27 @@
+@@ -1004,13 +1441,27 @@
      }
  
      fn save_state(&mut self) {
@@ -3582,7 +4432,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
      }
  
      fn scale_factor(&self) -> ScaleFactor {
-@@ -1065,6 +1347,7 @@
+@@ -1065,6 +1516,7 @@
              1.,
              self.canvas,
              self.surface,
@@ -3590,7 +4440,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          );
  
          let skia_image = match skia_image {
-@@ -1105,26 +1388,15 @@
+@@ -1105,26 +1557,15 @@
                  paint.set_alpha_f(opacity);
                  paint
              };
@@ -3621,16 +4471,23 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
      }
  
      fn visit_layer(
-@@ -1183,6 +1455,8 @@
+@@ -1183,6 +1624,9 @@
              self.text_layout_cache,
              self.box_shadow_cache,
          );
 +        sub_renderer.texture_cache = self.texture_cache;
 +        sub_renderer.text_blobs = self.text_blobs;
++        sub_renderer.is_snapshot = self.is_snapshot;
          sub_renderer.translate(-bounding_rect.origin.to_vector());
  
          i_slint_core::item_rendering::render_item_children(
-@@ -1196,32 +1470,49 @@
+@@ -1191,37 +1635,55 @@
+             item_rc.index() as isize,
+             &WindowInner::from_pub(self.window).window_adapter(),
+         );
++        drop(sub_renderer);
+ 
+         surface.image_snapshot()
      }
  }
  
@@ -3693,7 +4550,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
      }
  
      fn platform_text_stroke_brush(
-@@ -1230,19 +1521,16 @@
+@@ -1230,19 +1692,16 @@
          physical_stroke_width: f32,
          size: LogicalSize,
      ) -> Option<Self::PlatformBrush> {
@@ -3717,7 +4574,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
              }
              None => None,
          }
-@@ -1268,11 +1556,18 @@
+@@ -1268,11 +1727,18 @@
          y_offset: sharedparley::PhysicalLength,
          glyphs_it: &mut dyn Iterator<Item = sharedparley::parley::layout::Glyph>,
      ) {
@@ -3737,7 +4594,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          let mut font = skia_safe::Font::from_typeface(type_face, font_size.get());
          font.set_subpixel(true);
          // The typeface itself is cached (keyed on blob + variation settings, not synthesis), so
-@@ -1284,21 +1579,35 @@
+@@ -1284,21 +1750,35 @@
          if let Some(skew_degrees) = synthesis.skew() {
              // Skia skews text left/right relative to the y-axis; a negative skew leans glyphs
              // to the right, matching the forward lean of real italic/oblique faces.
@@ -3786,7 +4643,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
      }
  
      fn fill_rectangle(
-@@ -1315,6 +1624,7 @@
+@@ -1315,6 +1795,7 @@
              physical_rect.height(),
          );
  
@@ -3794,7 +4651,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          if radius.get() <= 0.0 && border.is_none() {
              self.canvas.draw_rect(rect, &paint);
              return;
-@@ -1323,9 +1633,10 @@
+@@ -1323,9 +1804,10 @@
          let rrect = skia_safe::RRect::new_rect_xy(rect, radius.get(), radius.get());
          self.canvas.draw_rrect(rrect, &paint);
  
@@ -3852,7 +4709,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
  /// Builds a shader of a single Slint color, see [`solid_paint`] for the color space.
  pub(crate) fn color_shader(color: &i_slint_core::Color) -> skia_safe::Shader {
      skia_safe::shaders::color(itemrenderer::to_skia_color(color))
-@@ -400,15 +412,129 @@
+@@ -400,15 +412,160 @@
      }
  }
  
@@ -3878,9 +4735,36 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
 +    Whole,
 +}
 +
++/// Up to [`DirtyRegion::MAX_COUNT`] pixel rectangles on the stack, avoiding per-frame `Vec`s.
++#[derive(Clone, Copy, Default)]
++pub struct WindowRects {
++    rects: [[i32; 4]; i_slint_core::partial_renderer::DirtyRegion::MAX_COUNT],
++    len: u8,
++}
++
++impl WindowRects {
++    pub(crate) fn single(rect: [i32; 4]) -> Self {
++        let mut out = Self::default();
++        out.rects[0] = rect;
++        out.len = 1;
++        out
++    }
++
++    pub fn as_slice(&self) -> &[[i32; 4]] {
++        &self.rects[..self.len as usize]
++    }
++}
++
++impl core::ops::Deref for WindowRects {
++    type Target = [[i32; 4]];
++    fn deref(&self) -> &Self::Target {
++        self.as_slice()
++    }
++}
++
 +std::thread_local! {
 +    static UNDERLAY: RefCell<Option<Box<dyn Fn() -> Underlay>>> = const { RefCell::new(None) };
-+    static UNDERLAY_REGION: RefCell<Vec<[i32; 4]>> = const { RefCell::new(Vec::new()) };
++    static UNDERLAY_REGION: Cell<WindowRects> = const { Cell::new(WindowRects { rects: [[0; 4]; 3], len: 0 }) };
 +    static WHOLE_FRAMES: Cell<bool> = const { Cell::new(false) };
 +}
 +
@@ -3894,8 +4778,8 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
 +
 +/// For `RenderingState::BeforeRendering`: the parts of the window that this frame repaints,
 +/// in pixels as `glScissor` takes them, with y from the bottom.
-+pub fn underlay_region() -> Vec<[i32; 4]> {
-+    UNDERLAY_REGION.with_borrow(Clone::clone)
++pub fn underlay_region() -> WindowRects {
++    UNDERLAY_REGION.get()
 +}
 +
 +/// Repaints the whole window in every frame, for drivers that lose the last one.
@@ -3946,17 +4830,21 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
 +    region: &DirtyRegion,
 +    scale_factor: ScaleFactor,
 +    size: PhysicalWindowSize,
-+) -> Vec<[i32; 4]> {
++) -> WindowRects {
 +    let (width, height) = (size.width as i32, size.height as i32);
-+    region
-+        .iter()
-+        .map(|rect| {
-+            let rect = exact_pixels(rect, scale_factor).cast::<i32>();
-+            let (left, right) = (rect.min.x.max(0), rect.max.x.min(width));
-+            let (top, bottom) = (rect.min.y.max(0), rect.max.y.min(height));
-+            [left, height - bottom, (right - left).max(0), (bottom - top).max(0)]
-+        })
-+        .collect()
++    let mut out = WindowRects::default();
++    for rect in region.iter() {
++        if (out.len as usize) >= out.rects.len() {
++            break;
++        }
++        let rect = exact_pixels(rect, scale_factor).cast::<i32>();
++        let (left, right) = (rect.min.x.max(0), rect.max.x.min(width));
++        let (top, bottom) = (rect.min.y.max(0), rect.max.y.min(height));
++        out.rects[out.len as usize] =
++            [left, height - bottom, (right - left).max(0), (bottom - top).max(0)];
++        out.len += 1;
++    }
++    out
 +}
 +
 +/// While the whole window keeps moving, as in a scroll, looking for what changed is wasted work.
@@ -3991,7 +4879,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
  }
  
  #[derive(Default)]
-@@ -444,10 +570,19 @@
+@@ -444,10 +601,21 @@
      surface: RefCell<Option<Box<dyn Surface>>>,
      surface_factory: SurfaceFactoryFn,
      pre_present_callback: RefCell<Option<Box<dyn FnMut()>>>,
@@ -4005,6 +4893,8 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
 +    busy: Cell<Busy>,
 +    texture_cache: texture_cache::TextureCache,
 +    text_blobs: text_blobs::TextBlobs,
++    state_stack_buf: RefCell<Vec<itemrenderer::SavedState>>,
++    cut_corners_buf: RefCell<Vec<itemrenderer::CutCorners>>,
      dirty_region_debug_mode: DirtyRegionDebugMode,
 -    /// Tracking dirty regions indexed by buffer age - 1. More than 3 back buffers aren't supported, but also unlikely to happen.
 -    dirty_region_history: RefCell<[DirtyRegion; 3]>,
@@ -4014,7 +4904,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
      shared_context: SkiaSharedContext,
  }
  
-@@ -478,7 +613,6 @@
+@@ -478,7 +646,6 @@
      fn new_with_surface_factory(
          context: &SkiaSharedContext,
          surface_factory: SurfaceFactoryFn,
@@ -4022,7 +4912,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
      ) -> Self {
          Self {
              maybe_window_adapter: Default::default(),
-@@ -494,7 +628,14 @@
+@@ -494,7 +661,16 @@
              surface: Default::default(),
              surface_factory,
              pre_present_callback: Default::default(),
@@ -4035,10 +4925,12 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
 +            busy: Default::default(),
 +            texture_cache: Default::default(),
 +            text_blobs: Default::default(),
++            state_stack_buf: Default::default(),
++            cut_corners_buf: Default::default(),
              dirty_region_debug_mode: Default::default(),
              dirty_region_history: Default::default(),
              shared_context: context.clone(),
-@@ -506,7 +647,6 @@
+@@ -506,7 +682,6 @@
          Self::new_with_surface_factory(
              context,
              create_default_surface,
@@ -4046,7 +4938,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          )
      }
  
-@@ -516,7 +656,6 @@
+@@ -516,7 +691,6 @@
          Self::new_with_surface_factory(
              context,
              surface_factory::<software_surface::SoftwareSurface>,
@@ -4054,7 +4946,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          )
      }
  
-@@ -526,7 +665,6 @@
+@@ -526,7 +700,6 @@
          Self::new_with_surface_factory(
              context,
              surface_factory::<opengl_surface::OpenGLSurface>,
@@ -4062,7 +4954,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          )
      }
  
-@@ -536,7 +674,6 @@
+@@ -536,7 +709,6 @@
          Self::new_with_surface_factory(
              context,
              metal_wgpu_surface_factory,
@@ -4070,7 +4962,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          )
      }
  
-@@ -546,7 +683,6 @@
+@@ -546,7 +718,6 @@
          Self::new_with_surface_factory(
              context,
              vulkan_wgpu_surface_factory,
@@ -4078,7 +4970,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          )
      }
  
-@@ -556,7 +692,6 @@
+@@ -556,7 +727,6 @@
          Self::new_with_surface_factory(
              context,
              direct3d_wgpu_surface_factory,
@@ -4086,7 +4978,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          )
      }
  
-@@ -566,7 +701,6 @@
+@@ -566,7 +736,6 @@
          Self::new_with_surface_factory(
              context,
              surface_factory::<wgpu_30_surface::WGPUSurface>,
@@ -4094,7 +4986,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          )
      }
  
-@@ -576,7 +710,6 @@
+@@ -576,7 +745,6 @@
          Self::new_with_surface_factory(
              context,
              surface_factory::<wgpu_29_surface::WGPUSurface>,
@@ -4102,7 +4994,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          )
      }
  
-@@ -604,10 +737,8 @@
+@@ -604,10 +772,8 @@
              |_, _, _, _, _, _| {
                  Err("Skia renderer constructed with surface does not support dynamic surface re-creation".into())
              },
@@ -4114,7 +5006,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          renderer
      }
  
-@@ -626,13 +757,18 @@
+@@ -626,13 +792,18 @@
          self.layer_cache.clear_all();
          self.path_cache.clear_all();
          self.box_shadow_cache.clear();
@@ -4134,7 +5026,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          *self.surface.borrow_mut() = Some(surface);
      }
  
-@@ -705,8 +841,25 @@
+@@ -705,8 +876,25 @@
  
      /// Drops the GPU resources Skia caches, so that the next frame uploads glyphs and images again.
      pub fn free_gpu_resources(&self) {
@@ -4161,7 +5053,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          }
      }
  
-@@ -764,6 +917,7 @@
+@@ -764,6 +952,7 @@
                      Some(surface.as_ref()),
                      window,
                      true,
@@ -4169,7 +5061,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
                  )
              },
              &self.pre_present_callback,
-@@ -780,6 +934,7 @@
+@@ -780,6 +969,7 @@
          surface: Option<&dyn Surface>,
          window: &i_slint_core::api::Window,
          invoke_rendering_notifier: bool,
@@ -4177,7 +5069,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
      ) -> Result<Option<DirtyRegion>, PlatformError> {
          skia_canvas.rotate(rotation_angle_degrees, None);
          skia_canvas.translate(translation);
-@@ -795,6 +950,7 @@
+@@ -795,6 +985,7 @@
                      surface,
                      window,
                      invoke_rendering_notifier,
@@ -4185,7 +5077,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
                      components,
                      post_render,
                  )
-@@ -820,6 +976,7 @@
+@@ -820,6 +1011,7 @@
          surface: Option<&dyn Surface>,
          window: &i_slint_core::api::Window,
          invoke_rendering_notifier: bool,
@@ -4193,7 +5085,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          components: &[(ItemTreeWeak, LogicalPoint)],
          post_render: &dyn Fn(&mut dyn ItemRenderer),
      ) -> Result<Option<DirtyRegion>, PlatformError> {
-@@ -829,6 +986,9 @@
+@@ -829,8 +1021,11 @@
          self.image_cache.clear_cache_if_scale_factor_changed(window);
          self.path_cache.clear_cache_if_scale_factor_changed(window);
          self.box_shadow_cache.clear_cache_if_scale_factor_changed(window);
@@ -4201,11 +5093,17 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
 +            self.texture_cache.sync();
 +        }
  
-         let mut skia_item_renderer = itemrenderer::SkiaItemRenderer::new(
+-        let mut skia_item_renderer = itemrenderer::SkiaItemRenderer::new(
++        let mut skia_item_renderer = itemrenderer::SkiaItemRenderer::new_with_buffers(
              skia_canvas,
-@@ -840,6 +1000,28 @@
+             window,
+             surface,
+@@ -839,7 +1034,31 @@
+             &self.path_cache,
              &self.text_layout_cache,
              &self.box_shadow_cache,
++            &self.state_stack_buf,
++            &self.cut_corners_buf,
          );
 +        skia_item_renderer.texture_cache = Some(&self.texture_cache);
 +        skia_item_renderer.text_blobs = Some(&self.text_blobs);
@@ -4232,7 +5130,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
  
          let scale_factor = ScaleFactor::new(window_inner.scale_factor());
          let logical_window_size = i_slint_core::lengths::logical_size_from_api(
-@@ -853,7 +1035,20 @@
+@@ -853,7 +1072,20 @@
              let mut partial_renderer;
              let mut dirty_region_to_visualize = None;
  
@@ -4254,7 +5152,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
                  partial_renderer =
                      partial_rendering_state.create_partial_renderer(skia_item_renderer);
  
-@@ -888,8 +1083,17 @@
+@@ -888,8 +1120,17 @@
                      );
                  }
  
@@ -4272,7 +5170,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
                  dirty_region_history.rotate_right(1);
                  dirty_region_history[0] = dirty_region_for_this_frame;
  
-@@ -897,12 +1101,12 @@
+@@ -897,12 +1138,12 @@
                      matches!(self.dirty_region_debug_mode, DirtyRegionDebugMode::Visualize);
                  if !visualize && partial_renderer.dirty_region.iter().count() == 1 {
                      let dirty_rect = partial_renderer.dirty_region.iter().next().unwrap();
@@ -4287,7 +5185,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
                          clip_path_builder.add_rect(to_skia_rect(&physical_rect), None, None);
                      }
                      let clip_path = clip_path_builder.detach();
-@@ -912,14 +1116,28 @@
+@@ -912,14 +1153,28 @@
                      }
                  }
  
@@ -4298,13 +5196,13 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
 +                let mut dirty_region_history = self.dirty_region_history.borrow_mut();
 +                dirty_region_history.rotate_right(1);
 +                dirty_region_history[0] = LogicalRect::from_size(logical_window_size).into();
-+            }
-+
+             }
+ 
 +            if let (Some(surface), Some(dirty_region)) = (surface, &dirty_region) {
 +                // The driver has to know before the first command of the frame reaches it.
 +                surface.set_damage_region(dirty_region, scale_factor, window.size());
-             }
- 
++            }
++
 +            let mut is_cleared = true;
              if let Some(window_item_rc) = window_inner.window_item_rc() {
                  let window_item =
@@ -4317,7 +5215,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
                      skia_canvas.clear(itemrenderer::to_skia_color(&clear_color));
                  } else {
                      // The gradient blends over what the target holds, which may be undefined.
-@@ -938,14 +1156,19 @@
+@@ -938,14 +1193,19 @@
                  }
              }
  
@@ -4334,12 +5232,12 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
 +                let size = window.size();
 +                UNDERLAY_REGION.set(match &dirty_region {
 +                    Some(region) => window_rects(region, scale_factor, size),
-+                    None => vec![[0, 0, size.width as i32, size.height as i32]],
++                    None => WindowRects::single([0, 0, size.width as i32, size.height as i32]),
 +                });
                  if let Some(surface) = surface {
                      self.with_rendering_notifier(|callback| {
                          surface.with_graphics_api(&mut |api| {
-@@ -967,6 +1190,9 @@
+@@ -967,6 +1227,9 @@
              }
  
              post_render(item_renderer);
@@ -4349,7 +5247,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
  
              if let Some(path) = dirty_region_to_visualize {
                  let mut paint = skia_safe::Paint::new(
-@@ -977,7 +1203,9 @@
+@@ -977,7 +1240,9 @@
                  skia_canvas.draw_path(&path, &paint);
              }
  
@@ -4360,7 +5258,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
                  collector.measure_frame_rendered(item_renderer, Default::default());
                  if collector.refresh_mode()
                      == i_slint_core::graphics::rendering_metrics_collector::RefreshMode::FullSpeed
-@@ -991,6 +1219,10 @@
+@@ -991,6 +1256,10 @@
          if let Some(ctx) = gr_context.as_mut() {
              ctx.flush(None).map_err(|err| format!("Skia renderer: {err}"))?;
          }
@@ -4371,7 +5269,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
  
          Ok(dirty_region)
      }
-@@ -1016,7 +1248,17 @@
+@@ -1016,7 +1285,17 @@
  
      fn partial_rendering_state(&self) -> Option<&PartialRenderingState> {
          // We don't know where the application might render to, so disable partial rendering.
@@ -4390,7 +5288,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
      }
  }
  
-@@ -1101,6 +1343,7 @@
+@@ -1101,6 +1380,7 @@
                      Some(surface),
                      window,
                      false,
@@ -4398,7 +5296,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
                  )
                  .map(|_| ())
              })
-@@ -1119,7 +1362,7 @@
+@@ -1119,7 +1399,7 @@
          )
          .ok_or_else(|| "Error creating a Skia surface for the snapshot".to_string())?;
  
@@ -4407,7 +5305,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
  
          read_snapshot_pixels(&mut target, size)
      }
-@@ -1191,10 +1434,21 @@
+@@ -1191,10 +1471,21 @@
      ) -> Result<(), i_slint_core::platform::PlatformError>;
      fn bits_per_pixel(&self) -> Result<u8, PlatformError>;
  
@@ -4449,12 +5347,15 @@ diff -ruN a/i-slint-renderer-skia/opengl_surface.rs b/i-slint-renderer-skia/open
  use i_slint_core::partial_renderer::DirtyRegion;
  use i_slint_core::platform::PlatformError;
  use i_slint_core::renderer::DrawOutcome;
-@@ -56,6 +57,103 @@
+@@ -56,6 +57,113 @@
      gr_context: RefCell<skia_safe::gpu::DirectContext>,
      glutin_context: GlutinContext,
      glutin_surface: glutin::surface::Surface<glutin::surface::WindowSurface>,
 +    #[cfg(not(target_vendor = "apple"))]
 +    set_damage_region: Option<SetDamageRegion>,
++    /// Cached `eglSwapBuffersWithDamageKHR`/`EXT` to skip glutin's per-frame extension lookups.
++    #[cfg(not(target_vendor = "apple"))]
++    swap_buffers_with_damage: Option<SetDamageRegion>,
 +    /// Only where the driver tells how old the back buffer is.
 +    #[cfg(not(target_vendor = "apple"))]
 +    query_age: Option<QuerySurface>,
@@ -4498,23 +5399,30 @@ diff -ruN a/i-slint-renderer-skia/opengl_surface.rs b/i-slint-renderer-skia/open
 +    ["mali-t", "mali-4", "adreno (tm) 3"].iter().any(|bad| renderer.contains(bad))
 +}
 +
-+/// The region in pixels from the bottom left corner. Empty when that's the whole window: EGL
-+/// takes no rectangles for all of it.
++/// The region in pixels from the bottom left corner, packed flat on the stack for EGL calls.
++/// Length is 0 when that covers the whole window: EGL takes no rectangles for all of it.
 +#[cfg(not(target_vendor = "apple"))]
-+fn damage_rects(
++fn damage_rects_flat(
 +    region: &DirtyRegion,
 +    scale_factor: ScaleFactor,
 +    size: PhysicalWindowSize,
-+) -> Vec<glutin::surface::Rect> {
++) -> ([i32; 12], i32) {
 +    let (width, height) = (size.width as i32, size.height as i32);
-+    let rects: Vec<_> = crate::window_rects(region, scale_factor, size)
-+        .into_iter()
-+        .map(|[x, y, width, height]| glutin::surface::Rect::new(x, y, width, height))
-+        .collect();
-+    if rects.iter().any(|rect| rect.width >= width && rect.height >= height) {
-+        return Vec::new();
++    let rects = crate::window_rects(region, scale_factor, size);
++    let mut flat = [0i32; 12];
++    let mut count = 0i32;
++    for &[x, y, w, h] in rects.as_slice() {
++        if w >= width && h >= height {
++            return (flat, 0);
++        }
++        let base = count as usize * 4;
++        flat[base] = x;
++        flat[base + 1] = y;
++        flat[base + 2] = w;
++        flat[base + 3] = h;
++        count += 1;
 +    }
-+    rects
++    (flat, count)
 +}
 +
 +#[cfg(not(target_vendor = "apple"))]
@@ -4553,7 +5461,7 @@ diff -ruN a/i-slint-renderer-skia/opengl_surface.rs b/i-slint-renderer-skia/open
  }
  
  impl super::Surface for OpenGLSurface {
-@@ -98,7 +196,7 @@
+@@ -98,7 +206,7 @@
  
      fn render(
          &self,
@@ -4562,7 +5470,7 @@ diff -ruN a/i-slint-renderer-skia/opengl_surface.rs b/i-slint-renderer-skia/open
          size: PhysicalWindowSize,
          callback: &dyn Fn(
              &skia_safe::Canvas,
-@@ -133,18 +231,41 @@
+@@ -133,18 +241,38 @@
          let skia_canvas = surface.canvas();
  
          skia_canvas.save();
@@ -4592,17 +5500,14 @@ diff -ruN a/i-slint-renderer-skia/opengl_surface.rs b/i-slint-renderer-skia/open
  
 +        // The compositor redraws only what changed as well.
 +        #[cfg(not(target_vendor = "apple"))]
-+        if let (
-+            Some(dirty_region),
-+            glutin::surface::Surface::Egl(egl_surface),
-+            glutin::context::PossiblyCurrentContext::Egl(egl_context),
-+        ) = (&dirty_region, &self.glutin_surface, &**current_context)
-+        {
-+            let rects =
-+                damage_rects(dirty_region, ScaleFactor::new(window.scale_factor()), size);
-+            if !rects.is_empty()
-+                && egl_surface.swap_buffers_with_damage(egl_context, &rects).is_ok()
-+            {
++        if let (Some(dirty_region), Some((swap, (display, surface)))) = (
++            &dirty_region,
++            self.swap_buffers_with_damage.zip(self.egl_handles()),
++        ) {
++            let (rects, count) =
++                damage_rects_flat(dirty_region, ScaleFactor::new(window.scale_factor()), size);
++            // SAFETY: both handles live as long as `self`, and `rects` holds `count` quads of i32.
++            if count > 0 && unsafe { swap(display, surface, rects.as_ptr(), count) } != 0 {
 +                return Ok(DrawOutcome::Success);
 +            }
 +        }
@@ -4610,7 +5515,7 @@ diff -ruN a/i-slint-renderer-skia/opengl_surface.rs b/i-slint-renderer-skia/open
          self.glutin_surface.swap_buffers(current_context).map(|_| DrawOutcome::Success).map_err(
              |glutin_error| {
                  format!("Skia OpenGL Renderer: Error swapping buffers: {glutin_error}").into()
-@@ -162,6 +283,36 @@
+@@ -162,6 +290,34 @@
          Ok(())
      }
  
@@ -4633,21 +5538,19 @@ diff -ruN a/i-slint-renderer-skia/opengl_surface.rs b/i-slint-renderer-skia/open
 +        else {
 +            return;
 +        };
-+        let rects = damage_rects(region, scale_factor, size);
-+        if rects.is_empty() {
++        let (rects, count) = damage_rects_flat(region, scale_factor, size);
++        if count == 0 {
 +            return;
 +        }
-+        let rects: Vec<i32> =
-+            rects.iter().flat_map(|rect| [rect.x, rect.y, rect.width, rect.height]).collect();
-+        // SAFETY: both handles live as long as `self`, and the list holds four numbers per
-+        // rectangle, as the extension that provides the function asks for.
-+        unsafe { set_damage_region(display, surface, rects.as_ptr(), rects.len() as i32 / 4) };
++        // SAFETY: both handles live as long as `self`, and `rects` holds `count` quads of i32,
++        // as the extension that provides the function asks for.
++        unsafe { set_damage_region(display, surface, rects.as_ptr(), count) };
 +    }
 +
      fn bits_per_pixel(&self) -> Result<u8, PlatformError> {
          let config = self.glutin_context.config();
          let rgb_bits = match config.color_buffer_type() {
-@@ -224,6 +375,11 @@
+@@ -224,6 +380,11 @@
  }
  
  impl OpenGLSurface {
@@ -4659,7 +5562,7 @@ diff -ruN a/i-slint-renderer-skia/opengl_surface.rs b/i-slint-renderer-skia/open
      pub fn new_with_config(
          window_handle: Arc<dyn raw_window_handle::HasWindowHandle>,
          display_handle: Arc<dyn raw_window_handle::HasDisplayHandle>,
-@@ -287,6 +443,9 @@
+@@ -287,6 +448,9 @@
          })?;
  
          let mut options = skia_safe::gpu::ContextOptions::new();
@@ -4669,7 +5572,7 @@ diff -ruN a/i-slint-renderer-skia/opengl_surface.rs b/i-slint-renderer-skia/open
          if resolves_multisampled_r8_on_cpu(&gl) {
              options.internal_multisample_count = 0;
          }
-@@ -294,6 +453,7 @@
+@@ -294,6 +458,7 @@
              skia_safe::gpu::direct_contexts::make_gl(gl_interface, Some(&options)).ok_or_else(|| {
                  "Skia Renderer: Internal Error: Could not create Skia Direct Context from GL interface".to_string()
              })?;
@@ -4677,7 +5580,7 @@ diff -ruN a/i-slint-renderer-skia/opengl_surface.rs b/i-slint-renderer-skia/open
  
          let width: i32 = size.width.try_into().map_err(|e| {
                  format!("Attempting to create window surface with width that doesn't fit into non-zero i32: {e}")
-@@ -313,12 +473,40 @@
+@@ -313,12 +478,57 @@
          )?
          .into();
  
@@ -4689,6 +5592,21 @@ diff -ruN a/i-slint-renderer-skia/opengl_surface.rs b/i-slint-renderer-skia/open
 +            .map(|address| unsafe {
 +                core::mem::transmute::<*const core::ffi::c_void, SetDamageRegion>(address)
 +            });
++        #[cfg(not(target_vendor = "apple"))]
++        let swap_buffers_with_damage = [
++            ("EGL_KHR_swap_buffers_with_damage", c"eglSwapBuffersWithDamageKHR"),
++            ("EGL_EXT_swap_buffers_with_damage", c"eglSwapBuffersWithDamageEXT"),
++        ]
++        .into_iter()
++        .find_map(|(ext, sym)| {
++            egl_extension(&glutin_surface, ext)
++                .then(|| current_glutin_context.display().get_proc_address(sym))
++                .filter(|address| !address.is_null())
++                // SAFETY: the display advertises this EGL extension with this exact signature.
++                .map(|address| unsafe {
++                    core::mem::transmute::<*const core::ffi::c_void, SetDamageRegion>(address)
++                })
++        });
 +        #[cfg(not(target_vendor = "apple"))]
 +        // SAFETY: the context is current.
 +        let renderer = unsafe { glow::HasContext::get_parameter_string(&gl, glow::RENDERER) };
@@ -4712,6 +5630,8 @@ diff -ruN a/i-slint-renderer-skia/opengl_surface.rs b/i-slint-renderer-skia/open
              glutin_surface,
 +            #[cfg(not(target_vendor = "apple"))]
 +            set_damage_region,
++            #[cfg(not(target_vendor = "apple"))]
++            swap_buffers_with_damage,
 +            #[cfg(not(target_vendor = "apple"))]
 +            query_age,
 +            cleaned_up: Cell::new(None),
@@ -4872,7 +5792,7 @@ diff -ruN a/i-slint-renderer-skia/text_blobs.rs b/i-slint-renderer-skia/text_blo
 diff -ruN a/i-slint-renderer-skia/texture_cache.rs b/i-slint-renderer-skia/texture_cache.rs
 --- i-slint-renderer-skia/texture_cache.rs
 +++ i-slint-renderer-skia/texture_cache.rs
-@@ -0,0 +1,242 @@
+@@ -0,0 +1,285 @@
 +// Copyright © SixtyFPS GmbH <info@slint.dev>
 +// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
 +
@@ -4882,6 +5802,49 @@ diff -ruN a/i-slint-renderer-skia/texture_cache.rs b/i-slint-renderer-skia/textu
 +use i_slint_core::graphics::{DiscardableImage, Image, Pixels, SharedImageBuffer};
 +use std::cell::{Cell, RefCell};
 +use std::collections::HashMap;
++use std::hash::{BuildHasher, Hasher};
++
++#[derive(Default, Clone, Copy)]
++struct FastBuildHasher;
++
++struct FastHasher(u64);
++
++impl BuildHasher for FastBuildHasher {
++    type Hasher = FastHasher;
++    #[inline]
++    fn build_hasher(&self) -> FastHasher {
++        FastHasher(0)
++    }
++}
++
++impl Hasher for FastHasher {
++    #[inline]
++    fn finish(&self) -> u64 {
++        self.0 ^ (self.0 >> 32)
++    }
++    #[inline]
++    fn write(&mut self, bytes: &[u8]) {
++        for &b in bytes {
++            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
++        }
++    }
++    #[inline]
++    fn write_u8(&mut self, i: u8) {
++        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517c_c1b7_2722_0a95);
++    }
++    #[inline]
++    fn write_u32(&mut self, i: u32) {
++        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517c_c1b7_2722_0a95);
++    }
++    #[inline]
++    fn write_u64(&mut self, i: u64) {
++        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517c_c1b7_2722_0a95);
++    }
++    #[inline]
++    fn write_usize(&mut self, i: usize) {
++        self.write_u64(i as u64);
++    }
++}
 +
 +/// Pictures nobody shows are kept up to this many bytes, unless the application says otherwise.
 +const BUDGET: usize = 24 << 20;
@@ -4945,7 +5908,7 @@ diff -ruN a/i-slint-renderer-skia/texture_cache.rs b/i-slint-renderer-skia/textu
 +
 +#[derive(Default)]
 +struct Inner {
-+    entries: HashMap<Key, Entry>,
++    entries: HashMap<Key, Entry, FastBuildHasher>,
 +    bytes: usize,
 +    clock: u64,
 +    frame: u64,

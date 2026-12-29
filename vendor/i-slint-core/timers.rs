@@ -296,6 +296,8 @@ struct ActiveTimer {
 pub struct TimerList {
     timers: slab::Slab<TimerData>,
     active_timers: Vec<ActiveTimer>,
+    /// Reusable buffer for [`Self::activate_expired`] so periodic ticks avoid heap churn.
+    expired_scratch: Vec<ActiveTimer>,
     /// Set while [`TimerList::activate_expired`] walks the timers, so a re-entrant call skips it.
     activating: bool,
     /// This list's index in [`ThreadTimers::lists`], assigned the first time a timer id naming it
@@ -373,44 +375,36 @@ impl TimerList {
         timers.borrow_mut().activating = true;
         let _activating = ActivationGuard(timers);
 
-        // Re-register all timers that expired but are repeating, as well as all that haven't expired yet. This is
-        // done in one shot to ensure a consistent state by the time the callbacks are invoked.
-        let expired_timers = {
+        // Re-register all timers that expired but are repeating while leaving future timers in place.
+        // This preserves `active_timers`'s allocation across ticks.
+        let mut expired_timers = {
             let mut timers = timers.borrow_mut();
 
-            // Empty active_timers and rebuild it, to preserve insertion order across expired and not expired timers.
-            let mut active_timers = core::mem::take(&mut timers.active_timers);
-
             let expired_vs_remaining_timers_partition_point =
-                active_timers.partition_point(|active_timer| active_timer.timeout <= now);
+                timers.active_timers.partition_point(|active_timer| active_timer.timeout <= now);
 
-            let (expired_timers, timers_not_activated_this_time) =
-                active_timers.split_at(expired_vs_remaining_timers_partition_point);
+            let mut expired = core::mem::take(&mut timers.expired_scratch);
+            expired.clear();
+            expired.extend(timers.active_timers.drain(..expired_vs_remaining_timers_partition_point));
 
-            for expired_timer in expired_timers {
+            for expired_timer in &expired {
                 let timer = &mut timers.timers[expired_timer.id];
                 assert!(!timer.being_activated);
                 timer.being_activated = true;
 
                 if matches!(timers.timers[expired_timer.id].mode, TimerMode::Repeated) {
-                    timers.activate_timer(expired_timer.id);
+                    timers.activate_timer_at(expired_timer.id, now);
                 } else {
                     timers.timers[expired_timer.id].running = false;
                 }
             }
 
-            for future_timer in timers_not_activated_this_time.iter() {
-                timers.register_active_timer(*future_timer);
-            }
-
-            // turn `expired_timers` slice into a truncated vec.
-            active_timers.truncate(expired_vs_remaining_timers_partition_point);
-            active_timers
+            expired
         };
 
         let any_activated = !expired_timers.is_empty();
 
-        for active_timer in expired_timers.into_iter() {
+        for active_timer in expired_timers.drain(..) {
             let mut callback = {
                 let mut timers = timers.borrow_mut();
 
@@ -449,6 +443,7 @@ impl TimerList {
                 t.being_activated = false;
             }
         }
+        timers.borrow_mut().expired_scratch = expired_timers;
         any_activated
     }
 
@@ -494,9 +489,14 @@ impl TimerList {
     }
 
     fn activate_timer(&mut self, id: usize) {
+        let now = self.now();
+        self.activate_timer_at(id, now);
+    }
+
+    fn activate_timer_at(&mut self, id: usize, now: Instant) {
         self.register_active_timer(ActiveTimer {
             id,
-            timeout: self.now() + self.timers[id].duration,
+            timeout: now + self.timers[id].duration,
         });
     }
 

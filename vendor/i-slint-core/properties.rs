@@ -41,12 +41,31 @@ mod single_linked_list_pin {
         const KEEP: usize = 16 * 1024;
 
         /// A stack of free blocks, linked through their first word.
-        pub(super) struct Free {
+        pub(in super::super) struct Free {
             top: Cell<*mut *mut u8>,
             len: Cell<usize>,
         }
 
         impl Free {
+            pub(in super::super) const fn new() -> Self {
+                Self { top: Cell::new(null_mut()), len: Cell::new(0) }
+            }
+
+            /// # Safety
+            /// `layout` must be [`BLOCK`]; returned pointer must go back through [`push`]/[`free`].
+            #[inline]
+            pub(super) unsafe fn pop_block(&self) -> *mut u8 {
+                let block = self.top.get();
+                if !block.is_null() {
+                    // SAFETY: a linked block holds the pointer to the next one.
+                    self.top.set(unsafe { (*block).cast() });
+                    self.len.set(self.len.get() - 1);
+                    return block.cast::<u8>();
+                }
+                // SAFETY: `BLOCK` is non-zero sized.
+                unsafe { alloc::alloc::alloc(BLOCK) }
+            }
+
             /// # Safety
             /// `block` must come from [`alloc`] with [`BLOCK`] layout, and nothing may use it anymore.
             #[inline]
@@ -78,47 +97,33 @@ mod single_linked_list_pin {
             }
         }
 
-        std::thread_local! {
-            static FREE: Free = const { Free { top: Cell::new(null_mut()), len: Cell::new(0) } };
-        }
-
         /// Runs `f` with the thread-local free list if TLS is still available.
         #[inline]
         pub(super) fn with_free<R>(f: impl FnOnce(&Free) -> R) -> Option<R> {
-            FREE.try_with(f).ok()
+            super::super::current_binding_storage::try_with_free(f)
         }
 
         /// # Safety
         /// `layout` must not be zero sized, and the block goes back through [`free`] only.
         pub unsafe fn alloc(layout: Layout) -> *mut u8 {
-            let recycled = || {
-                FREE.try_with(|free| {
-                    let block = free.top.get();
-                    if block.is_null() {
-                        return None;
-                    }
-                    // Safety: a linked block holds the pointer to the next one.
-                    free.top.set(unsafe { (*block).cast() });
-                    free.len.set(free.len.get() - 1);
-                    Some(block.cast::<u8>())
-                })
-                .ok()
-                .flatten()
-            };
+            if layout == BLOCK
+                && let Some(ptr) = with_free(|free| unsafe { free.pop_block() })
+            {
+                return ptr;
+            }
             // Safety: the caller promised a layout that is not zero sized.
-            (layout == BLOCK).then(recycled).flatten().unwrap_or_else(|| unsafe { alloc::alloc::alloc(layout) })
+            unsafe { alloc::alloc::alloc(layout) }
         }
 
         /// # Safety
         /// `block` must come from [`alloc`] with the same `layout`, and nothing may use it anymore.
         pub unsafe fn free(block: *mut u8, layout: Layout) {
             if layout == BLOCK
-                && FREE
-                    .try_with(|free| {
-                        // SAFETY: caller guarantees `block` was allocated with `BLOCK` and is unused.
-                        unsafe { free.push(block) };
-                    })
-                    .is_ok()
+                && with_free(|free| {
+                    // SAFETY: caller guarantees `block` was allocated with `BLOCK` and is unused.
+                    unsafe { free.push(block) };
+                })
+                .is_some()
             {
                 return;
             }
@@ -126,6 +131,8 @@ mod single_linked_list_pin {
             unsafe { alloc::alloc::dealloc(block, layout) };
         }
     }
+    #[cfg(feature = "std")]
+    pub(super) use pool::Free as PoolFree;
     #[cfg(not(feature = "std"))]
     mod pool {
         pub use alloc::alloc::{alloc, dealloc as free};
@@ -188,6 +195,28 @@ mod single_linked_list_pin {
             };
             self.0 = Some(ptr);
             // Safety: the value is pinned because we never move it out of the allocation
+            unsafe { Pin::new_unchecked(&(*ptr.as_ptr()).value) }
+        }
+
+        /// Same as [`Self::push_front`], reusing an already-fetched thread-local free list.
+        #[cfg(feature = "std")]
+        #[inline]
+        pub fn push_front_with(&mut self, value: T, free: &pool::Free) -> Pin<&T> {
+            let node = SingleLinkedListPinNode { next: self.0.take(), value };
+            let layout = core::alloc::Layout::new::<SingleLinkedListPinNode<T>>();
+            // SAFETY: raw allocation of `SingleLinkedListPinNode<T>`, written once and never moved.
+            let ptr = unsafe {
+                let mem = if layout == pool::BLOCK {
+                    free.pop_block()
+                } else {
+                    alloc::alloc::alloc(layout)
+                } as *mut SingleLinkedListPinNode<T>;
+                assert!(!mem.is_null(), "allocation failed");
+                core::ptr::write(mem, node);
+                NonNull::new_unchecked(mem)
+            };
+            self.0 = Some(ptr);
+            // SAFETY: the value is pinned because we never move it out of the allocation.
             unsafe { Pin::new_unchecked(&(*ptr.as_ptr()).value) }
         }
 
@@ -518,32 +547,74 @@ impl<T, F: Fn(&mut T) -> BindingResult> BindingCallable<T> for F {
     }
 }
 
-/// Stores a raw pointer to the binding currently being evaluated.
+/// Stores a raw pointer to the binding currently being evaluated alongside the node free list
+/// so dependency registration does one TLS lookup instead of two.
 mod current_binding_storage {
     use super::BindingHolder;
     use core::cell::Cell;
 
     #[cfg(feature = "std")]
+    struct PropertyTls {
+        current_binding: Cell<*const BindingHolder>,
+        free: super::single_linked_list_pin::PoolFree,
+    }
+
+    #[cfg(feature = "std")]
     std::thread_local! {
-        static CURRENT_BINDING: Cell<*const BindingHolder> = const { Cell::new(core::ptr::null()) };
+        static TLS: PropertyTls = const {
+            PropertyTls {
+                current_binding: Cell::new(core::ptr::null()),
+                free: super::single_linked_list_pin::PoolFree::new(),
+            }
+        };
     }
 
     #[cfg(feature = "std")]
     pub(super) fn set<T>(value: Option<*const BindingHolder>, f: impl FnOnce() -> T) -> T {
-        CURRENT_BINDING.with(|cell| {
-            let old = cell.replace(value.unwrap_or(core::ptr::null()));
-            let res = f();
-            cell.set(old);
-            res
-        })
+        struct Restore<'a>(&'a Cell<*const BindingHolder>, *const BindingHolder);
+        impl Drop for Restore<'_> {
+            #[inline]
+            fn drop(&mut self) {
+                self.0.set(self.1);
+            }
+        }
+        let mut f = Some(f);
+        match TLS.try_with(|tls| {
+            let old = tls.current_binding.replace(value.unwrap_or(core::ptr::null()));
+            let _restore = Restore(&tls.current_binding, old);
+            // SAFETY/invariant: `try_with` runs this closure at most once.
+            f.take().unwrap()()
+        }) {
+            Ok(res) => res,
+            Err(_) => f.take().unwrap()(),
+        }
     }
 
     #[cfg(feature = "std")]
     pub(super) fn with<T>(f: impl FnOnce(Option<*const BindingHolder>) -> T) -> T {
-        CURRENT_BINDING.with(|cell| {
-            let ptr = cell.get();
-            f(if ptr.is_null() { None } else { Some(ptr) })
-        })
+        let ptr = TLS.try_with(|tls| tls.current_binding.get()).unwrap_or(core::ptr::null());
+        f(if ptr.is_null() { None } else { Some(ptr) })
+    }
+
+    #[cfg(feature = "std")]
+    #[inline]
+    pub(super) fn with_binding_and_free(
+        f: impl FnOnce(Option<*const BindingHolder>, &super::single_linked_list_pin::PoolFree),
+    ) {
+        let _ = TLS.try_with(|tls| {
+            let ptr = tls.current_binding.get();
+            if !ptr.is_null() {
+                f(Some(ptr), &tls.free);
+            }
+        });
+    }
+
+    #[cfg(feature = "std")]
+    #[inline]
+    pub(super) fn try_with_free<T>(
+        f: impl FnOnce(&super::single_linked_list_pin::PoolFree) -> T,
+    ) -> Option<T> {
+        TLS.try_with(|tls| f(&tls.free)).ok()
     }
 
     #[cfg(all(not(feature = "std"), feature = "unsafe-single-threaded"))]
@@ -604,6 +675,7 @@ struct BindingHolder<B = ()> {
 
 impl BindingHolder {
     /// Registers this binding as a dependency of the given property.
+    #[cfg(not(feature = "std"))]
     fn register_self_as_dependency(
         self_ptr: *const BindingHolder,
         property_that_will_notify: *mut DependencyListHead,
@@ -614,6 +686,23 @@ impl BindingHolder {
         unsafe {
             let dep_nodes = &mut *(*self_ptr).dep_nodes.get();
             let node = dep_nodes.push_front(node);
+            DependencyListHead::append(&*property_that_will_notify, node);
+        }
+    }
+
+    #[cfg(feature = "std")]
+    #[inline]
+    fn register_self_as_dependency_with(
+        self_ptr: *const BindingHolder,
+        property_that_will_notify: *mut DependencyListHead,
+        free: &single_linked_list_pin::PoolFree,
+        #[cfg(slint_debug_property)] _other_debug_name: &str,
+    ) {
+        let node = DependencyNode::new(self_ptr);
+        // SAFETY: `self_ptr` is valid and pinned; `free` is the current thread's pool.
+        unsafe {
+            let dep_nodes = &mut *(*self_ptr).dep_nodes.get();
+            let node = dep_nodes.push_front_with(node, free);
             DependencyListHead::append(&*property_that_will_notify, node);
         }
     }
@@ -939,6 +1028,22 @@ impl PropertyHandle {
         self: Pin<&Self>,
         #[cfg(slint_debug_property)] debug_name: &str,
     ) {
+        #[cfg(feature = "std")]
+        current_binding_storage::with_binding_and_free(|cur_binding, free| {
+            if let Some(cur_binding) = cur_binding {
+                let dependencies = self.dependencies();
+                if unsafe { *(dependencies as *mut *mut ()) } != const_sentinel() {
+                    BindingHolder::register_self_as_dependency_with(
+                        cur_binding,
+                        dependencies,
+                        free,
+                        #[cfg(slint_debug_property)]
+                        debug_name,
+                    );
+                }
+            }
+        });
+        #[cfg(not(feature = "std"))]
         current_binding_storage::with(|cur_binding| {
             if let Some(cur_binding) = cur_binding {
                 let dependencies = self.dependencies();
@@ -1526,6 +1631,19 @@ impl<const NEEDS_SET_DIRTY: bool, DirtyHandler: PropertyDirtyHandler>
     /// The same for a tracker without dependencies: what it learns to depend on later makes
     /// the current binding dirty as well.
     pub(crate) fn link_to_current_binding(self: Pin<&Self>) {
+        #[cfg(feature = "std")]
+        current_binding_storage::with_binding_and_free(|cur_binding, free| {
+            if let Some(cur_binding) = cur_binding {
+                BindingHolder::register_self_as_dependency_with(
+                    cur_binding,
+                    self.holder.dependencies.as_ptr() as *mut DependencyListHead,
+                    free,
+                    #[cfg(slint_debug_property)]
+                    &self.holder.debug_name,
+                );
+            }
+        });
+        #[cfg(not(feature = "std"))]
         current_binding_storage::with(|cur_binding| {
             if let Some(cur_binding) = cur_binding {
                 BindingHolder::register_self_as_dependency(
@@ -1544,6 +1662,20 @@ impl<const NEEDS_SET_DIRTY: bool, DirtyHandler: PropertyDirtyHandler>
         if !NEEDS_SET_DIRTY && unsafe { (*self.holder.dep_nodes.get()).is_empty() } {
             return;
         }
+        #[cfg(feature = "std")]
+        current_binding_storage::with_binding_and_free(|cur_binding, free| {
+            if let Some(cur_binding) = cur_binding {
+                debug_assert!(self.holder.dependencies.get() != const_sentinel());
+                BindingHolder::register_self_as_dependency_with(
+                    cur_binding,
+                    self.holder.dependencies.as_ptr() as *mut DependencyListHead,
+                    free,
+                    #[cfg(slint_debug_property)]
+                    &self.holder.debug_name,
+                );
+            }
+        });
+        #[cfg(not(feature = "std"))]
         current_binding_storage::with(|cur_binding| {
             if let Some(cur_binding) = cur_binding {
                 debug_assert!(self.holder.dependencies.get() != const_sentinel());

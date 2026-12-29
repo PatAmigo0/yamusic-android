@@ -3,6 +3,7 @@
 
 // cSpell: ignore rrect skpath
 
+use std::cell::RefCell;
 use std::pin::Pin;
 
 use super::{PhysicalBorderRadius, PhysicalLength, PhysicalPoint, PhysicalRect, PhysicalSize};
@@ -30,6 +31,10 @@ pub type SkiaBoxShadowCache = BoxShadowCache<skia_safe::Image>;
 struct RenderState {
     alpha: f32,
     transform: i_slint_core::lengths::ItemTransform,
+    /// Mirror of `canvas.local_to_device_as_3x3()` in physical pixels, avoiding 10 C++ FFI calls
+    /// per drawn primitive on affine 2D canvases.
+    device_transform: euclid::Transform2D<f32, PhysicalPx, PhysicalPx>,
+    has_perspective: bool,
     /// The clip in the coordinates of the current item, once somebody asked: every item does, and
     /// Skia inverts the canvas matrix for each answer.
     /// In the coordinates of the item. Asking Skia for it costs more than moving it along.
@@ -37,7 +42,7 @@ struct RenderState {
 }
 
 /// The corners a rounded clip cuts off, as they were before its content was drawn.
-struct CutCorners {
+pub(crate) struct CutCorners {
     /// The clip ends together with this level of the state stack.
     level: usize,
     /// The clip and the part of it that can be drawn to, in pixels of the top layer.
@@ -80,7 +85,7 @@ impl CutCorners {
     }
 }
 
-struct SavedState {
+pub(crate) struct SavedState {
     state: RenderState,
     canvas_save_count: usize,
 }
@@ -93,6 +98,7 @@ pub struct SkiaItemRenderer<'a> {
     state_stack: Vec<SavedState>,
     current_state: RenderState,
     cut_corners: Vec<CutCorners>,
+    return_buffers: Option<(&'a RefCell<Vec<SavedState>>, &'a RefCell<Vec<CutCorners>>)>,
     image_cache: &'a ItemCache<Option<skia_safe::Image>>,
     layer_cache: &'a ItemCache<Option<(PhysicalPoint, skia_safe::Image)>>,
     path_cache: &'a ItemCache<Option<(Vector2D<f32, PhysicalPx>, skia_safe::Path)>>,
@@ -129,10 +135,63 @@ impl<'a> SkiaItemRenderer<'a> {
         .unwrap_or(image)
     }
 
+    #[cfg(debug_assertions)]
+    fn assert_device_transform(&self) {
+        if self.current_state.has_perspective {
+            return;
+        }
+        let real = self.canvas.local_to_device_as_3x3();
+        let t = self.current_state.device_transform;
+        let eps = 1e-2;
+        assert!(
+            (t.m11 - real.scale_x()).abs() <= eps
+                && (t.m12 - real.skew_y()).abs() <= eps
+                && (t.m21 - real.skew_x()).abs() <= eps
+                && (t.m22 - real.scale_y()).abs() <= eps
+                && (t.m31 - real.translate_x()).abs() <= eps
+                && (t.m32 - real.translate_y()).abs() <= eps,
+            "tracked device_transform {t:?} diverged from Skia canvas {real:?}"
+        );
+    }
+
+    #[inline]
+    fn device_is_translate(&self) -> bool {
+        let t = self.current_state.device_transform;
+        !self.current_state.has_perspective
+            && t.m11 == 1.0
+            && t.m12 == 0.0
+            && t.m21 == 0.0
+            && t.m22 == 1.0
+    }
+
     /// The device position of the item's origin, when the canvas only translates the item.
     fn translation_origin(&self) -> Option<skia_safe::Point> {
-        let transform = self.canvas.local_to_device_as_3x3();
-        transform.is_translate().then(|| transform.map_point(skia_safe::Point::default()))
+        #[cfg(debug_assertions)]
+        self.assert_device_transform();
+        if self.current_state.has_perspective {
+            let transform = self.canvas.local_to_device_as_3x3();
+            return transform.is_translate().then(|| transform.map_point(skia_safe::Point::default()));
+        }
+        let t = self.current_state.device_transform;
+        self.device_is_translate().then(|| skia_safe::Point::new(t.m31, t.m32))
+    }
+
+    fn transform_max_scale(&self) -> f32 {
+        #[cfg(debug_assertions)]
+        self.assert_device_transform();
+        if self.current_state.has_perspective {
+            return self.canvas.local_to_device_as_3x3().max_scale();
+        }
+        let t = self.current_state.device_transform;
+        if t.m12 == 0.0 && t.m21 == 0.0 {
+            if t.m11 == 1.0 && t.m22 == 1.0 {
+                1.0
+            } else {
+                t.m11.abs().max(t.m22.abs())
+            }
+        } else {
+            self.canvas.local_to_device_as_3x3().max_scale()
+        }
     }
 
     pub fn new(
@@ -145,19 +204,92 @@ impl<'a> SkiaItemRenderer<'a> {
         text_layout_cache: &'a sharedparley::TextLayoutCache,
         box_shadow_cache: &'a SkiaBoxShadowCache,
     ) -> Self {
+        Self::create(
+            canvas,
+            window,
+            surface,
+            image_cache,
+            layer_cache,
+            path_cache,
+            text_layout_cache,
+            box_shadow_cache,
+            Vec::new(),
+            Vec::new(),
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_with_buffers(
+        canvas: &'a skia_safe::Canvas,
+        window: &'a i_slint_core::api::Window,
+        surface: Option<&'a dyn crate::Surface>,
+        image_cache: &'a ItemCache<Option<skia_safe::Image>>,
+        layer_cache: &'a ItemCache<Option<(PhysicalPoint, skia_safe::Image)>>,
+        path_cache: &'a ItemCache<Option<(Vector2D<f32, PhysicalPx>, skia_safe::Path)>>,
+        text_layout_cache: &'a sharedparley::TextLayoutCache,
+        box_shadow_cache: &'a SkiaBoxShadowCache,
+        state_stack_buf: &'a RefCell<Vec<SavedState>>,
+        cut_corners_buf: &'a RefCell<Vec<CutCorners>>,
+    ) -> Self {
+        let mut state_stack = state_stack_buf.take();
+        let mut cut_corners = cut_corners_buf.take();
+        state_stack.clear();
+        cut_corners.clear();
+        Self::create(
+            canvas,
+            window,
+            surface,
+            image_cache,
+            layer_cache,
+            path_cache,
+            text_layout_cache,
+            box_shadow_cache,
+            state_stack,
+            cut_corners,
+            Some((state_stack_buf, cut_corners_buf)),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create(
+        canvas: &'a skia_safe::Canvas,
+        window: &'a i_slint_core::api::Window,
+        surface: Option<&'a dyn crate::Surface>,
+        image_cache: &'a ItemCache<Option<skia_safe::Image>>,
+        layer_cache: &'a ItemCache<Option<(PhysicalPoint, skia_safe::Image)>>,
+        path_cache: &'a ItemCache<Option<(Vector2D<f32, PhysicalPx>, skia_safe::Path)>>,
+        text_layout_cache: &'a sharedparley::TextLayoutCache,
+        box_shadow_cache: &'a SkiaBoxShadowCache,
+        state_stack: Vec<SavedState>,
+        cut_corners: Vec<CutCorners>,
+        return_buffers: Option<(&'a RefCell<Vec<SavedState>>, &'a RefCell<Vec<CutCorners>>)>,
+    ) -> Self {
         let scale_factor = ScaleFactor::new(window.scale_factor());
+        let m = canvas.local_to_device_as_3x3();
+        let device_transform = euclid::Transform2D::new(
+            m.scale_x(),
+            m.skew_y(),
+            m.skew_x(),
+            m.scale_y(),
+            m.translate_x(),
+            m.translate_y(),
+        );
         Self {
             canvas,
             scale_factor,
             window,
             surface,
-            state_stack: Vec::new(),
+            state_stack,
             current_state: RenderState {
                 alpha: 1.0,
                 transform: i_slint_core::lengths::ItemTransform::identity(),
+                device_transform,
+                has_perspective: m.has_perspective(),
                 clip: Self::clip_of(canvas, scale_factor),
             },
-            cut_corners: Vec::new(),
+            cut_corners,
+            return_buffers,
             image_cache,
             layer_cache,
             path_cache,
@@ -191,7 +323,15 @@ impl<'a> SkiaItemRenderer<'a> {
     /// Skia leaves anti-aliasing off by default, which keeps an upright rectangle's edges crisp.
     /// A transform that tilts the rectangle turns those edges into stair steps instead.
     fn needs_anti_alias(&self) -> bool {
-        !self.canvas.local_to_device_as_3x3().preserves_axis_alignment()
+        #[cfg(debug_assertions)]
+        self.assert_device_transform();
+        if self.current_state.has_perspective {
+            return !self.canvas.local_to_device_as_3x3().preserves_axis_alignment();
+        }
+        let t = self.current_state.device_transform;
+        let axis_aligned = (t.m12 == 0.0 && t.m21 == 0.0 && t.m11 != 0.0 && t.m22 != 0.0)
+            || (t.m11 == 0.0 && t.m22 == 0.0 && t.m12 != 0.0 && t.m21 != 0.0);
+        !axis_aligned
     }
 
     fn render_drop_shadow_image(
@@ -512,7 +652,7 @@ impl<'a> SkiaItemRenderer<'a> {
         dest_rect: PhysicalRect,
     ) {
         let tiling = item.tiling();
-        let transform_scale = self.canvas.local_to_device_as_3x3().max_scale();
+        let transform_scale = self.transform_max_scale();
         let scale_factor = self.scale_factor;
 
         let colorize = item.colorize();
@@ -646,31 +786,6 @@ impl<'a> SkiaItemRenderer<'a> {
             // source size.
             return;
         }
-        let fits = if let i_slint_core::ImageInner::NineSlice(nine) =
-            <&i_slint_core::ImageInner>::from(&source)
-        {
-            i_slint_core::graphics::fit9slice(
-                source_size.cast(),
-                nine.1,
-                dest_rect.size,
-                self.scale_factor,
-                item.alignment(),
-                tiling,
-            )
-            .collect::<Vec<_>>()
-        } else {
-            i_slint_core::graphics::fit(
-                item.image_fit(),
-                dest_rect.size,
-                item.source_clip().unwrap_or_else(|| euclid::Rect::from_size(source_size.cast())),
-                self.scale_factor,
-                item.alignment(),
-                tiling,
-            )
-            .into_iter()
-            .collect()
-        };
-
         let mut paint = self.default_paint().unwrap_or_default();
         if let Some(color) = solid_tint {
             paint.set_color_filter(skia_safe::color_filters::blend(
@@ -679,8 +794,14 @@ impl<'a> SkiaItemRenderer<'a> {
             ));
         }
 
+        let filter_mode: skia_safe::sampling_options::SamplingOptions = match item.rendering() {
+            ImageRendering::Pixelated => skia_safe::sampling_options::FilterMode::Nearest,
+            ImageRendering::Smooth | _ => skia_safe::sampling_options::FilterMode::Linear,
+        }
+        .into();
+
         let _saved_canvas = self.pixel_align_origin_auto_restore();
-        for fit in fits {
+        let draw_fit = |canvas: &skia_safe::Canvas, fit: i_slint_core::graphics::FitResult| {
             let dst = to_skia_rect(&PhysicalRect::new(fit.offset, fit.size));
             let src = skia_safe::IRect::from_xywh(
                 skia_image.width() * fit.clip_rect.origin.x / source_size.width as i32,
@@ -689,16 +810,9 @@ impl<'a> SkiaItemRenderer<'a> {
                 skia_image.height() * fit.clip_rect.size.height / source_size.height as i32,
             );
 
-            let filter_mode: skia_safe::sampling_options::SamplingOptions =
-                match item.rendering() {
-                    ImageRendering::Pixelated => skia_safe::sampling_options::FilterMode::Nearest,
-                    ImageRendering::Smooth | _ => skia_safe::sampling_options::FilterMode::Linear,
-                }
-                .into();
-
             if let Some(tiled_offset) = fit.tiled {
-                self.canvas.save();
-                self.canvas.clip_rect(dst, None, None);
+                canvas.save();
+                canvas.clip_rect(dst, None, None);
                 let matrix = Matrix::translate(((fit.offset.x as i32), (fit.offset.y as i32)))
                     * Matrix::scale((
                         fit.source_to_target_x * source_size.width as f32
@@ -716,7 +830,7 @@ impl<'a> SkiaItemRenderer<'a> {
                 } else {
                     skia_image
                         .make_subset(
-                            self.canvas
+                            canvas
                                 .recording_context()
                                 .as_mut()
                                 .map(|c| c.as_recorder() as &mut dyn skia_safe::Recorder),
@@ -726,7 +840,7 @@ impl<'a> SkiaItemRenderer<'a> {
                         .or_else(|| {
                             skia_image
                                 .make_raster_image(
-                                    self.canvas.direct_context().as_mut(),
+                                    canvas.direct_context().as_mut(),
                                     skia_safe::image::CachingHint::Allow,
                                 )?
                                 .make_subset(
@@ -741,11 +855,11 @@ impl<'a> SkiaItemRenderer<'a> {
                 }) {
                     let mut tiled_paint = paint.clone();
                     tiled_paint.set_shader(shader);
-                    self.canvas.draw_paint(&tiled_paint);
+                    canvas.draw_paint(&tiled_paint);
                 }
-                self.canvas.restore();
+                canvas.restore();
             } else if !src.is_empty() {
-                self.canvas.draw_image_rect_with_sampling_options(
+                canvas.draw_image_rect_with_sampling_options(
                     &skia_image,
                     Some((&skia_safe::Rect::from(src), skia_safe::canvas::SrcRectConstraint::Fast)),
                     dst,
@@ -753,6 +867,29 @@ impl<'a> SkiaItemRenderer<'a> {
                     &paint,
                 );
             }
+        };
+
+        if let i_slint_core::ImageInner::NineSlice(nine) = <&i_slint_core::ImageInner>::from(&source)
+        {
+            for fit in i_slint_core::graphics::fit9slice(
+                source_size.cast(),
+                nine.1,
+                dest_rect.size,
+                self.scale_factor,
+                item.alignment(),
+                tiling,
+            ) {
+                draw_fit(self.canvas, fit);
+            }
+        } else if let Some(fit) = i_slint_core::graphics::fit(
+            item.image_fit(),
+            dest_rect.size,
+            item.source_clip().unwrap_or_else(|| euclid::Rect::from_size(source_size.cast())),
+            self.scale_factor,
+            item.alignment(),
+            tiling,
+        ) {
+            draw_fit(self.canvas, fit);
         }
     }
 
@@ -760,6 +897,8 @@ impl<'a> SkiaItemRenderer<'a> {
         if let Some((layer_offset, layer_image)) =
             i_slint_core::item_rendering::render_layer(self, item_rc)
         {
+            self.current_state.device_transform =
+                self.current_state.device_transform.pre_translate(layer_offset.to_vector());
             self.canvas.translate(skia_safe::Vector::from((layer_offset.x, layer_offset.y)));
             let _saved_canvas = self.pixel_align_origin_auto_restore();
             self.canvas.draw_image_with_sampling_options(
@@ -816,43 +955,63 @@ impl<'a> SkiaItemRenderer<'a> {
         true
     }
 
-    // Snap the alignment anchor; the caller restores the canvas when this returns true.
-    fn save_canvas_and_pixel_align_origin(&self, anchor: PhysicalPoint) -> bool {
-        let local_to_device = self.canvas.local_to_device_as_3x3();
-        if !local_to_device.is_translate() {
-            return false;
+    // Snap the alignment anchor; the caller restores canvas and `device_transform` when Some.
+    fn save_canvas_and_pixel_align_origin(
+        &mut self,
+        anchor: PhysicalPoint,
+    ) -> Option<euclid::Transform2D<f32, PhysicalPx, PhysicalPx>> {
+        #[cfg(debug_assertions)]
+        self.assert_device_transform();
+        if !self.device_is_translate() {
+            return None;
         }
-        let Some(device_to_local) = local_to_device.invert() else {
-            return false;
-        };
-        let mut target_point = local_to_device.map_point(to_skia_point(anchor));
-
-        target_point.x = target_point.x.round();
-        target_point.y = target_point.y.round();
+        let prev = self.current_state.device_transform;
+        let target_x = prev.m31 + anchor.x;
+        let target_y = prev.m32 + anchor.y;
+        let dx = target_x.round() - target_x;
+        let dy = target_y.round() - target_y;
 
         self.canvas.save();
+        self.canvas.translate((dx, dy));
+        self.current_state.device_transform.m31 += dx;
+        self.current_state.device_transform.m32 += dy;
 
-        self.canvas.translate(device_to_local.map_point(target_point) - to_skia_point(anchor));
-
-        true
+        Some(prev)
     }
 
     fn pixel_align_origin_auto_restore(&self) -> Option<skia_safe::canvas::AutoRestoredCanvas<'_>> {
-        let local_to_device = self.canvas.local_to_device_as_3x3();
-        if !local_to_device.is_translate() || local_to_device.is_identity() {
+        #[cfg(debug_assertions)]
+        self.assert_device_transform();
+        if !self.device_is_translate() {
             return None;
         }
-        let device_to_local = local_to_device.invert()?;
-        let mut target_point = local_to_device.map_point(skia_safe::Point::default());
-
-        target_point.x = target_point.x.round();
-        target_point.y = target_point.y.round();
+        let t = self.current_state.device_transform;
+        if t.m31 == 0.0 && t.m32 == 0.0 {
+            return None;
+        }
+        let dx = t.m31.round() - t.m31;
+        let dy = t.m32.round() - t.m32;
 
         let restore_point = skia_safe::AutoCanvasRestore::guard(self.canvas, true);
-
-        self.canvas.translate(device_to_local.map_point(target_point));
-
+        self.canvas.translate((dx, dy));
         Some(restore_point)
+    }
+}
+
+impl Drop for SkiaItemRenderer<'_> {
+    fn drop(&mut self) {
+        if let Some((states_buf, corners_buf)) = self.return_buffers {
+            let mut states = std::mem::take(&mut self.state_stack);
+            let mut corners = std::mem::take(&mut self.cut_corners);
+            states.clear();
+            corners.clear();
+            if states.capacity() > 0 {
+                *states_buf.borrow_mut() = states;
+            }
+            if corners.capacity() > 0 {
+                *corners_buf.borrow_mut() = corners;
+            }
+        }
     }
 }
 
@@ -963,10 +1122,11 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
             horizontal,
             vertical,
         );
-        let restore = self.save_canvas_and_pixel_align_origin(anchor);
+        let prev_transform = self.save_canvas_and_pixel_align_origin(anchor);
         sharedparley::draw_text(self, text, Some(self_rc), size, Some(self.text_layout_cache));
-        if restore {
+        if let Some(prev) = prev_transform {
             self.canvas.restore();
+            self.current_state.device_transform = prev;
         }
     }
 
@@ -981,10 +1141,11 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
             text_input.horizontal_alignment(),
             text_input.vertical_alignment(),
         );
-        let restore = self.save_canvas_and_pixel_align_origin(anchor);
+        let prev_transform = self.save_canvas_and_pixel_align_origin(anchor);
         sharedparley::draw_text_input(self, text_input, self_rc, size, self.text_layout_cache);
-        if restore {
+        if let Some(prev) = prev_transform {
             self.canvas.restore();
+            self.current_state.device_transform = prev;
         }
     }
 
@@ -1247,6 +1408,8 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
         self.current_state.transform = self.current_state.transform.pre_translate(distance.cast());
         self.current_state.clip = self.current_state.clip.translate(-distance);
         let distance = distance * self.scale_factor;
+        self.current_state.device_transform =
+            self.current_state.device_transform.pre_translate(distance);
         self.canvas.translate(skia_safe::Vector::from((distance.x, distance.y)));
     }
 
@@ -1257,12 +1420,18 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
     fn rotate(&mut self, angle_in_degrees: f32) {
         self.current_state.transform =
             self.current_state.transform.pre_rotate(euclid::Angle::degrees(angle_in_degrees));
+        self.current_state.device_transform = self
+            .current_state
+            .device_transform
+            .pre_rotate(euclid::Angle::degrees(angle_in_degrees));
         self.canvas.rotate(angle_in_degrees, None);
         self.current_state.clip = self.clip_from_canvas();
     }
 
     fn scale(&mut self, x_factor: f32, y_factor: f32) {
         self.current_state.transform = self.current_state.transform.pre_scale(x_factor, y_factor);
+        self.current_state.device_transform =
+            self.current_state.device_transform.pre_scale(x_factor, y_factor);
         self.canvas.scale((x_factor, y_factor));
         self.current_state.clip = self.clip_from_canvas();
     }
@@ -1457,6 +1626,7 @@ impl<'a> LayerRenderer<'a> for SkiaItemRenderer<'a> {
         );
         sub_renderer.texture_cache = self.texture_cache;
         sub_renderer.text_blobs = self.text_blobs;
+        sub_renderer.is_snapshot = self.is_snapshot;
         sub_renderer.translate(-bounding_rect.origin.to_vector());
 
         i_slint_core::item_rendering::render_item_children(
@@ -1465,6 +1635,7 @@ impl<'a> LayerRenderer<'a> for SkiaItemRenderer<'a> {
             item_rc.index() as isize,
             &WindowInner::from_pub(self.window).window_adapter(),
         );
+        drop(sub_renderer);
 
         surface.image_snapshot()
     }

@@ -1215,11 +1215,19 @@ fn listview_ensure_instance_row_visible(
 /// Ensures that the children of the instances are instantiated.
 /// Returns whether any of them changed.
 fn ensure_children_instantiated(inner: &RefCell<RepeaterInner>) -> bool {
-    // We can't keep inner borrowed because instantiating a child might modify the model
-    let instances: Vec<_> = inner.borrow().instances.iter().flat_map(|x| x.1.clone()).collect();
+    // We can't keep inner borrowed because instantiating a child might modify the model.
     let mut changed = false;
-    for instance in instances {
-        changed |= crate::item_tree::ensure_item_tree_instantiated(&instance);
+    let mut i = 0;
+    loop {
+        let instance = {
+            let borrowed = inner.borrow();
+            let Some((_, instance)) = borrowed.instances.get(i) else { break };
+            instance.clone()
+        };
+        i += 1;
+        if let Some(instance) = instance {
+            changed |= crate::item_tree::ensure_item_tree_instantiated(&instance);
+        }
     }
     changed
 }

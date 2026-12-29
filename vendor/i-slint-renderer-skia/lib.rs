@@ -425,9 +425,36 @@ pub enum Underlay {
     Whole,
 }
 
+/// Up to [`DirtyRegion::MAX_COUNT`] pixel rectangles on the stack, avoiding per-frame `Vec`s.
+#[derive(Clone, Copy, Default)]
+pub struct WindowRects {
+    rects: [[i32; 4]; i_slint_core::partial_renderer::DirtyRegion::MAX_COUNT],
+    len: u8,
+}
+
+impl WindowRects {
+    pub(crate) fn single(rect: [i32; 4]) -> Self {
+        let mut out = Self::default();
+        out.rects[0] = rect;
+        out.len = 1;
+        out
+    }
+
+    pub fn as_slice(&self) -> &[[i32; 4]] {
+        &self.rects[..self.len as usize]
+    }
+}
+
+impl core::ops::Deref for WindowRects {
+    type Target = [[i32; 4]];
+    fn deref(&self) -> &Self::Target {
+        self.as_slice()
+    }
+}
+
 std::thread_local! {
     static UNDERLAY: RefCell<Option<Box<dyn Fn() -> Underlay>>> = const { RefCell::new(None) };
-    static UNDERLAY_REGION: RefCell<Vec<[i32; 4]>> = const { RefCell::new(Vec::new()) };
+    static UNDERLAY_REGION: Cell<WindowRects> = const { Cell::new(WindowRects { rects: [[0; 4]; 3], len: 0 }) };
     static WHOLE_FRAMES: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -441,8 +468,8 @@ pub fn set_underlay_query(query: impl Fn() -> Underlay + 'static) {
 
 /// For `RenderingState::BeforeRendering`: the parts of the window that this frame repaints,
 /// in pixels as `glScissor` takes them, with y from the bottom.
-pub fn underlay_region() -> Vec<[i32; 4]> {
-    UNDERLAY_REGION.with_borrow(Clone::clone)
+pub fn underlay_region() -> WindowRects {
+    UNDERLAY_REGION.get()
 }
 
 /// Repaints the whole window in every frame, for drivers that lose the last one.
@@ -493,17 +520,21 @@ pub(crate) fn window_rects(
     region: &DirtyRegion,
     scale_factor: ScaleFactor,
     size: PhysicalWindowSize,
-) -> Vec<[i32; 4]> {
+) -> WindowRects {
     let (width, height) = (size.width as i32, size.height as i32);
-    region
-        .iter()
-        .map(|rect| {
-            let rect = exact_pixels(rect, scale_factor).cast::<i32>();
-            let (left, right) = (rect.min.x.max(0), rect.max.x.min(width));
-            let (top, bottom) = (rect.min.y.max(0), rect.max.y.min(height));
-            [left, height - bottom, (right - left).max(0), (bottom - top).max(0)]
-        })
-        .collect()
+    let mut out = WindowRects::default();
+    for rect in region.iter() {
+        if (out.len as usize) >= out.rects.len() {
+            break;
+        }
+        let rect = exact_pixels(rect, scale_factor).cast::<i32>();
+        let (left, right) = (rect.min.x.max(0), rect.max.x.min(width));
+        let (top, bottom) = (rect.min.y.max(0), rect.max.y.min(height));
+        out.rects[out.len as usize] =
+            [left, height - bottom, (right - left).max(0), (bottom - top).max(0)];
+        out.len += 1;
+    }
+    out
 }
 
 /// While the whole window keeps moving, as in a scroll, looking for what changed is wasted work.
@@ -579,6 +610,8 @@ pub struct SkiaRenderer {
     busy: Cell<Busy>,
     texture_cache: texture_cache::TextureCache,
     text_blobs: text_blobs::TextBlobs,
+    state_stack_buf: RefCell<Vec<itemrenderer::SavedState>>,
+    cut_corners_buf: RefCell<Vec<itemrenderer::CutCorners>>,
     dirty_region_debug_mode: DirtyRegionDebugMode,
     /// The dirty regions of the last frames, most recent first.
     /// A buffer of age n misses the first n - 1, so ages above 5 get a full repaint.
@@ -636,6 +669,8 @@ impl SkiaRenderer {
             busy: Default::default(),
             texture_cache: Default::default(),
             text_blobs: Default::default(),
+            state_stack_buf: Default::default(),
+            cut_corners_buf: Default::default(),
             dirty_region_debug_mode: Default::default(),
             dirty_region_history: Default::default(),
             shared_context: context.clone(),
@@ -990,7 +1025,7 @@ impl SkiaRenderer {
             self.texture_cache.sync();
         }
 
-        let mut skia_item_renderer = itemrenderer::SkiaItemRenderer::new(
+        let mut skia_item_renderer = itemrenderer::SkiaItemRenderer::new_with_buffers(
             skia_canvas,
             window,
             surface,
@@ -999,6 +1034,8 @@ impl SkiaRenderer {
             &self.path_cache,
             &self.text_layout_cache,
             &self.box_shadow_cache,
+            &self.state_stack_buf,
+            &self.cut_corners_buf,
         );
         skia_item_renderer.texture_cache = Some(&self.texture_cache);
         skia_item_renderer.text_blobs = Some(&self.text_blobs);
@@ -1167,7 +1204,7 @@ impl SkiaRenderer {
                 let size = window.size();
                 UNDERLAY_REGION.set(match &dirty_region {
                     Some(region) => window_rects(region, scale_factor, size),
-                    None => vec![[0, 0, size.width as i32, size.height as i32]],
+                    None => WindowRects::single([0, 0, size.width as i32, size.height as i32]),
                 });
                 if let Some(surface) = surface {
                     self.with_rendering_notifier(|callback| {

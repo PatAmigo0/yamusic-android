@@ -59,6 +59,9 @@ pub struct OpenGLSurface {
     glutin_surface: glutin::surface::Surface<glutin::surface::WindowSurface>,
     #[cfg(not(target_vendor = "apple"))]
     set_damage_region: Option<SetDamageRegion>,
+    /// Cached `eglSwapBuffersWithDamageKHR`/`EXT` to skip glutin's per-frame extension lookups.
+    #[cfg(not(target_vendor = "apple"))]
+    swap_buffers_with_damage: Option<SetDamageRegion>,
     /// Only where the driver tells how old the back buffer is.
     #[cfg(not(target_vendor = "apple"))]
     query_age: Option<QuerySurface>,
@@ -102,23 +105,30 @@ pub fn spoils_partial_frames(renderer: &str) -> bool {
     ["mali-t", "mali-4", "adreno (tm) 3"].iter().any(|bad| renderer.contains(bad))
 }
 
-/// The region in pixels from the bottom left corner. Empty when that's the whole window: EGL
-/// takes no rectangles for all of it.
+/// The region in pixels from the bottom left corner, packed flat on the stack for EGL calls.
+/// Length is 0 when that covers the whole window: EGL takes no rectangles for all of it.
 #[cfg(not(target_vendor = "apple"))]
-fn damage_rects(
+fn damage_rects_flat(
     region: &DirtyRegion,
     scale_factor: ScaleFactor,
     size: PhysicalWindowSize,
-) -> Vec<glutin::surface::Rect> {
+) -> ([i32; 12], i32) {
     let (width, height) = (size.width as i32, size.height as i32);
-    let rects: Vec<_> = crate::window_rects(region, scale_factor, size)
-        .into_iter()
-        .map(|[x, y, width, height]| glutin::surface::Rect::new(x, y, width, height))
-        .collect();
-    if rects.iter().any(|rect| rect.width >= width && rect.height >= height) {
-        return Vec::new();
+    let rects = crate::window_rects(region, scale_factor, size);
+    let mut flat = [0i32; 12];
+    let mut count = 0i32;
+    for &[x, y, w, h] in rects.as_slice() {
+        if w >= width && h >= height {
+            return (flat, 0);
+        }
+        let base = count as usize * 4;
+        flat[base] = x;
+        flat[base + 1] = y;
+        flat[base + 2] = w;
+        flat[base + 3] = h;
+        count += 1;
     }
-    rects
+    (flat, count)
 }
 
 #[cfg(not(target_vendor = "apple"))]
@@ -251,17 +261,14 @@ impl super::Surface for OpenGLSurface {
 
         // The compositor redraws only what changed as well.
         #[cfg(not(target_vendor = "apple"))]
-        if let (
-            Some(dirty_region),
-            glutin::surface::Surface::Egl(egl_surface),
-            glutin::context::PossiblyCurrentContext::Egl(egl_context),
-        ) = (&dirty_region, &self.glutin_surface, &**current_context)
-        {
-            let rects =
-                damage_rects(dirty_region, ScaleFactor::new(window.scale_factor()), size);
-            if !rects.is_empty()
-                && egl_surface.swap_buffers_with_damage(egl_context, &rects).is_ok()
-            {
+        if let (Some(dirty_region), Some((swap, (display, surface)))) = (
+            &dirty_region,
+            self.swap_buffers_with_damage.zip(self.egl_handles()),
+        ) {
+            let (rects, count) =
+                damage_rects_flat(dirty_region, ScaleFactor::new(window.scale_factor()), size);
+            // SAFETY: both handles live as long as `self`, and `rects` holds `count` quads of i32.
+            if count > 0 && unsafe { swap(display, surface, rects.as_ptr(), count) } != 0 {
                 return Ok(DrawOutcome::Success);
             }
         }
@@ -302,15 +309,13 @@ impl super::Surface for OpenGLSurface {
         else {
             return;
         };
-        let rects = damage_rects(region, scale_factor, size);
-        if rects.is_empty() {
+        let (rects, count) = damage_rects_flat(region, scale_factor, size);
+        if count == 0 {
             return;
         }
-        let rects: Vec<i32> =
-            rects.iter().flat_map(|rect| [rect.x, rect.y, rect.width, rect.height]).collect();
-        // SAFETY: both handles live as long as `self`, and the list holds four numbers per
-        // rectangle, as the extension that provides the function asks for.
-        unsafe { set_damage_region(display, surface, rects.as_ptr(), rects.len() as i32 / 4) };
+        // SAFETY: both handles live as long as `self`, and `rects` holds `count` quads of i32,
+        // as the extension that provides the function asks for.
+        unsafe { set_damage_region(display, surface, rects.as_ptr(), count) };
     }
 
     fn bits_per_pixel(&self) -> Result<u8, PlatformError> {
@@ -482,6 +487,21 @@ impl OpenGLSurface {
                 core::mem::transmute::<*const core::ffi::c_void, SetDamageRegion>(address)
             });
         #[cfg(not(target_vendor = "apple"))]
+        let swap_buffers_with_damage = [
+            ("EGL_KHR_swap_buffers_with_damage", c"eglSwapBuffersWithDamageKHR"),
+            ("EGL_EXT_swap_buffers_with_damage", c"eglSwapBuffersWithDamageEXT"),
+        ]
+        .into_iter()
+        .find_map(|(ext, sym)| {
+            egl_extension(&glutin_surface, ext)
+                .then(|| current_glutin_context.display().get_proc_address(sym))
+                .filter(|address| !address.is_null())
+                // SAFETY: the display advertises this EGL extension with this exact signature.
+                .map(|address| unsafe {
+                    core::mem::transmute::<*const core::ffi::c_void, SetDamageRegion>(address)
+                })
+        });
+        #[cfg(not(target_vendor = "apple"))]
         // SAFETY: the context is current.
         let renderer = unsafe { glow::HasContext::get_parameter_string(&gl, glow::RENDERER) };
         #[cfg(not(target_vendor = "apple"))]
@@ -504,6 +524,8 @@ impl OpenGLSurface {
             glutin_surface,
             #[cfg(not(target_vendor = "apple"))]
             set_damage_region,
+            #[cfg(not(target_vendor = "apple"))]
+            swap_buffers_with_damage,
             #[cfg(not(target_vendor = "apple"))]
             query_age,
             cleaned_up: Cell::new(None),

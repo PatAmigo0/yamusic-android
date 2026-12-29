@@ -26,6 +26,48 @@ use core::pin::Pin;
 use std::collections::HashMap;
 use vtable::VRc;
 
+#[cfg(feature = "std")]
+#[derive(Default, Clone, Copy)]
+struct FastBuildHasher;
+
+#[cfg(feature = "std")]
+struct FastHasher(u64);
+
+#[cfg(feature = "std")]
+impl core::hash::BuildHasher for FastBuildHasher {
+    type Hasher = FastHasher;
+    #[inline]
+    fn build_hasher(&self) -> FastHasher {
+        FastHasher(0)
+    }
+}
+
+#[cfg(feature = "std")]
+impl core::hash::Hasher for FastHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 32)
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.write_u64(i as u64);
+    }
+}
+
 /// A per-item cache.
 ///
 /// Cache rendering information for a given item.
@@ -37,7 +79,13 @@ use vtable::VRc;
 #[cfg(feature = "std")]
 pub struct ItemCache<T> {
     /// The pointer is a pointer to a component
-    map: RefCell<HashMap<*const vtable::Dyn, HashMap<u32, crate::graphics::CachedGraphicsData<T>>>>,
+    map: RefCell<
+        HashMap<
+            *const vtable::Dyn,
+            HashMap<u32, crate::graphics::CachedGraphicsData<T>, FastBuildHasher>,
+            FastBuildHasher,
+        >,
+    >,
     /// Track if the window scale factor changes; used to clear the cache if necessary.
     window_scale_factor_tracker: Pin<Box<crate::properties::PropertyTracker>>,
 }

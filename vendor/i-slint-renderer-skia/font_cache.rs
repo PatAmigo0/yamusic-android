@@ -2,21 +2,58 @@
 // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
 
 use clru::CLruCache;
-use i_slint_common::sharedfontique::HashedBlob;
 use i_slint_core::textlayout::sharedparley::{fontique, parley};
 use std::cell::RefCell;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
+use std::hash::{BuildHasher, Hasher};
 use std::num::NonZeroUsize;
 
 const FONT_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(64).unwrap();
 
+#[derive(Default, Clone, Copy)]
+struct FastBuildHasher;
+
+struct FastHasher(u64);
+
+impl BuildHasher for FastBuildHasher {
+    type Hasher = FastHasher;
+    #[inline]
+    fn build_hasher(&self) -> FastHasher {
+        FastHasher(0)
+    }
+}
+
+impl Hasher for FastHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 32)
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+struct CachedFont {
+    // Keep a strong reference to font data blob so fontique's shared cache does not evict it
+    // (see commit 30a03cf), without cloning the blob on every cache hit.
+    _blob: fontique::Blob<u8>,
+    font: Option<Font>,
+}
+
 pub struct FontCache {
     font_mgr: skia_safe::FontMgr,
-    // Use HashedBlob in key to keep strong reference to font data blob,
-    // preventing eviction from fontique's shared cache (see commit 30a03cf).
-    // The u64 is a hash of variation settings (0 for base typefaces).
-    fonts: CLruCache<(HashedBlob, u32, u64), Option<Font>>,
+    // Keyed by (blob_id, face_index, variations_hash) for zero-clone lookups.
+    fonts: CLruCache<(u64, u32, u64), CachedFont, FastBuildHasher>,
 }
 
 #[derive(Clone)]
@@ -38,7 +75,10 @@ impl From<skia_safe::Typeface> for Font {
 
 impl Default for FontCache {
     fn default() -> Self {
-        Self { font_mgr: skia_safe::FontMgr::new(), fonts: CLruCache::new(FONT_CACHE_CAPACITY) }
+        Self {
+            font_mgr: skia_safe::FontMgr::new(),
+            fonts: CLruCache::with_hasher(FONT_CACHE_CAPACITY, FastBuildHasher),
+        }
     }
 }
 
@@ -52,18 +92,18 @@ impl FontCache {
 
         let mut variations_hash = 0u64;
         if !variation_settings.is_empty() {
-            let mut hasher = DefaultHasher::new();
+            let mut hasher = FastHasher(0);
             for &(tag, value) in variation_settings {
-                tag.to_be_bytes().hash(&mut hasher);
-                value.to_bits().hash(&mut hasher);
+                hasher.write_u32(u32::from_be_bytes(tag.to_be_bytes()));
+                hasher.write_u32(value.to_bits());
             }
             variations_hash = hasher.finish();
         }
 
-        let key = (font.data.clone().into(), font.index, variations_hash);
+        let key = (font.data.id(), font.index, variations_hash);
 
         if let Some(cached) = self.fonts.get(&key) {
-            return cached.clone();
+            return cached.font.clone();
         }
 
         let mut typeface = self.load_typeface_internal(font);
@@ -89,9 +129,9 @@ impl FontCache {
             });
         }
 
-        let font = typeface.map(Font::from);
-        self.fonts.put(key, font.clone());
-        font
+        let loaded = typeface.map(Font::from);
+        self.fonts.put(key, CachedFont { _blob: font.data.clone(), font: loaded.clone() });
+        loaded
     }
 
     fn load_typeface_internal(&self, font: &parley::FontData) -> Option<skia_safe::Typeface> {
