@@ -256,6 +256,8 @@ struct Worker {
     queue_version: Option<u64>,
     /// Отправленная, но ещё не подтверждённая сервером очередь.
     inflight_queue: Option<(u64, Now)>,
+    /// Отправленная, но ещё не подтверждённая пауза: на паузе её больше никто не повторит.
+    inflight_pause: Option<(u64, Playback)>,
     /// Версии отправленных очередей без ответа: сервер мог принять не последнюю.
     sent_queues: Vec<u64>,
     /// Отправленный захват активности, пока сервер его ещё не отразил в ответе.
@@ -288,6 +290,7 @@ impl Worker {
             floor: 0,
             queue_version: None,
             inflight_queue: None,
+            inflight_pause: None,
             sent_queues: Vec::new(),
             claiming: None,
         }
@@ -377,6 +380,11 @@ impl Worker {
         self.inflight_queue.take_if(|(sent, _)| *sent == version);
     }
 
+    fn confirm_pause(&mut self, status: &Value) {
+        let ours = num(&status["version"]).filter(|_| status["device_id"] == self.device);
+        self.inflight_pause.take_if(|(sent, _)| ours.is_some_and(|v| v >= *sent));
+    }
+
     fn receive(&mut self, state: &Value, initial: bool) -> Res<bool> {
         if let Some(e) = state.get("error").filter(|e| !e.is_null()) {
             return Err(format!("сервер отклонил состояние: {e}"));
@@ -386,6 +394,7 @@ impl Worker {
         let status = &player["status"]["version"];
         let queue = &player["player_queue"]["version"];
         self.confirm_queue(queue);
+        self.confirm_pause(status);
         // После задержки без сети сверяем время по серверным часам, а не по локальным.
         let server_now = num(&state["timestamp_ms"]).unwrap_or_default();
         let origin = if server_now > 0 {
@@ -419,6 +428,7 @@ impl Worker {
                     self.pending.queue = None;
                     self.pending.status = None;
                     self.inflight_queue = None;
+                    self.inflight_pause = None;
                     self.sent_queues.clear();
                 }
                 Event::Volume(v) => {
@@ -478,6 +488,8 @@ impl Worker {
                     // Очередь ещё без ответа: после обрыва она уйдёт снова, и уже с этой паузой.
                     now.playback = status;
                 }
+                // С новой очередью пауза уйдёт и второй раз сама.
+                self.inflight_pause = self.pending.status.filter(|s| s.paused && self.pending.queue.is_none()).map(|s| (ts, s));
                 if let Some(now) = self.pending.queue.take() {
                     self.inflight_queue = Some((ts, now));
                     self.sent_queues.push(ts);
@@ -529,6 +541,9 @@ impl Worker {
         let reconnect = self.queue_version.is_some();
         if !self.receive(state, !reconnect)? {
             return Ok(());
+        }
+        if let Some((_, pause)) = self.inflight_pause.take() {
+            self.pending.status.get_or_insert(pause);
         }
         let mut ping = Instant::now();
         let mut last_read = ping;

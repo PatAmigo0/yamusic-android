@@ -246,6 +246,14 @@ impl Engine {
         self.wave.send_feedback(&self.q.source, self.api.clone(), &self.bg, Feedback { kind, track, played, defer: true });
     }
 
+    /// Трек остановится на полуслове и продолжится с этого же места.
+    pub(super) fn hold_position(&mut self) {
+        self.resume_at = self.q.current.as_ref().map(|t| (t.id.clone(), self.pos()));
+        if self.ynison.session.is_some() {
+            self.ynison.last_playback = self.playback();
+        }
+    }
+
     pub(super) fn end_current(&mut self, fb: Option<&'static str>, defer: bool, reason: &'static str) {
         if self.loaded && self.ynison.session.is_some() {
             if let Some(mut p) = self.playback() {
@@ -408,7 +416,7 @@ impl Engine {
         if let Some(error) = self.current_buf.as_ref().and_then(|buf| buf.error()) {
             if error.contains(loading::NETWORK) {
                 // Трек дождётся сети и продолжится с этого места.
-                self.resume_at = self.q.current.as_ref().map(|t| (t.id.clone(), self.pos()));
+                self.hold_position();
             }
             self.stop_audio();
             self.on_load_error(error);
@@ -468,15 +476,19 @@ impl Engine {
             Msg::Claimed { auth_gen, request, done, .. } if auth_gen != self.auth_gen || request != self.ynison.remote_request => {
                 done(Err("отменено".into()));
             }
+            // Прежнее соединение могло проспать, что музыку забрало другое устройство: берём её новым.
             Msg::Claimed { res, done, .. } => {
                 match res {
                     Ok(Some(r)) => {
                         if !self.apply_resume(r, false) {
                             return done(Err("этот трек здесь не включить".into()));
                         }
-                        self.ynison.remote_load = None;
+                        self.ynison.reset();
                     }
-                    _ => self.resume(),
+                    _ => {
+                        self.ynison.reset();
+                        self.resume();
+                    }
                 }
                 done(Ok(()));
             }

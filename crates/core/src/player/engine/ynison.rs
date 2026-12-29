@@ -102,6 +102,8 @@ impl Engine {
         if let Some(now) = self.ynison_now() {
             self.ynison.seek_due = None;
             self.ynison.published = Some(Instant::now());
+            // На сервере теперь этот трек: место прежнего к нему не относится.
+            self.ynison.last_playback = None;
             session.send(Update::Queue(now));
         }
     }

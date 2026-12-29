@@ -268,7 +268,7 @@ impl Engine {
             return;
         }
         log("сеть стала лимитной: трек продолжается в MP3");
-        self.resume_at = self.q.current.as_ref().map(|t| (t.id.clone(), self.pos()));
+        self.hold_position();
         self.stop_audio();
         // Пока на файл есть ссылка, он продолжает качаться.
         self.current_buf = None;

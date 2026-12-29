@@ -387,3 +387,39 @@ fn local_changes_during_remote_load_are_published_once() {
         assert!(updates.try_recv().is_err());
     }
 }
+
+#[test]
+fn leaving_during_a_reload_reports_this_tracks_place() {
+    let mut e = engine();
+    let (session, updates, _events) = Session::channel();
+    e.ynison.session = Some(session);
+    e.ynison.last_playback = Some(Playback { duration_ms: 240_000, progress_ms: 240_000, paused: true });
+    e.q.current = Some(track(2));
+    e.loaded = true;
+    e.paused = false;
+    e.held_pos = Some(30.0);
+    e.hold_position();
+    e.stop_audio();
+    e.leave(mpsc::channel().0);
+    let (_, Update::Leave(Some(status), _)) = updates.try_recv().unwrap() else { panic!() };
+    assert_eq!((status.duration_ms, status.progress_ms), (120_000, 30_000));
+}
+
+#[test]
+fn claimed_music_does_not_go_into_the_old_session() {
+    use crate::player::wave_session::Resume;
+
+    let found = Resume { source: source(), tracks: vec![track(1), track(2)], index: 1, position: 7.0, repeat: Repeat::Off, order: None };
+    for res in [Ok(Some(found)), Err("нет связи".to_string())] {
+        let mut e = engine();
+        let (session, updates, _events) = Session::channel();
+        e.ynison.session = Some(session);
+        e.q.current = Some(track(1));
+        e.pause();
+        while updates.try_recv().is_ok() {}
+        let (auth_gen, request) = (e.auth_gen, e.ynison.remote_request);
+        e.handle(Msg::Claimed { auth_gen, request, res, done: Box::new(|res| assert!(res.is_ok())) });
+        assert!(e.ynison.session.is_none() && e.ynison.remote_load.is_none());
+        assert!(updates.try_recv().is_err());
+    }
+}

@@ -336,3 +336,37 @@ fn bell_interrupts_the_sleep_and_closing_it_does_too() {
     drop(bell);
     assert!(nap(5000) < Duration::from_secs(1));
 }
+
+#[test]
+fn unconfirmed_pause_is_resent_after_reconnect() {
+    for (confirmed, resent) in [(42, true), (43, false)] {
+        let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = server.local_addr().unwrap();
+        let (session, updates, events) = Session::channel();
+        let mut worker = Worker::new("pc".into(), events, updates, 0.5, 50);
+        worker.queue_version = Some(42);
+        worker.inflight_pause = Some((43, Playback { paused: true, ..queue().playback }));
+        let state = json!({
+            "timestamp_ms": 100,
+            "active_device_id_optional": "pc",
+            "player_state": { "player_queue": { "version": version("pc", 42) }, "status": { "version": version("pc", confirmed) } }
+        });
+        let handle = std::thread::spawn(move || {
+            let tcp = TcpStream::connect(addr).unwrap();
+            tcp.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+            let (mut socket, _) = tungstenite::client(format!("ws://{addr}"), MaybeTlsStream::Plain(tcp)).unwrap();
+            let _ = worker.exchange(&mut socket, &state);
+        });
+        let (tcp, _) = server.accept().unwrap();
+        tcp.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        let mut peer = tungstenite::accept(tcp).unwrap();
+        let paused = peer.read().ok().map(|msg| {
+            let msg: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+            msg["update_playing_status"]["playing_status"]["paused"] == true
+        });
+        assert_eq!(paused, resent.then_some(true));
+        drop(session);
+        let _ = peer.close(None);
+        handle.join().unwrap();
+    }
+}
