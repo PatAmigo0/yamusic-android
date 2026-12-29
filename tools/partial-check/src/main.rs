@@ -678,3 +678,64 @@ fn old_gpus_are_told_from_new_ones() {
     for bad in ["Mali-T880", "Mali-450 MP", "Adreno (TM) 308"] { assert!(spoils_partial_frames(bad), "{bad}"); }
     for good in ["Mali-G925-Immortalis MC11", "Mali-G52", "Adreno (TM) 630", "Adreno (TM) 530", "PowerVR Rogue GE8320"] { assert!(!spoils_partial_frames(good), "{good}"); }
 }
+
+#[cfg(test)]
+#[test]
+fn src_in_color_filter_matches_offscreen_colorize() {
+    let mut data = vec![0u8; 8 * 8 * 4];
+    for i in 0..64 {
+        let a = ((i * 4) % 256) as u8;
+        data[i * 4..i * 4 + 4].copy_from_slice(&[a, a, a, a]);
+    }
+    let info = skia_safe::ImageInfo::new((8, 8), skia_safe::ColorType::RGBA8888, skia_safe::AlphaType::Premul, None);
+    let img = skia_safe::images::raster_from_data(&info, skia_safe::Data::new_copy(&data), 8 * 4).unwrap();
+    for (tint, opacity) in [
+        (skia_safe::Color::from_argb(255, 255, 200, 0), 1.0f32),
+        (skia_safe::Color::from_argb(140, 220, 230, 240), 1.0f32),
+        (skia_safe::Color::from_argb(140, 220, 230, 240), 0.5f32),
+    ] {
+        let mut off = skia_safe::surfaces::raster_n32_premul((8, 8)).unwrap();
+        let mut cp = skia_safe::Paint::default();
+        cp.set_image_filter(skia_safe::image_filters::blend(
+            skia_safe::BlendMode::SrcIn,
+            skia_safe::image_filters::image(img.clone(), None, None, None),
+            skia_safe::image_filters::shader(skia_safe::shaders::color(tint), None),
+            None,
+        ));
+        off.canvas().draw_paint(&cp);
+        let baked = off.image_snapshot();
+
+        let mut s1 = skia_safe::surfaces::raster_n32_premul((8, 8)).unwrap();
+        s1.canvas().clear(skia_safe::Color::from_argb(255, 30, 40, 50));
+        let mut p1 = skia_safe::Paint::default();
+        p1.set_alpha_f(opacity);
+        s1.canvas().draw_image(&baked, (0, 0), Some(&p1));
+
+        let mut s2 = skia_safe::surfaces::raster_n32_premul((8, 8)).unwrap();
+        s2.canvas().clear(skia_safe::Color::from_argb(255, 30, 40, 50));
+        let mut p2 = skia_safe::Paint::default();
+        p2.set_alpha_f(opacity);
+        p2.set_color_filter(skia_safe::color_filters::blend(tint, skia_safe::BlendMode::SrcIn));
+        s2.canvas().draw_image(&img, (0, 0), Some(&p2));
+
+        let (mut b1, mut b2) = (vec![0u8; 8 * 8 * 4], vec![0u8; 8 * 8 * 4]);
+        let dst_info = skia_safe::ImageInfo::new((8, 8), skia_safe::ColorType::RGBA8888, skia_safe::AlphaType::Premul, None);
+        assert!(s1.read_pixels(&dst_info, &mut b1, 8 * 4, (0, 0)));
+        assert!(s2.read_pixels(&dst_info, &mut b2, 8 * 4, (0, 0)));
+        // Direct color_filter avoids the extra 8-bit premul rounding of the offscreen surface,
+        // so it matches exact f32 blending within 1 and the offscreen path within 2.
+        let bg = [30.0f32, 40.0, 50.0];
+        let tc = [tint.r() as f32, tint.g() as f32, tint.b() as f32];
+        let ta = tint.a() as f32 / 255.0;
+        let mut max_exact = 0u8;
+        for i in 0..64 {
+            let a_eff = (((i * 4) % 256) as f32 / 255.0) * ta * opacity;
+            for c in 0..3 {
+                let want = (tc[c] * a_eff + bg[c] * (1.0 - a_eff)).round() as u8;
+                max_exact = max_exact.max(b2[i * 4 + c].abs_diff(want));
+            }
+        }
+        let max_diff = b1.iter().zip(&b2).map(|(x, y)| x.abs_diff(*y)).max().unwrap();
+        assert!(max_exact <= 1 && max_diff <= 2, "exact={max_exact} offscreen={max_diff} tint={tint:?} opacity={opacity}");
+    }
+}

@@ -20,10 +20,18 @@ pub fn set_texture_budget(bytes: usize) {
     CURRENT_BUDGET.set(bytes);
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Key {
+    Buffer(usize, usize),
+    Discardable(usize),
+    Svg { id: usize, width: u32, height: u32 },
+}
+
 /// Keeps the address in the key from being given to another picture.
 enum Owner {
     Buffer { _buffer: SharedImageBuffer },
     Discardable(Image),
+    Svg { _image: Image },
 }
 
 struct Entry {
@@ -45,20 +53,20 @@ impl Drop for Entry {
 
 #[derive(Default)]
 struct Inner {
-    entries: HashMap<(usize, usize), Entry>,
+    entries: HashMap<Key, Entry>,
     bytes: usize,
     clock: u64,
 }
 
 impl Inner {
-    fn get(&mut self, key: (usize, usize)) -> Option<skia_safe::Image> {
+    fn get(&mut self, key: Key) -> Option<skia_safe::Image> {
         self.clock += 1;
         let entry = self.entries.get_mut(&key)?;
         entry.used = self.clock;
         Some(entry.image.clone())
     }
 
-    fn insert(&mut self, key: (usize, usize), owner: Owner, image: skia_safe::Image, bytes: usize) {
+    fn insert(&mut self, key: Key, owner: Owner, image: skia_safe::Image, bytes: usize) {
         self.bytes += bytes;
         self.entries.insert(key, Entry { owner, image, bytes, used: self.clock });
         while self.bytes > CURRENT_BUDGET.get() && self.entries.len() > 1 {
@@ -93,7 +101,7 @@ impl TextureCache {
         upload: impl FnOnce() -> Option<skia_safe::Image>,
     ) -> Option<skia_safe::Image> {
         let Some(pixels) = pixels(buffer) else { return upload() };
-        let (key, bytes) = ((pixels.as_ptr() as usize, pixels.len()), pixels.len());
+        let (key, bytes) = (Key::Buffer(pixels.as_ptr() as usize, pixels.len()), pixels.len());
         let mut inner = self.inner.borrow_mut();
         if let Some(image) = inner.get(key) {
             return Some(image);
@@ -110,8 +118,7 @@ impl TextureCache {
         picture: &DiscardableImage,
         upload: impl FnOnce(Pixels) -> Option<skia_safe::Image>,
     ) -> Option<skia_safe::Image> {
-        // No buffer has a length of zero.
-        let key = (picture as *const DiscardableImage as usize, 0);
+        let key = Key::Discardable(picture as *const DiscardableImage as usize);
         if let Some(texture) = self.inner.borrow_mut().get(key) {
             return Some(texture);
         }
@@ -125,6 +132,25 @@ impl TextureCache {
         picture.set_uploaded(true);
         let owner = Owner::Discardable(image.clone());
         self.inner.borrow_mut().insert(key, owner, texture.clone(), bytes);
+        Some(texture)
+    }
+
+    /// One raster or GPU texture shared by every item showing the same SVG at the same size.
+    pub fn get_or_render_svg(
+        &self,
+        image: &Image,
+        id: usize,
+        width: u32,
+        height: u32,
+        render: impl FnOnce() -> Option<skia_safe::Image>,
+    ) -> Option<skia_safe::Image> {
+        let key = Key::Svg { id, width, height };
+        if let Some(texture) = self.inner.borrow_mut().get(key) {
+            return Some(texture);
+        }
+        let texture = render()?;
+        let bytes = texture.width().max(0) as usize * texture.height().max(0) as usize * 4;
+        self.inner.borrow_mut().insert(key, Owner::Svg { _image: image.clone() }, texture.clone(), bytes);
         Some(texture)
     }
 

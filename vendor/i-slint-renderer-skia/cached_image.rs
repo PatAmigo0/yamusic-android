@@ -1,6 +1,7 @@
 // Copyright © SixtyFPS GmbH <info@slint.dev>
 // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
 
+use i_slint_core::graphics::euclid;
 use i_slint_core::graphics::{
     Image, ImageCacheKey, ImageInner, IntSize, OpaqueImage, OpaqueImageVTable, SharedImageBuffer,
     SharedPixelBuffer, cache as core_cache,
@@ -74,33 +75,10 @@ pub(crate) fn as_skia_image(
             }
             result
         }
-        ImageInner::Svg(svg) => {
-            // Query target_width/height here again to ensure that changes will invalidate the item rendering cache.
-            let target_size = i_slint_core::graphics::transformed_scalable_render_size(
-                svg.size(),
-                image_fit,
-                target_size_fn(),
-                scale_factor,
-                Default::default(),
-                transform_scale,
-            )?;
-            let SharedImageBuffer::RGBA8Premultiplied(pixels) =
-                svg.render(Some(target_size)).ok()?
-            else {
-                unreachable!()
-            };
-
-            let image_info = crate::image_info(
-                skia_safe::ISize::new(pixels.width() as i32, pixels.height() as i32),
-                skia_safe::ColorType::RGBA8888,
-                skia_safe::AlphaType::Premul,
-            );
-
-            skia_safe::images::raster_from_data(
-                &image_info,
-                shared_pixel_data(&pixels),
-                pixels.width() as usize * 4,
-            )
+        ImageInner::Svg(_) => {
+            let (_, target_size) =
+                svg_target(&image, target_size_fn, image_fit, scale_factor, transform_scale)?;
+            rasterize_svg(&image, target_size)
         }
         ImageInner::BackendStorage(x) => skia_cached_image(x).or_else(|| {
             let pixels = i_slint_core::graphics::DiscardableImage::of(&image)?.pixels()?;
@@ -139,6 +117,46 @@ pub(crate) fn as_skia_image(
 
 fn skia_cached_image(storage: &vtable::VRc<OpaqueImageVTable>) -> Option<skia_safe::Image> {
     vtable::VRc::borrow(storage).downcast::<SkiaCachedImage>().map(|x| x.image.clone())
+}
+
+/// Stable identity of a parsed SVG and the physical size it rasterizes to for the item.
+pub(crate) fn svg_target(
+    image: &Image,
+    target_size_fn: &dyn Fn() -> LogicalSize,
+    image_fit: ImageFit,
+    scale_factor: ScaleFactor,
+    transform_scale: f32,
+) -> Option<(usize, euclid::Size2D<u32, i_slint_core::lengths::PhysicalPx>)> {
+    let ImageInner::Svg(svg) = <&ImageInner>::from(image) else { return None };
+    let target_size = i_slint_core::graphics::transformed_scalable_render_size(
+        svg.size(),
+        image_fit,
+        target_size_fn(),
+        scale_factor,
+        Default::default(),
+        transform_scale,
+    )?;
+    Some((std::ptr::from_ref(&**svg) as usize, target_size))
+}
+
+pub(crate) fn rasterize_svg(
+    image: &Image,
+    target_size: euclid::Size2D<u32, i_slint_core::lengths::PhysicalPx>,
+) -> Option<skia_safe::Image> {
+    let ImageInner::Svg(svg) = <&ImageInner>::from(image) else { return None };
+    let SharedImageBuffer::RGBA8Premultiplied(pixels) = svg.render(Some(target_size)).ok()? else {
+        unreachable!()
+    };
+    let image_info = crate::image_info(
+        skia_safe::ISize::new(pixels.width() as i32, pixels.height() as i32),
+        skia_safe::ColorType::RGBA8888,
+        skia_safe::AlphaType::Premul,
+    );
+    skia_safe::images::raster_from_data(
+        &image_info,
+        shared_pixel_data(&pixels),
+        pixels.width() as usize * 4,
+    )
 }
 
 pub(crate) fn image_buffer_to_skia_image(buffer: &SharedImageBuffer) -> Option<skia_safe::Image> {

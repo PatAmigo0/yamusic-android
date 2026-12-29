@@ -515,15 +515,22 @@ impl<'a> SkiaItemRenderer<'a> {
         let transform_scale = self.canvas.local_to_device_as_3x3().max_scale();
         let scale_factor = self.scale_factor;
 
-        // TODO: avoid doing creating an SkImage multiple times when the same source is used in multiple image elements
+        let colorize = item.colorize();
+        let solid_tint = match &colorize {
+            Brush::SolidColor(color) if color.alpha() != 0 => Some(*color),
+            _ => None,
+        };
+
         let skia_image = self.image_cache.get_or_update_cache_entry_unless(
             item_rc,
             || {
                 let image = item.source();
+                let brush = item.colorize();
+                let baked = !brush.is_transparent() && !matches!(brush, Brush::SolidColor(_));
                 if let Some(picture) = i_slint_core::graphics::DiscardableImage::of(&image)
                     && let Some(texture_cache) = self.texture_cache
                     && self.canvas.direct_context().is_some()
-                    && item.colorize().is_transparent()
+                    && !baked
                 {
                     return texture_cache.get_or_take(&image, &picture, |pixels| {
                         super::cached_image::image_buffer_to_skia_image(
@@ -539,12 +546,33 @@ impl<'a> SkiaItemRenderer<'a> {
                 } = <&i_slint_core::ImageInner>::from(&image)
                     && let Some(texture_cache) = self.texture_cache
                     && self.canvas.direct_context().is_some()
-                    && item.colorize().is_transparent()
+                    && !baked
                 {
                     return texture_cache.get_or_insert(buffer, || {
                         super::cached_image::image_buffer_to_skia_image(buffer)
                             .map(|image| self.upload(image))
                     });
+                }
+                if let Some(texture_cache) = self.texture_cache
+                    && !baked
+                    && let Some((id, target_size)) = super::cached_image::svg_target(
+                        &image,
+                        &|| item.target_size(),
+                        image_fit(),
+                        scale_factor,
+                        transform_scale,
+                    )
+                {
+                    return texture_cache.get_or_render_svg(
+                        &image,
+                        id,
+                        target_size.width,
+                        target_size.height,
+                        || {
+                            super::cached_image::rasterize_svg(&image, target_size)
+                                .map(|image| self.upload(image))
+                        },
+                    );
                 }
                 super::cached_image::as_skia_image(
                     image,
@@ -556,8 +584,7 @@ impl<'a> SkiaItemRenderer<'a> {
                     self.surface,
                 )
                 .and_then(|skia_image| {
-                    let brush = item.colorize();
-                    if !brush.is_transparent() {
+                    if baked {
                         self.colorize_image(skia_image, brush)
                     } else {
                         Some(self.upload(skia_image))
@@ -616,6 +643,14 @@ impl<'a> SkiaItemRenderer<'a> {
             .into_iter()
             .collect()
         };
+
+        let mut paint = self.default_paint().unwrap_or_default();
+        if let Some(color) = solid_tint {
+            paint.set_color_filter(skia_safe::color_filters::blend(
+                to_skia_color(&color),
+                skia_safe::BlendMode::SrcIn,
+            ));
+        }
 
         let _saved_canvas = self.pixel_align_origin_auto_restore();
         for fit in fits {
@@ -677,9 +712,9 @@ impl<'a> SkiaItemRenderer<'a> {
                 if let Some(shader) = tile.and_then(|i| {
                     i.to_shader((TileMode::Repeat, TileMode::Repeat), filter_mode, &matrix)
                 }) {
-                    let mut paint = self.default_paint().unwrap_or_default();
-                    paint.set_shader(shader);
-                    self.canvas.draw_paint(&paint);
+                    let mut tiled_paint = paint.clone();
+                    tiled_paint.set_shader(shader);
+                    self.canvas.draw_paint(&tiled_paint);
                 }
                 self.canvas.restore();
             } else if !src.is_empty() {
@@ -688,7 +723,7 @@ impl<'a> SkiaItemRenderer<'a> {
                     Some((&skia_safe::Rect::from(src), skia_safe::canvas::SrcRectConstraint::Fast)),
                     dst,
                     filter_mode,
-                    &self.default_paint().unwrap_or_default(),
+                    &paint,
                 );
             }
         }
