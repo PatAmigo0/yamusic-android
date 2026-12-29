@@ -66,6 +66,11 @@ impl Images {
         images
     }
 
+    /// Дальше просят обложки другого куска страницы: он важнее прежних.
+    pub fn start_batch(&self) {
+        self.loader.start_batch();
+    }
+
     /// `px` — сторона в физических пикселях. Колбэк вызывается сразу, если картинка уже в кэше.
     pub fn get(&self, url: &str, px: u32, f: impl FnOnce(&Image) + 'static) {
         self.request(url, px, Ask::Never, f)

@@ -1,5 +1,5 @@
 //! Фоновая загрузка и декодирование обложек в RGBA без привязки к UI-фреймворку.
-//! Последний запрос обслуживается первым — при прокрутке видимые обложки приходят раньше.
+//! Последняя порция обслуживается первой — при прокрутке видимые обложки приходят раньше.
 
 use super::disk::{file_name, DiskCache};
 use crate::config::log;
@@ -28,8 +28,31 @@ pub enum Ask {
     Shown,
 }
 
-/// (ключ `url#px`, размер, когда снимать)
-type Queue = Arc<(Mutex<Vec<(String, u32, Ask)>>, Condvar)>;
+struct Job {
+    /// `url#px`
+    key: String,
+    px: u32,
+    ask: Ask,
+    /// Обложки одного куска страницы просят вместе, и нужны они сверху вниз.
+    batch: u64,
+}
+
+#[derive(Default)]
+struct Jobs {
+    list: Vec<Job>,
+    batch: u64,
+}
+
+impl Jobs {
+    /// Самая свежая порция, а внутри неё то, что попросили раньше.
+    fn next(&mut self) -> Option<Job> {
+        let newest = self.list.iter().map(|job| job.batch).max()?;
+        let at = self.list.iter().position(|job| job.batch == newest)?;
+        Some(self.list.remove(at))
+    }
+}
+
+type Queue = Arc<(Mutex<Jobs>, Condvar)>;
 type OnDone = Arc<dyn Fn(String, Option<RgbaImage>) + Send + Sync>;
 
 /// Картинки крупнее не разбираем: четыре потока вместе заняли бы сотни мегабайт.
@@ -182,11 +205,12 @@ fn worker(http: Client, queue: Queue, on_done: OnDone) {
         let (key, px) = {
             let (lock, cv) = &*queue;
             let mut q = lock.lock().unwrap();
-            while q.is_empty() {
+            loop {
+                if let Some(job) = q.next() {
+                    break (job.key, job.px);
+                }
                 q = cv.wait(q).unwrap();
             }
-            let (key, px, _) = q.pop().unwrap();
-            (key, px)
         };
         let src = key.rsplit_once('#').map_or(key.as_str(), |(u, _)| u);
         let img = load(&http, src).map_err(|e| log(format!("обложка {key}: {e}"))).ok().and_then(|b| decode(&b, px));
@@ -216,13 +240,19 @@ impl Loader {
         Loader { queue }
     }
 
+    /// Дальше просят обложки другого куска страницы: он важнее прежних.
+    pub fn start_batch(&self) {
+        self.queue.0.lock().unwrap().batch += 1;
+    }
+
     /// Поставить запрос в очередь; возвращает снятый ключ `Ask::Shown`, если очередь переполнена.
     pub fn enqueue(&self, key: String, px: u32, ask: Ask) -> Option<String> {
         let (lock, cv) = &*self.queue;
         let mut q = lock.lock().unwrap();
-        q.push((key, px, ask));
-        let full = q.iter().filter(|e| e.2 == Ask::Shown).count() > QUEUED;
-        let old = if full { q.iter().position(|e| e.2 == Ask::Shown).map(|i| q.remove(i).0) } else { None };
+        let batch = q.batch;
+        q.list.push(Job { key, px, ask, batch });
+        let full = q.list.iter().filter(|job| job.ask == Ask::Shown).count() > QUEUED;
+        let old = if full { q.list.iter().position(|job| job.ask == Ask::Shown).map(|i| q.list.remove(i).key) } else { None };
         drop(q);
         cv.notify_one();
         old
@@ -232,8 +262,9 @@ impl Loader {
     pub fn promote(&self, key: &str, ask: Ask) {
         let (lock, _) = &*self.queue;
         let mut q = lock.lock().unwrap();
-        if let Some(e) = q.iter_mut().find(|e| e.0 == key) {
-            e.2 = e.2.min(ask);
+        let batch = q.batch;
+        if let Some(job) = q.list.iter_mut().find(|job| job.key == key) {
+            (job.ask, job.batch) = (job.ask.min(ask), batch);
         }
     }
 
@@ -241,9 +272,7 @@ impl Loader {
     pub fn cancel_pending(&self) -> Vec<String> {
         let (lock, _) = &*self.queue;
         let mut q = lock.lock().unwrap();
-        let dropped: Vec<String> = q.iter().filter(|e| e.2 != Ask::Never).map(|e| e.0.clone()).collect();
-        q.retain(|e| e.2 == Ask::Never);
-        dropped
+        q.list.extract_if(.., |job| job.ask != Ask::Never).map(|job| job.key).collect()
     }
 }
 
@@ -256,6 +285,16 @@ mod tests {
         let mut bytes = std::io::Cursor::new(Vec::new());
         img.write_to(&mut bytes, format).unwrap();
         bytes.into_inner()
+    }
+
+    #[test]
+    fn the_newest_part_of_a_page_goes_first_and_from_the_top() {
+        let mut jobs = Jobs::default();
+        for (batch, key) in [(1, "a1"), (1, "a2"), (2, "b1"), (2, "b2"), (1, "a3")] {
+            jobs.list.push(Job { key: key.into(), px: 1, ask: Ask::Shown, batch });
+        }
+        let order: Vec<_> = std::iter::from_fn(|| jobs.next()).map(|job| job.key).collect();
+        assert_eq!(order, ["b1", "b2", "a1", "a2", "a3"]);
     }
 
     #[test]

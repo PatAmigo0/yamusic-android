@@ -209,6 +209,7 @@ pub(super) fn load_block_images(blocks: &Rc<VecModel<PBlock>>, bi: usize, b: &Bl
     let Some(pb) = blocks.row_data(bi) else { return };
     let px = |dp: f32| ((dp * scale).round() as u32).clamp(1, 1000);
     IMAGES.with(|images| {
+        images.start_batch();
         if let Some(uri) = b.image.as_ref().filter(|_| !is_loaded(&pb.image)) {
             let size = px(match b.kind {
                 LIKES_HEAD => 84.0,
@@ -225,8 +226,7 @@ pub(super) fn load_block_images(blocks: &Rc<VecModel<PBlock>>, bi: usize, b: &Bl
             });
         }
         let cards = pb.cards.clone();
-        // Очередь отдаёт последний запрос первым: просим с конца, чтобы верхние пришли раньше.
-        for (i, c) in shown_cards.iter().enumerate().rev() {
+        for (i, c) in shown_cards.iter().enumerate() {
             if c.extra.starts_with("icon:") {
                 continue;
             }
@@ -252,7 +252,7 @@ pub(super) fn load_block_images(blocks: &Rc<VecModel<PBlock>>, bi: usize, b: &Bl
         }
         let rows = pb.rows.clone();
         let size = px(52.0);
-        for (i, t) in shown_tracks.iter().enumerate().rev() {
+        for (i, t) in shown_tracks.iter().enumerate() {
             let Some(uri) = &t.cover else { continue };
             if rows.row_data(i).is_some_and(|r| is_loaded(&r.cover)) {
                 continue;
