@@ -1,6 +1,7 @@
 //! Очередь и волна: переходы между треками, подгрузка волны, позиция в Ynison и продолжение.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::api::Batch;
 use crate::player::wave_session::Resume;
@@ -12,6 +13,7 @@ use super::output::NO_OUTPUT;
 impl Engine {
     pub(super) fn start_wave(&mut self, src: Source, fetch: bool) {
         self.end_current(Some("skip"), true, "other_track");
+        self.forget_error(Duration::ZERO);
         self.clear_queue();
         self.q.list = None;
         self.set_source(src);
@@ -162,7 +164,12 @@ impl Engine {
                 self.publish_end(false);
             }
             self.end_current(Some("skip"), true, "skip");
-            self.q.push_current_to_history();
+            // Список целиком 18+ отложен вместе с этим треком: он ещё впереди, а не в прошлом.
+            if self.q.blocked_list() {
+                self.q.current = None;
+            } else {
+                self.q.push_current_to_history();
+            }
             self.stop_audio();
         }
         if wave {

@@ -67,6 +67,12 @@ pub fn id3(t: &Tags) -> Vec<u8> {
     out
 }
 
+/// Публичный Wi-Fi и вместо обложки присылает свою страницу.
+pub fn is_cover(bytes: &[u8]) -> bool {
+    use image::ImageFormat::{Jpeg, Png};
+    matches!(image::guess_format(bytes), Ok(Jpeg | Png))
+}
+
 fn mime(img: &[u8]) -> &'static [u8] {
     if img.starts_with(&[0x89, b'P', b'N', b'G']) {
         b"image/png"

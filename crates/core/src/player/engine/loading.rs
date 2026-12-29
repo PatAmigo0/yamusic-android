@@ -20,6 +20,8 @@ const LEAFING: Duration = Duration::from_millis(250);
 pub(super) const NETWORK: &str = "сеть:";
 /// Сколько раз пробовать снова: вместе с паузами около десяти минут.
 const NETWORK_TRIES: u32 = 24;
+/// Ошибку моложе этого экран мог ещё не показать.
+const ERROR_FRESH: Duration = Duration::from_secs(5);
 
 /// Пауза перед новой попыткой загрузить текущий трек: 2 с, 4 с и так до тридцати.
 fn network_pause(tries: u32) -> Duration {
@@ -200,6 +202,7 @@ impl Engine {
                 self.sh().format = format;
                 self.sh().loading = false;
                 self.error(NO_OUTPUT);
+                self.publish_status();
                 return;
             }
             let fade_in = std::mem::take(&mut self.fade_in);
@@ -220,6 +223,7 @@ impl Engine {
         self.loaded = true;
         self.load_retry.reset();
         self.sh().loading = false;
+        self.forget_error(ERROR_FRESH);
         if let Some(l) = self.wave.listen.as_mut().filter(|_| !paused) {
             l.go();
         }
@@ -316,7 +320,7 @@ impl Engine {
         }
         self.errors_in_row += 1;
         let name = self.q.current.as_ref().map(|t| t.title.clone()).unwrap_or_default();
-        self.error(format!("«{name}» не загрузился: {e}"));
+        self.error(format!("«{name}» не загрузился: {}", crate::api::for_screen(&e)));
         self.wave.listen = None;
         if self.errors_in_row < 5 {
             self.q.current = None;
@@ -335,6 +339,7 @@ impl Engine {
         }
         self.errors_in_row = 0;
         self.load_retry.reset();
+        self.publish_end(false);
         self.stop_audio();
         self.release_output();
         self.paused = true;

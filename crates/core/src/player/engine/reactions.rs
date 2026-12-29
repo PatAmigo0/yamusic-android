@@ -131,7 +131,8 @@ impl Engine {
         }
         if let Err(e) = result {
             let name = if kind == Reaction::Like { "Лайк" } else { "Дизлайк" };
-            self.error(format!("{name} не сохранился: {e}"));
+            crate::config::log(format!("{name}: {e}"));
+            self.error(format!("{name} не сохранился: {}", crate::api::for_screen(&e)));
         }
     }
 }

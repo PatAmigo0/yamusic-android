@@ -347,7 +347,10 @@ fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
         // Права задаются только новому файлу, у оставшегося старого .tmp они бы не поменялись.
         let _ = std::fs::remove_file(path);
     }
-    o.open(path)?.write_all(data)
+    let mut file = o.open(path)?;
+    file.write_all(data)?;
+    // Иначе после внезапного выключения под готовым именем окажется пустой файл.
+    file.sync_all()
 }
 
 /// Ошибка вместе с причинами. reqwest сам пишет только «error sending request», а что

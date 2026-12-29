@@ -263,6 +263,15 @@ pub fn is_network_error(err: &str) -> bool {
     err.starts_with("сеть")
 }
 
+/// Ошибка словами для экрана: адреса запросов и коды сокетов остаются в журнале.
+pub fn for_screen(err: &str) -> &str {
+    if is_network_error(err) || err.starts_with("ynison:") {
+        "нет связи с сервером"
+    } else {
+        err
+    }
+}
+
 /// Необязательная часть страницы: отказ сервера оставляет её пустой, а обрыв сети нет.
 /// Иначе страница без половины блоков сошла бы за настоящую.
 pub(super) fn optional(reply: Res<Value>) -> Res<Value> {

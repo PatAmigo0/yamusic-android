@@ -423,3 +423,16 @@ fn claimed_music_does_not_go_into_the_old_session() {
         assert!(updates.try_recv().is_err());
     }
 }
+
+#[test]
+fn giving_up_tells_other_devices() {
+    let mut e = engine();
+    let (session, updates, _events) = Session::channel();
+    e.ynison.session = Some(session);
+    e.q.current = Some(track(1));
+    e.paused = false;
+    e.errors_in_row = 4;
+    e.on_load_error("не удалось декодировать".into());
+    let (_, Update::Status(status)) = updates.try_recv().unwrap() else { panic!() };
+    assert!(e.paused && status.paused);
+}

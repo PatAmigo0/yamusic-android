@@ -187,7 +187,7 @@ pub fn save_track(api: &Api, dir: &std::path::Path, t: &Track, naming: Naming, f
         let path = dir.join(format!("{stem}.{ext}"));
         let remux = flac && ext == "m4a";
         let title = full_title(t);
-        let cover = if ext == "mp3" || remux { t.cover_url(400).and_then(|u| api.fetch_bytes(&u).ok()) } else { None };
+        let cover = if ext == "mp3" || remux { t.cover_url(400).and_then(|u| api.fetch_bytes(&u).ok()).filter(|c| super::tags::is_cover(c)) } else { None };
         let tags = super::tags::Tags { title: &title, artist: &t.artists, album: &t.album_title, year: t.year, track: t.position, cover: cover.as_deref() };
         if remux {
             let path = dir.join(format!("{stem}.flac"));

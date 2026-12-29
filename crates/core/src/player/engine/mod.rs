@@ -242,6 +242,11 @@ impl Engine {
         (self.notify)();
     }
 
+    /// Музыка пошла: ошибки старше `age` к ней уже не относятся.
+    pub(super) fn forget_error(&self, age: Duration) {
+        self.sh().error.take_if(|(_, at)| at.elapsed() >= age);
+    }
+
     pub(super) fn feedback(&mut self, kind: &'static str, track: Option<&Track>, played: Option<f64>) {
         self.wave.send_feedback(&self.q.source, self.api.clone(), &self.bg, Feedback { kind, track, played, defer: true });
     }
@@ -327,9 +332,12 @@ impl Engine {
         if !self.paused {
             self.pause();
         }
-        let mut s = self.sh();
-        s.loading = false;
-        s.status = Status::Failed(e);
+        {
+            let mut s = self.sh();
+            s.loading = false;
+            s.status = Status::Failed(e);
+        }
+        self.error("Вход больше не действует. Выйдите из аккаунта и войдите снова");
     }
 
     pub(super) fn set_source(&mut self, src: Source) {
@@ -586,7 +594,7 @@ impl Engine {
                         if first && offline {
                             self.error("Нет сети. Волна продолжится, когда она появится");
                         } else if first {
-                            self.error(format!("Не удалось получить треки волны: {e}"));
+                            self.error(format!("Не удалось получить треки волны: {}", crate::api::for_screen(&e)));
                         }
                         self.wave.take_back(sent);
                         let awaited = !self.paused && self.q.queue.is_empty();

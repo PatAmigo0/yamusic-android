@@ -477,8 +477,10 @@ fn explicit_filter_survives_repeat_and_previous() {
     engine.play_from_queue();
     engine.set_allow_explicit(true);
     engine.cmd(Cmd::PlayPause);
-    let resumed = engine.q.current.take().map(|t| t.id);
-    crate::api::ALLOW_EXPLICIT.store(false, std::sync::atomic::Ordering::Relaxed);
+    let resumed = engine.q.current.as_ref().map(|t| t.id.clone());
+    engine.q.history.clear();
+    engine.set_allow_explicit(false);
+    let deferred = (engine.q.current.is_none(), engine.q.history.len(), engine.q.list.as_ref().unwrap().deferred.len());
     let kept = engine.q.list.as_ref().unwrap().all[0].clone();
     let mut other = kept.clone();
     other.id = "3".into();
@@ -492,6 +494,8 @@ fn explicit_filter_survives_repeat_and_previous() {
     assert_eq!(still.as_deref(), Some("1"));
     assert!(told);
     assert_eq!(resumed.as_deref(), Some("1"));
+    // Единственный трек отложен и в прошлое не попал: иначе он сыграл бы дважды.
+    assert_eq!(deferred, (true, 0, 1));
     assert_eq!(repeated.as_deref(), Some("2"));
     assert_eq!(previous_track, "2");
 }
@@ -887,4 +891,15 @@ fn waiting_for_the_network_closes_the_output() {
     e.audio = Some((out, sink));
     e.on_load_error(format!("{} обрыв", loading::NETWORK));
     assert!(e.audio.is_none() && e.load_retry.due().is_some() && !e.paused);
+}
+
+#[test]
+fn old_error_is_forgotten_and_a_fresh_one_stays() {
+    let e = engine_with(&[1]);
+    e.error("нет сети");
+    e.forget_error(Duration::from_secs(5));
+    assert!(e.sh().error.is_some());
+    e.sh().error.as_mut().unwrap().1 -= Duration::from_secs(6);
+    e.forget_error(Duration::from_secs(5));
+    assert!(e.sh().error.is_none());
 }

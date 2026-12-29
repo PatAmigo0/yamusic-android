@@ -44,6 +44,11 @@ impl<K: Eq + Hash + Clone, T: Copy> Edits<K, T> {
         (!accepted).then_some(edit.saved)
     }
 
+    /// Ничего ещё не правили.
+    pub fn untouched(&self) -> bool {
+        self.count == 0
+    }
+
     /// Что показано, пока ответа нет.
     pub fn shown(&self, id: &K) -> Option<T> {
         self.waiting.get(id).map(|e| e.shown)
