@@ -38,9 +38,11 @@ TARGET="${CARGO_TARGET_DIR:-android/target}"
 PROFILE="${PROFILE:-release}"
 # Какой код горячий, компилятор знает из записи живого приложения: её делает tools/pgo.sh.
 if [ -z "${RUSTFLAGS:-}" ] && [ "$PROFILE" = release ]; then
+  # Имя по содержимому: за самим файлом cargo не следит и собрал бы выпуск со старой записью.
+  RECORD="$PWD/target/pgo-$(sha256sum android/pgo.profdata.xz | cut -c1-16).profdata"
   mkdir -p target
-  xz -dc android/pgo.profdata.xz > target/pgo.profdata
-  export RUSTFLAGS="-Cprofile-use=$PWD/target/pgo.profdata"
+  xz -dc android/pgo.profdata.xz > "$RECORD"
+  export RUSTFLAGS="-Cprofile-use=$RECORD"
 fi
 cargo build --profile "$PROFILE" --target "$TRIPLE" --manifest-path android/Cargo.toml --target-dir "$TARGET"
 

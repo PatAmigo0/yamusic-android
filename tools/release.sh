@@ -29,6 +29,8 @@ case "${1:-}" in
     [ -f "$KEY" ] || stop "нет ключа $KEY"
     # shellcheck source=/dev/null
     set -a; . "$KEY"; set +a
+    # С чужими флагами apk.sh собирает без записи профиля.
+    unset RUSTFLAGS PROFILE
     tools/apk.sh
     right_key
     ;;
