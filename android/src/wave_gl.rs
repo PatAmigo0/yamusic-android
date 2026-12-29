@@ -246,7 +246,7 @@ impl Wave {
 
     /// Что изменится под интерфейсом в кадре. `moves`: пора сдвинуть пятно.
     fn changes(&self, place: (u32, u32, i32), moves: bool, scale: f32) -> Underlay {
-        if self.unfinished() || self.place != place {
+        if self.unfinished(Instant::now()) || self.place != place {
             return Underlay::Whole;
         }
         if !moves {
@@ -256,12 +256,11 @@ impl Wave {
     }
 
     /// Картинка ещё меняется сама: появляется или переходит к цветам нового трека.
-    fn unfinished(&self) -> bool {
-        self.dirty || self.animating()
+    fn unfinished(&self, now: Instant) -> bool {
+        self.dirty || self.animating(now)
     }
 
-    fn animating(&self) -> bool {
-        let now = Instant::now();
+    fn animating(&self, now: Instant) -> bool {
         ![&self.mix, &self.alpha, &self.blobs].iter().all(|t| t.done(now))
     }
 
@@ -277,17 +276,16 @@ impl Wave {
     }
 
     /// Нарисовать волну на частях окна `region`, как их берёт `glScissor`. Окно и сдвиг центра
-    /// пятна по горизонтали в `place`, в пикселях.
+    /// пятна по горизонтали в `place`, в пикселях, время кадра в `now`.
     ///
     /// # Safety
     /// Вызывать только из колбэка отрисовки Slint, где контекст GL текущий.
-    pub unsafe fn draw(&mut self, place: (u32, u32, i32), region: &[[i32; 4]], moves: bool) {
+    pub unsafe fn draw(&mut self, place: (u32, u32, i32), region: &[[i32; 4]], moves: bool, now: Instant) {
         let (width, height, shift) = place;
         if width == 0 || height == 0 {
             return;
         }
         self.place = place;
-        let now = Instant::now();
         if moves {
             if let Some(last) = self.last_tick.replace(now) {
                 // После паузы пятно не прыгает вперёд.
@@ -329,7 +327,7 @@ impl Wave {
         gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 0, 0);
 
         // Волна в маленькую текстуру: при неподвижной картинке пересчёт шейдера не нужен.
-        let animating = self.animating();
+        let animating = self.animating(now);
         if self.dirty || moves || animating {
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.fbo));
             gl.viewport(0, 0, tw, th);
@@ -622,12 +620,12 @@ pub fn install_wave(ui: &crate::App, scene: Rc<Scene>, wave: Rc<RefCell<Option<W
         slint::RenderingState::BeforeRendering => {
             let Some(ui) = weak.upgrade() else { return };
             if let Some(w) = wave.borrow_mut().as_mut() {
-                let region = i_slint_renderer_skia::underlay_region();
+                let (region, now) = (i_slint_renderer_skia::underlay_region(), Instant::now());
                 // SAFETY: в этом состоянии контекст GL окна текущий.
-                unsafe { w.draw(place(&ui), &region, motion.due.take()) };
+                unsafe { w.draw(place(&ui), &region, motion.due.take(), now) };
                 let each_frame = motion.each_frame.get();
                 motion.due.set(each_frame);
-                if w.unfinished() || each_frame {
+                if w.unfinished(now) || each_frame {
                     ui.window().request_redraw();
                 }
             }

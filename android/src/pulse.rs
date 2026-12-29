@@ -49,16 +49,17 @@ impl Schedule {
         }
     }
 
-    /// Прошёл такт: чьё время пришло. Дело, которому осталось меньше половины такта, не ждёт следующего.
-    fn strike(&mut self) -> Vec<Beat> {
-        let Some(period) = self.period() else { return Vec::new() };
-        let mut due = Vec::new();
-        for (beat, job) in BEATS.into_iter().zip(&mut self.jobs) {
+    /// Прошёл такт: чьё время пришло, по номеру `Beat`. Дело, которому осталось меньше половины
+    /// такта, не ждёт следующего.
+    fn strike(&mut self) -> [bool; BEATS.len()] {
+        let mut due = [false; BEATS.len()];
+        let Some(period) = self.period() else { return due };
+        for (due, job) in due.iter_mut().zip(&mut self.jobs) {
             let Some((every, left)) = job else { continue };
             *left = left.saturating_sub(period);
             if *left < period / 2 {
                 *left = *every;
-                due.push(beat);
+                *due = true;
             }
         }
         due
@@ -121,12 +122,15 @@ pub fn period() -> Option<Duration> {
 fn strike() {
     PULSE.with(|p| {
         let due = p.schedule.borrow_mut().strike();
-        // Дело вправе поменять расписание: ничего не держим взятым.
-        let runs: Vec<_> = p.runs.borrow().iter().filter(|(beat, _)| due.contains(beat)).map(|(_, run)| run.clone()).collect();
         // Заводим до самих дел: их работа не должна сдвигать следующий удар.
         p.arm();
-        for run in runs {
-            run();
+        let count = p.runs.borrow().len();
+        for i in 0..count {
+            // Дело вправе поменять расписание: ничего не держим взятым.
+            let (beat, run) = p.runs.borrow()[i].clone();
+            if due[beat as usize] {
+                run();
+            }
         }
     });
 }
@@ -139,13 +143,18 @@ mod tests {
         Some(Duration::from_millis(ms))
     }
 
+    fn strike(s: &mut Schedule) -> Vec<Beat> {
+        let due = s.strike();
+        BEATS.into_iter().filter(|beat| due[*beat as usize]).collect()
+    }
+
     #[test]
     fn a_rare_job_rides_on_the_beats_of_a_frequent_one() {
         let mut s = Schedule::default();
         s.set(Beat::Place, ms(200));
         s.set(Beat::Line, ms(33));
         assert_eq!(s.period(), ms(33));
-        let strikes: Vec<_> = (0..60).map(|_| s.strike()).collect();
+        let strikes: Vec<_> = (0..60).map(|_| strike(&mut s)).collect();
         assert!(strikes.iter().all(|due| due.contains(&Beat::Line)));
         let places: Vec<_> = strikes.iter().enumerate().filter(|(_, due)| due.contains(&Beat::Place)).map(|(i, _)| i).collect();
         // Раз в шесть ударов по 33 мс: 198 мс.
@@ -159,9 +168,9 @@ mod tests {
         s.set(Beat::Wave, ms(33));
         s.set(Beat::Wave, None);
         assert_eq!(s.period(), ms(1000));
-        assert_eq!(s.strike(), [Beat::Place]);
+        assert_eq!(strike(&mut s), [Beat::Place]);
         s.set(Beat::Place, None);
-        assert_eq!((s.period(), s.strike().len()), (None, 0));
+        assert_eq!((s.period(), strike(&mut s).len()), (None, 0));
     }
 
     #[test]
@@ -169,8 +178,8 @@ mod tests {
         let mut s = Schedule::default();
         s.set(Beat::Line, ms(100));
         s.set(Beat::Place, ms(200));
-        assert_eq!(s.strike(), [Beat::Line]);
+        assert_eq!(strike(&mut s), [Beat::Line]);
         s.set(Beat::Place, ms(200));
-        assert_eq!(s.strike(), [Beat::Place, Beat::Line]);
+        assert_eq!(strike(&mut s), [Beat::Place, Beat::Line]);
     }
 }
