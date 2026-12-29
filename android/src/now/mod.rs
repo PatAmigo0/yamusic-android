@@ -29,4 +29,4 @@ pub use artists::{artist_disliked, artist_id, artist_liked, toggle_artist, toggl
 pub use devices::{device, load_devices, mark_active_device};
 pub use state::{clear, start};
 pub use text::time;
-pub use track::{api, lyric_at, online, similar, track_changed, track_row};
+pub use track::{api, lyric_at, online, player_opened, similar, track_changed, track_row};

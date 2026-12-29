@@ -146,12 +146,24 @@ fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
     }
     if let PollEvent::Main(stopped @ (MainEvent::Stop | MainEvent::LowMemory)) = event {
         IMAGES.with(|i| if matches!(stopped, MainEvent::Stop) { i.shrink() } else { i.clear() });
-        // M_PURGE_ALL у scudo, Android 12+. На старых версиях вызов просто ничего не делает.
-        const M_PURGE_ALL: i32 = -104;
-        unsafe extern "C" {
-            fn mallopt(param: i32, value: i32) -> i32;
+        give_memory_back();
+    }
+}
+
+/// Аллокатор отдаёт системе всё освобождённое, а не придерживает для себя.
+fn give_memory_back() {
+    /// Android 9.
+    const M_PURGE: i32 = -101;
+    /// Android 14: чистит и то, что припасли другие потоки.
+    const M_PURGE_ALL: i32 = -104;
+    unsafe extern "C" {
+        fn mallopt(param: i32, value: i32) -> i32;
+    }
+    // SAFETY: числа без указателей; незнакомый параметр аллокатор отвергает нулём.
+    unsafe {
+        if mallopt(M_PURGE_ALL, 0) == 0 {
+            mallopt(M_PURGE, 0);
         }
-        unsafe { mallopt(M_PURGE_ALL, 0) };
     }
 }
 
@@ -295,6 +307,9 @@ fn run() -> Result<(), slint::PlatformError> {
                 sync(&ui, &player, &s, &wave, &queue);
                 let sleeping = tick_sleep(&ui, &player, &s, &sleep);
                 set_pace(s.playing, sleeping, ui.get_player_open());
+                if ui.get_player_open() {
+                    now::player_opened(&ui);
+                }
             }
         }
     };

@@ -15,6 +15,7 @@ pub fn track_changed(track: Option<&Track>) {
         PLAYING.with(|p| *p.borrow_mut() = track.map(|t| t.id.clone()).unwrap_or_default());
         s.synced.clear();
         s.artists.clear();
+        s.photos_wait = None;
         s.similar.clear();
         s.details.stop();
         let Some(ui) = s.ui.upgrade() else { return };
@@ -61,6 +62,11 @@ pub(super) fn clear_details(now: &Now) {
     }
 }
 
+/// Плеер открыт: нужны и картинки, которых без него не видно.
+pub fn player_opened(ui: &App) {
+    with(|s| s.load_photos(ui));
+}
+
 /// Вернулась сеть: догрузить то, чего не хватает у этого трека.
 pub fn online() {
     with(|s| {
@@ -92,10 +98,13 @@ impl State {
         let Some(uri) = uri else { return };
         let size = (dp * ui.window().scale_factor()).round() as u32;
         let (weak, id) = (self.ui.clone(), t.id.clone());
-        self.images.get(&api::pic(uri, size), size, move |img| {
+        let (url, images) = (api::pic(uri, size), self.images.clone());
+        self.images.get(&url.clone(), size, move |img| {
             let Some(ui) = weak.upgrade().filter(|_| PLAYING.with(|p| *p.borrow() == id)) else { return };
             if let Pic::Cutout = pic {
-                return fade_later(id, img);
+                fade_later(id, img);
+                // На экране будет растаявшая книзу копия, исходное фото больше не нужно.
+                return images.drop_cached(&url, size);
             }
             set_pic(&ui.global::<Now>(), pic, img.clone());
         });

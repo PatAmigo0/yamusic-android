@@ -114,7 +114,7 @@ pub(super) fn tab(t: i32) {
             s.stack.clear();
             s.tab = 0;
             ui.set_tab(0);
-            ui.global::<Pages>().set_shown(false);
+            state::hide(&ui);
             return;
         }
         if s.tab == t && s.stack.len() > 1 {
@@ -158,7 +158,7 @@ pub(super) fn back() {
             s.tab = 0;
             if let Some(ui) = s.ui.upgrade() {
                 ui.set_tab(0);
-                ui.global::<Pages>().set_shown(false);
+                state::hide(&ui);
             }
         }
     });

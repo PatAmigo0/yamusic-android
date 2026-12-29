@@ -20,6 +20,8 @@ pub(super) struct State {
     pub(super) track: Option<Track>,
     pub(super) synced: Vec<SyncLine>,
     pub(super) artists: Vec<String>,
+    /// Карточки исполнителей и их фото, пока плеер закрыт.
+    pub(super) photos_wait: Option<(Rc<VecModel<ArtistCard>>, Vec<Option<String>>)>,
     pub(super) liked_artists: HashSet<String>,
     pub(super) disliked_artists: HashSet<String>,
     /// Отметки исполнителей, на которые сервер ещё не ответил.
@@ -122,6 +124,7 @@ pub fn start(ui: &App, api: Arc<Api>, images: Images) {
             track: None,
             synced: Vec::new(),
             artists: Vec::new(),
+            photos_wait: None,
             liked_artists: HashSet::new(),
             disliked_artists: HashSet::new(),
             artist_edits: Edits::default(),

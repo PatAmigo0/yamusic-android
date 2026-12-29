@@ -16,11 +16,20 @@ impl State {
             .collect();
         self.artists = list.iter().map(|(a, _)| a.id.clone()).collect();
         let model = Rc::new(VecModel::from(cards));
-        let px = (355.0 * ui.window().scale_factor()).round() as u32;
-        for (i, (a, _)) in list.iter().enumerate() {
-            self.row_image(&model, i, a.cover.as_ref(), px, |c: &mut ArtistCard, img| c.photo = img);
+        ui.global::<Now>().set_artist_cards(ModelRc::from(model.clone()));
+        self.photos_wait = Some((model, list.into_iter().map(|(a, _)| a.cover).collect()));
+        if ui.get_player_open() {
+            self.load_photos(ui);
         }
-        ui.global::<Now>().set_artist_cards(ModelRc::from(model));
+    }
+
+    /// Фото во весь экран видно только в плеере: до него они бы зря занимали память.
+    pub(super) fn load_photos(&mut self, ui: &App) {
+        let Some((model, photos)) = self.photos_wait.take() else { return };
+        let px = (355.0 * ui.window().scale_factor()).round() as u32;
+        for (i, photo) in photos.iter().enumerate() {
+            self.row_image(&model, i, photo.as_ref(), px, |c: &mut ArtistCard, img| c.photo = img);
+        }
     }
 
     pub(super) fn set_similar(&mut self, ui: &App, mut list: Vec<Track>) {

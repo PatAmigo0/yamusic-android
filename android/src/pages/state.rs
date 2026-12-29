@@ -365,10 +365,7 @@ impl St {
     pub(super) fn show(&mut self) {
         let Some(ui) = self.ui.upgrade() else { return };
         let pages = ui.global::<Pages>();
-        let Some(e) = self.stack.last_mut() else {
-            pages.set_shown(false);
-            return;
-        };
+        let Some(e) = self.stack.last_mut() else { return hide(&ui) };
         if let Some(d) = e.data.as_mut() {
             d.mark_artist();
         }
@@ -523,4 +520,11 @@ impl St {
             }
         }
     }
+}
+
+/// Убрать страницы с экрана. Последняя не держит в памяти обложки, которых уже не видно.
+pub(super) fn hide(ui: &App) {
+    let pages = ui.global::<Pages>();
+    pages.set_shown(false);
+    pages.set_page(PPage::default());
 }
