@@ -100,6 +100,7 @@ pub struct SkiaItemRenderer<'a> {
     box_shadow_cache: &'a SkiaBoxShadowCache,
     pub(crate) texture_cache: Option<&'a crate::texture_cache::TextureCache>,
     pub(crate) text_blobs: Option<&'a crate::text_blobs::TextBlobs>,
+    pub(crate) is_snapshot: bool,
 }
 
 impl<'a> SkiaItemRenderer<'a> {
@@ -164,6 +165,7 @@ impl<'a> SkiaItemRenderer<'a> {
             box_shadow_cache,
             texture_cache: None,
             text_blobs: None,
+            is_snapshot: false,
         }
     }
 
@@ -510,8 +512,6 @@ impl<'a> SkiaItemRenderer<'a> {
         dest_rect: PhysicalRect,
     ) {
         let tiling = item.tiling();
-        let image_fit =
-            || if tiling != Default::default() { ImageFit::Preserve } else { item.image_fit() };
         let transform_scale = self.canvas.local_to_device_as_3x3().max_scale();
         let scale_factor = self.scale_factor;
 
@@ -523,11 +523,11 @@ impl<'a> SkiaItemRenderer<'a> {
         let baked = !colorize.is_transparent() && !matches!(colorize, Brush::SolidColor(_));
         let source = item.source();
 
-        // Keep `DiscardableImage` owned solely by `TextureCache` so eviction actually frees VRAM
-        // and visible covers refresh their recency on every draw.
+        // Keep `DiscardableImage` owned solely by `TextureCache` so eviction actually frees memory
+        // and visible covers share one raster/texture and refresh their recency on every draw.
         let skia_image = if let Some(picture) = i_slint_core::graphics::DiscardableImage::of(&source)
             && let Some(texture_cache) = self.texture_cache
-            && self.canvas.direct_context().is_some()
+            && !self.is_snapshot
             && !baked
         {
             texture_cache.get_or_take(&source, &picture, |pixels| {
@@ -537,11 +537,29 @@ impl<'a> SkiaItemRenderer<'a> {
                 .map(|image| self.upload(image))
             })
         } else {
+            if !self.is_snapshot
+                && let Some(picture) = i_slint_core::graphics::DiscardableImage::of(&source)
+            {
+                // `ItemCache` runs its closure under a private `PropertyTracker`, shadowing
+                // the window redraw tracker and `PartialRenderer`'s item tracker.
+                picture.track_arrivals();
+            }
             self.image_cache.get_or_update_cache_entry_unless(
                 item_rc,
                 || {
-                    let image = source.clone();
-                    let brush = colorize.clone();
+                    // Read properties inside the closure so `ItemCache`'s tracker invalidates
+                    // this entry whenever source, colorize, tiling, or fit changes.
+                    let image = item.source();
+                    let brush = item.colorize();
+                    let baked = !brush.is_transparent() && !matches!(brush, Brush::SolidColor(_));
+                    let tiling = item.tiling();
+                    let image_fit = || {
+                        if tiling != Default::default() {
+                            ImageFit::Preserve
+                        } else {
+                            item.image_fit()
+                        }
+                    };
                     // Pictures made from pixels have no key in Slint's own image cache.
                     if let i_slint_core::ImageInner::EmbeddedImage {
                         buffer,
@@ -585,6 +603,7 @@ impl<'a> SkiaItemRenderer<'a> {
                         transform_scale,
                         self.canvas,
                         self.surface,
+                        self.is_snapshot,
                     )
                     .and_then(|skia_image| {
                         if baked {
@@ -597,13 +616,18 @@ impl<'a> SkiaItemRenderer<'a> {
                 // An SVG magnified more than when it was cached is rasterized again (#10903).
                 |cached| {
                     cached.as_ref().is_some_and(|cached| {
+                        let fit = if tiling != Default::default() {
+                            ImageFit::Preserve
+                        } else {
+                            item.image_fit()
+                        };
                         i_slint_core::graphics::svg_needs_rasterizing_again(
                             i_slint_core::graphics::IntSize::new(
                                 cached.width() as _,
                                 cached.height() as _,
                             ),
                             &source,
-                            image_fit(),
+                            fit,
                             item.target_size(),
                             scale_factor,
                             Default::default(),
@@ -1027,7 +1051,7 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
                 None => return,
             };
 
-        self.canvas.translate((physical_offset.x, physical_offset.y));
+        self.translate(physical_offset / self.scale_factor);
 
         let anti_alias = path.anti_alias();
 
@@ -1323,6 +1347,7 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
             1.,
             self.canvas,
             self.surface,
+            self.is_snapshot,
         );
 
         let skia_image = match skia_image {

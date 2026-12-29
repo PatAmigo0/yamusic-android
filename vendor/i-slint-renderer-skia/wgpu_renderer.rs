@@ -140,6 +140,7 @@ impl SkiaWGPU29Renderer {
             Some(&*surface),
             window,
             true,
+            false,
         )?;
 
         surface.backend.release_surface(gr_context, &mut skia_surface)?;
@@ -237,6 +238,7 @@ impl SkiaWGPU30RendererExt for SkiaWGPU30Renderer {
             Some(&*surface),
             window,
             true,
+            false,
         )?;
 
         surface.backend.release_surface(gr_context, &mut skia_surface)?;

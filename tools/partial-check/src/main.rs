@@ -739,3 +739,113 @@ fn src_in_color_filter_matches_offscreen_colorize() {
         assert!(max_exact <= 1 && max_diff <= 2, "exact={max_exact} offscreen={max_diff} tint={tint:?} opacity={opacity}");
     }
 }
+
+#[cfg(test)]
+#[test]
+fn discardable_take_cached_pixels_never_runs_maker() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let c = calls.clone();
+    let image = DiscardableImage::image(
+        pixels_of(7, 16),
+        Arc::new(move || {
+            c.fetch_add(1, Ordering::SeqCst);
+            Some(pixels_of(7, 16))
+        }),
+    );
+    let picture = DiscardableImage::of(&image).unwrap();
+    assert!(picture.take_cached_pixels().is_some());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    picture.set_uploaded(true);
+    assert!(picture.is_ready());
+    assert!(picture.take_cached_pixels().is_none());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[cfg(test)]
+#[test]
+fn dynamic_icon_source_and_snapshot_update_visible_pixels() {
+    use i_slint_core::renderer::RendererSealed;
+    let _ = slint::platform::set_platform(Box::new(Host));
+    let size = PhysicalSize::new(500, 1040);
+    let (app, adapter) = window(true, size);
+    app.set_logged_in(true);
+    app.set_started(true);
+    look::apply(&app, false);
+    let now = app.global::<Now>();
+    now.set_has_track(true);
+    now.set_title("Трек".into());
+    now.set_artists("Группа".into());
+    now.set_playing(false);
+
+    let render = || {
+        slint::platform::update_timers_and_animations();
+        let _ = adapter.renderer.render().unwrap();
+        pixels(&adapter.state)
+    };
+    let diff_count = |a: &[u8], b: &[u8]| -> usize {
+        a.chunks_exact(4).zip(b.chunks_exact(4))
+            .filter(|(p, q)| (0..3).any(|c| p[c].abs_diff(q[c]) > 8))
+            .count()
+    };
+
+    // 1. First launch starts with empty Icons::default(); once SVGs arrive, pixels must appear.
+    let frame_empty = render();
+
+    let svg_play = Image::load_from_svg_data(
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" fill="black"/></svg>"#,
+    ).unwrap();
+    let svg_pause = Image::load_from_svg_data(
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="3" y="3" width="3" height="18" fill="black"/><rect x="18" y="3" width="3" height="18" fill="black"/></svg>"#,
+    ).unwrap();
+    let mut icons = app.get_icons();
+    icons.play = svg_play;
+    icons.pause = svg_pause;
+    app.set_icons(icons.clone());
+    now.set_icons(icons);
+
+    let frame_play = render();
+    assert!(
+        diff_count(&frame_empty, &frame_play) > 20,
+        "empty icon must redraw once SVG source arrives"
+    );
+
+    // 2. Switching between two same-sized SVGs on the same Image item must repaint it.
+    now.set_playing(true);
+    let frame_pause = render();
+    assert!(
+        diff_count(&frame_play, &frame_pause) > 20,
+        "same-size play/pause SVG swap must change visible pixels"
+    );
+
+    // 3. take_snapshot after a small partial frame must return the whole screen and keep partial state intact.
+    now.set_progress(0.42);
+    let frame_before_snap = render();
+    let snap = adapter.renderer.take_snapshot().unwrap();
+    let snap_premul: Vec<u8> = snap
+        .as_bytes()
+        .chunks_exact(4)
+        .flat_map(|p| {
+            let a = p[3] as u16;
+            [
+                ((p[0] as u16 * a + 127) / 255) as u8,
+                ((p[1] as u16 * a + 127) / 255) as u8,
+                ((p[2] as u16 * a + 127) / 255) as u8,
+                p[3],
+            ]
+        })
+        .collect();
+    assert_eq!(
+        diff_count(&frame_before_snap, &snap_premul),
+        0,
+        "take_snapshot must render the whole window, not only the last dirty rect"
+    );
+
+    now.set_playing(false);
+    let frame_after_snap = render();
+    assert!(
+        diff_count(&frame_before_snap, &frame_after_snap) > 20,
+        "partial rendering after take_snapshot must still repaint subsequent changes"
+    );
+    app.hide().unwrap();
+}

@@ -567,6 +567,18 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
         }
     }
 
+    /// Consumes per-frame full-pass triggers once across all components of the frame.
+    fn begin_frame(&mut self) -> bool {
+        let item_trees = ITEM_TREES.with(|count| count.get());
+        let mut cache = self.cache.borrow_mut();
+        let known = core::mem::replace(&mut cache.item_trees, item_trees);
+        let full = known != item_trees || cache.has_backdrop_blur;
+        if full {
+            cache.has_backdrop_blur = false;
+        }
+        full
+    }
+
     /// Visit what has changed in the tree of items and compute what are the dirty regions
     pub fn compute_dirty_regions(
         &mut self,
@@ -574,16 +586,17 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
         origin: LogicalPoint,
         size: LogicalSize,
     ) {
-        let item_trees = ITEM_TREES.with(|count| count.get());
-        let is_full = {
-            let mut cache = self.cache.borrow_mut();
-            let known = core::mem::replace(&mut cache.item_trees, item_trees);
-            let full = known != item_trees || cache.has_backdrop_blur;
-            if full {
-                cache.has_backdrop_blur = false;
-            }
-            full
-        };
+        let is_full = self.begin_frame();
+        self.compute_dirty_regions_pass(component, origin, size, is_full);
+    }
+
+    fn compute_dirty_regions_pass(
+        &mut self,
+        component: &ItemTreeRc,
+        origin: LogicalPoint,
+        size: LogicalSize,
+        is_full: bool,
+    ) {
         let transform = euclid::Transform2D::translation(origin.x as f32, origin.y as f32);
         let state = ComputeDirtyRegionState {
             transform_to_screen: transform,
@@ -1101,9 +1114,15 @@ impl PartialRenderingState {
         logical_window_size: LogicalSize,
         dirty_region_of_existing_buffer: Option<DirtyRegion>,
     ) -> DirtyRegion {
+        let is_full = partial_renderer.begin_frame();
         for (component, origin) in components {
             if let Some(component) = crate::item_tree::ItemTreeWeak::upgrade(component) {
-                partial_renderer.compute_dirty_regions(&component, *origin, logical_window_size);
+                partial_renderer.compute_dirty_regions_pass(
+                    &component,
+                    *origin,
+                    logical_window_size,
+                    is_full,
+                );
             }
         }
 

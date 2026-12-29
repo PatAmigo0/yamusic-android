@@ -13,16 +13,32 @@ const BUDGET: usize = 24 << 20;
 
 std::thread_local! {
     static CURRENT_BUDGET: Cell<usize> = const { Cell::new(BUDGET) };
+    static BUDGET_GENERATION: Cell<u64> = const { Cell::new(0) };
+    static CLEAR_GENERATION: Cell<u64> = const { Cell::new(0) };
 }
 
 /// How many bytes of textures to keep for pictures that nobody shows now.
 pub fn set_texture_budget(bytes: usize) {
-    CURRENT_BUDGET.set(bytes);
+    if CURRENT_BUDGET.replace(bytes) != bytes {
+        BUDGET_GENERATION.set(BUDGET_GENERATION.get().wrapping_add(1));
+    }
+}
+
+/// Drops cached textures on the next frame (inside the active graphics context).
+pub fn clear_texture_cache() {
+    CLEAR_GENERATION.set(CLEAR_GENERATION.get().wrapping_add(1));
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum BufferKind {
+    Rgb8,
+    Rgba8,
+    Rgba8Premultiplied,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Key {
-    Buffer(usize, usize),
+    Buffer(usize, usize, BufferKind),
     Discardable(usize),
     Svg { id: usize, width: u32, height: u32 },
 }
@@ -39,6 +55,7 @@ struct Entry {
     image: skia_safe::Image,
     bytes: usize,
     used: u64,
+    last_frame: u64,
 }
 
 impl Drop for Entry {
@@ -56,6 +73,7 @@ struct Inner {
     entries: HashMap<Key, Entry>,
     bytes: usize,
     clock: u64,
+    frame: u64,
 }
 
 impl Inner {
@@ -63,16 +81,34 @@ impl Inner {
         self.clock += 1;
         let entry = self.entries.get_mut(&key)?;
         entry.used = self.clock;
+        entry.last_frame = self.frame;
         Some(entry.image.clone())
     }
 
-    fn insert(&mut self, key: Key, owner: Owner, image: skia_safe::Image, bytes: usize) {
-        self.bytes += bytes;
-        self.entries.insert(key, Entry { owner, image, bytes, used: self.clock });
-        while self.bytes > CURRENT_BUDGET.get() && self.entries.len() > 1 {
-            let oldest = *self.entries.iter().min_by_key(|(_, entry)| entry.used).unwrap().0;
+    fn evict_to(&mut self, budget: usize, keep_current_frame: bool) {
+        while self.bytes > budget && (budget == 0 || self.entries.len() > 1) {
+            let oldest = self
+                .entries
+                .iter()
+                .filter(|(_, entry)| !keep_current_frame || entry.last_frame < self.frame)
+                .min_by_key(|(_, entry)| entry.used)
+                .map(|(k, _)| *k);
+            let Some(oldest) = oldest else { break };
             self.bytes -= self.entries.remove(&oldest).unwrap().bytes;
         }
+    }
+
+    fn insert(&mut self, key: Key, owner: Owner, image: skia_safe::Image, bytes: usize) {
+        self.clock += 1;
+        let frame = self.frame;
+        if let Some(old) = self.entries.insert(
+            key,
+            Entry { owner, image, bytes, used: self.clock, last_frame: frame },
+        ) {
+            self.bytes = self.bytes.saturating_sub(old.bytes);
+        }
+        self.bytes += bytes;
+        self.evict_to(CURRENT_BUDGET.get(), true);
     }
 }
 
@@ -81,13 +117,29 @@ pub struct TextureCache {
     inner: RefCell<Inner>,
     /// All textures are gone, and the frame that shows the window again was not drawn yet.
     was_lost: Cell<bool>,
+    budget_gen: Cell<u64>,
+    cleared_gen: Cell<u64>,
 }
 
-fn pixels(buffer: &SharedImageBuffer) -> Option<&[u8]> {
+fn buffer_key(buffer: &SharedImageBuffer) -> Option<(Key, usize)> {
     match buffer {
-        SharedImageBuffer::RGB8(pixels) => Some(pixels.as_bytes()),
-        SharedImageBuffer::RGBA8(pixels) | SharedImageBuffer::RGBA8Premultiplied(pixels) => {
-            Some(pixels.as_bytes())
+        SharedImageBuffer::RGB8(pixels) => {
+            let bytes = (pixels.width() as usize)
+                .saturating_mul(pixels.height() as usize)
+                .saturating_mul(4);
+            let raw = pixels.as_bytes();
+            Some((Key::Buffer(raw.as_ptr() as usize, raw.len(), BufferKind::Rgb8), bytes))
+        }
+        SharedImageBuffer::RGBA8(pixels) => {
+            let raw = pixels.as_bytes();
+            Some((Key::Buffer(raw.as_ptr() as usize, raw.len(), BufferKind::Rgba8), raw.len()))
+        }
+        SharedImageBuffer::RGBA8Premultiplied(pixels) => {
+            let raw = pixels.as_bytes();
+            Some((
+                Key::Buffer(raw.as_ptr() as usize, raw.len(), BufferKind::Rgba8Premultiplied),
+                raw.len(),
+            ))
         }
         #[allow(unreachable_patterns)]
         _ => None,
@@ -95,13 +147,28 @@ fn pixels(buffer: &SharedImageBuffer) -> Option<&[u8]> {
 }
 
 impl TextureCache {
+    /// Applies pending clears or budget reductions while the graphics context is current.
+    pub fn sync(&self) {
+        let clear_epoch = CLEAR_GENERATION.get();
+        let budget_epoch = BUDGET_GENERATION.get();
+        if self.cleared_gen.get() != clear_epoch {
+            *self.inner.borrow_mut() = Default::default();
+            self.cleared_gen.set(clear_epoch);
+            self.budget_gen.set(budget_epoch);
+            return;
+        }
+        if self.budget_gen.get() != budget_epoch {
+            self.inner.borrow_mut().evict_to(CURRENT_BUDGET.get(), false);
+            self.budget_gen.set(budget_epoch);
+        }
+    }
+
     pub fn get_or_insert(
         &self,
         buffer: &SharedImageBuffer,
         upload: impl FnOnce() -> Option<skia_safe::Image>,
     ) -> Option<skia_safe::Image> {
-        let Some(pixels) = pixels(buffer) else { return upload() };
-        let (key, bytes) = (Key::Buffer(pixels.as_ptr() as usize, pixels.len()), pixels.len());
+        let Some((key, bytes)) = buffer_key(buffer) else { return upload() };
         let mut inner = self.inner.borrow_mut();
         if let Some(image) = inner.get(key) {
             return Some(image);
@@ -162,10 +229,14 @@ impl TextureCache {
     /// The textures are gone together with the surface.
     pub fn clear(&self) {
         *self.inner.borrow_mut() = Default::default();
+        self.cleared_gen.set(CLEAR_GENERATION.get());
+        self.budget_gen.set(BUDGET_GENERATION.get());
         self.was_lost.set(true);
     }
 
     pub fn frame_is_drawn(&self) {
         self.was_lost.set(false);
+        let mut inner = self.inner.borrow_mut();
+        inner.frame = inner.frame.wrapping_add(1);
     }
 }

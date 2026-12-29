@@ -82,6 +82,16 @@ impl DiscardableImage {
         self.pixels.borrow().clone().or_else(|| (self.make)())
     }
 
+    /// Takes already decoded pixels without running [`Self::maker`].
+    pub fn take_cached_pixels(&self) -> Option<Pixels> {
+        self.pixels.borrow_mut().take()
+    }
+
+    /// Subscribes the active property tracker to pixel arrivals.
+    pub fn track_arrivals(&self) {
+        self.arrivals.as_ref().get();
+    }
+
     /// For the renderer that uploads them. Without them it draws nothing, and draws again once
     /// they are made.
     pub fn take_pixels(&self, image: &Image) -> Option<Pixels> {

@@ -68,7 +68,7 @@ pub use wgpu_renderer::{SkiaWGPU30Renderer, SkiaWGPU30RendererExt};
 use itemrenderer::to_skia_rect;
 pub use i_slint_core::graphics::{DiscardableImage, Maker, Pixels, set_image_remaker};
 pub use skia_safe;
-pub use texture_cache::set_texture_budget;
+pub use texture_cache::{clear_texture_cache, set_texture_budget};
 
 /// Returns the color space for Slint colors, decoded image pixels and raster buffers.
 ///
@@ -841,10 +841,25 @@ impl SkiaRenderer {
 
     /// Drops the GPU resources Skia caches, so that the next frame uploads glyphs and images again.
     pub fn free_gpu_resources(&self) {
-        self.texture_cache.clear();
-        self.text_blobs.clear();
+        let clear = || {
+            self.image_cache.clear_all();
+            self.layer_cache.clear_all();
+            self.box_shadow_cache.clear();
+            self.texture_cache.clear();
+            self.text_blobs.clear();
+        };
         if let Some(surface) = self.surface.borrow().as_ref() {
-            surface.free_gpu_resources();
+            let mut cleared = false;
+            let _ = surface.with_active_surface(&mut || {
+                cleared = true;
+                clear();
+                surface.free_gpu_resources();
+            });
+            if !cleared {
+                clear();
+            }
+        } else {
+            clear();
         }
     }
 
@@ -902,6 +917,7 @@ impl SkiaRenderer {
                     Some(surface.as_ref()),
                     window,
                     true,
+                    false,
                 )
             },
             &self.pre_present_callback,
@@ -918,6 +934,7 @@ impl SkiaRenderer {
         surface: Option<&dyn Surface>,
         window: &i_slint_core::api::Window,
         invoke_rendering_notifier: bool,
+        is_snapshot: bool,
     ) -> Result<Option<DirtyRegion>, PlatformError> {
         skia_canvas.rotate(rotation_angle_degrees, None);
         skia_canvas.translate(translation);
@@ -933,6 +950,7 @@ impl SkiaRenderer {
                     surface,
                     window,
                     invoke_rendering_notifier,
+                    is_snapshot,
                     components,
                     post_render,
                 )
@@ -958,6 +976,7 @@ impl SkiaRenderer {
         surface: Option<&dyn Surface>,
         window: &i_slint_core::api::Window,
         invoke_rendering_notifier: bool,
+        is_snapshot: bool,
         components: &[(ItemTreeWeak, LogicalPoint)],
         post_render: &dyn Fn(&mut dyn ItemRenderer),
     ) -> Result<Option<DirtyRegion>, PlatformError> {
@@ -967,6 +986,9 @@ impl SkiaRenderer {
         self.image_cache.clear_cache_if_scale_factor_changed(window);
         self.path_cache.clear_cache_if_scale_factor_changed(window);
         self.box_shadow_cache.clear_cache_if_scale_factor_changed(window);
+        if !is_snapshot {
+            self.texture_cache.sync();
+        }
 
         let mut skia_item_renderer = itemrenderer::SkiaItemRenderer::new(
             skia_canvas,
@@ -980,16 +1002,24 @@ impl SkiaRenderer {
         );
         skia_item_renderer.texture_cache = Some(&self.texture_cache);
         skia_item_renderer.text_blobs = Some(&self.text_blobs);
+        skia_item_renderer.is_snapshot = is_snapshot;
 
-        // The snapshot of a window has no notifier to draw below it.
-        let underlay = if invoke_rendering_notifier { self.underlay() } else { Underlay::None };
+        // The snapshot of a window has no notifier to draw below it and renders whole without
+        // touching the window's partial-rendering history.
+        let underlay = if invoke_rendering_notifier && !is_snapshot {
+            self.underlay()
+        } else {
+            Underlay::None
+        };
         let has_underlay = underlay != Underlay::None;
         let mut busy = self.busy.get();
         // Forced means every frame, for tests.
-        let is_busy = busy.skips_search(std::time::Instant::now()) && !self.partial_rendering_forced;
-        let mut paints_whole = is_busy || underlay == Underlay::Whole;
+        let is_busy = !is_snapshot
+            && busy.skips_search(std::time::Instant::now())
+            && !self.partial_rendering_forced;
+        let mut paints_whole = is_snapshot || is_busy || underlay == Underlay::Whole;
         // A snapshot goes to another target and tells nothing about the window.
-        if invoke_rendering_notifier {
+        if invoke_rendering_notifier && !is_snapshot {
             paints_whole |= self.had_underlay.replace(has_underlay) != has_underlay;
         }
 
@@ -1088,7 +1118,7 @@ impl SkiaRenderer {
 
                 partial_renderer.actual_renderer.canvas_was_clipped();
                 item_renderer = &mut partial_renderer;
-            } else {
+            } else if !is_snapshot {
                 self.was_whole.set(true);
                 let mut dirty_region_history = self.dirty_region_history.borrow_mut();
                 dirty_region_history.rotate_right(1);
@@ -1160,7 +1190,9 @@ impl SkiaRenderer {
             }
 
             post_render(item_renderer);
-            self.texture_cache.frame_is_drawn();
+            if !is_snapshot {
+                self.texture_cache.frame_is_drawn();
+            }
 
             if let Some(path) = dirty_region_to_visualize {
                 let mut paint = skia_safe::Paint::new(
@@ -1171,7 +1203,9 @@ impl SkiaRenderer {
                 skia_canvas.draw_path(&path, &paint);
             }
 
-            if let Some(collector) = &self.rendering_metrics_collector.borrow_mut().as_ref() {
+            if !is_snapshot
+                && let Some(collector) = &self.rendering_metrics_collector.borrow_mut().as_ref()
+            {
                 collector.measure_frame_rendered(item_renderer, Default::default());
                 if collector.refresh_mode()
                     == i_slint_core::graphics::rendering_metrics_collector::RefreshMode::FullSpeed
@@ -1185,8 +1219,10 @@ impl SkiaRenderer {
         if let Some(ctx) = gr_context.as_mut() {
             ctx.flush(None).map_err(|err| format!("Skia renderer: {err}"))?;
         }
-        self.text_blobs.end_frame();
-        self.busy.set(busy);
+        if !is_snapshot {
+            self.text_blobs.end_frame();
+            self.busy.set(busy);
+        }
 
         Ok(dirty_region)
     }
@@ -1307,6 +1343,7 @@ impl i_slint_core::renderer::RendererSealed for SkiaRenderer {
                     Some(surface),
                     window,
                     false,
+                    true,
                 )
                 .map(|_| ())
             })
@@ -1325,7 +1362,7 @@ impl i_slint_core::renderer::RendererSealed for SkiaRenderer {
         )
         .ok_or_else(|| "Error creating a Skia surface for the snapshot".to_string())?;
 
-        self.render_to_canvas(target.canvas(), 0., (0.0, 0.0), None, 0, None, window, false)?;
+        self.render_to_canvas(target.canvas(), 0., (0.0, 0.0), None, 0, None, window, false, true)?;
 
         read_snapshot_pixels(&mut target, size)
     }

@@ -53,6 +53,7 @@ pub(crate) fn as_skia_image(
     transform_scale: f32,
     canvas: &skia_safe::Canvas,
     surface: Option<&dyn crate::Surface>,
+    sync_discardable: bool,
 ) -> Option<skia_safe::Image> {
     let image_inner: &ImageInner = (&image).into();
     match image_inner {
@@ -81,7 +82,12 @@ pub(crate) fn as_skia_image(
             rasterize_svg(&image, target_size)
         }
         ImageInner::BackendStorage(x) => skia_cached_image(x).or_else(|| {
-            let pixels = i_slint_core::graphics::DiscardableImage::of(&image)?.pixels()?;
+            let picture = i_slint_core::graphics::DiscardableImage::of(&image)?;
+            let pixels = if sync_discardable {
+                picture.pixels()?
+            } else {
+                picture.take_pixels(&image)?
+            };
             image_buffer_to_skia_image(&SharedImageBuffer::RGBA8(pixels))
         }),
         ImageInner::BorrowedOpenGLTexture(texture) => {
@@ -95,6 +101,7 @@ pub(crate) fn as_skia_image(
             transform_scale,
             canvas,
             surface,
+            sync_discardable,
         ),
         ImageInner::AnimatedImage(animated) => as_skia_image(
             animated.first_frame(),
@@ -104,6 +111,7 @@ pub(crate) fn as_skia_image(
             transform_scale,
             canvas,
             surface,
+            sync_discardable,
         ),
         #[cfg(any(feature = "unstable-wgpu-29", feature = "unstable-wgpu-30"))]
         ImageInner::WGPUTexture(any_wgpu_texture) => {
