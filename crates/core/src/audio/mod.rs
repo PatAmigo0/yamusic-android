@@ -9,4 +9,6 @@ pub mod output;
 mod limit;
 mod resample;
 mod ring;
+#[cfg(test)]
+mod speed;
 pub mod stream;

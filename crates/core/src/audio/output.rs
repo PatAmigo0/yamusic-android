@@ -62,7 +62,7 @@ fn hold_peak(sample: f32) -> f32 {
 
 /// Заполнить буфер звуковой карты из микшера. Пока отвод слушают, последние `TAP_LEN` кадров
 /// буфера (среднее по каналам, как сводит в моно анализатор) уходят в [`TAP`].
-fn fill<T: SizedSample + FromSample<f32>>(data: &mut [T], mixer: &mut DynamicMixer<f32>, channels: usize) {
+pub(super) fn fill<T: SizedSample + FromSample<f32>>(data: &mut [T], mixer: &mut DynamicMixer<f32>, channels: usize) {
     if !TAP.on.load(Ordering::Relaxed) {
         data.iter_mut().for_each(|d| *d = T::from_sample(hold_peak(mixer.next().unwrap_or(0.0))));
         return;

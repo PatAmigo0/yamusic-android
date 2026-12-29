@@ -2,231 +2,194 @@
 
 use rodio::source::SeekError;
 use rodio::Source;
-use rubato::audioadapter_buffers::direct::InterleavedSlice;
-use rubato::Resampler as _;
-use rubato::{Async, FixedAsync, Indexing, SincInterpolationParameters, WindowFunction};
 use std::time::Duration;
 
-/// Сколько кадров входа отдавать sinc за один вызов. Выход короче или длиннее
-/// в зависимости от отношения частот.
-const INPUT_CHUNK: usize = 256;
+/// Сколько сэмплов входа сворачивает фильтр ради одного на выходе.
+const TAPS: usize = 128;
+const HALF: usize = TAPS / 2;
+/// Сколько кадров входа брать за раз.
+const BLOCK: usize = 512;
+/// Срез относительно меньшей из двух частот Найквиста. Для квадрата окна Блэкмана — Харриса и
+/// [`TAPS`] выше него уже слышны отражения.
+const CUTOFF: f64 = 0.894;
+/// У частот с общим делителем фаз немного: 160 для 44,1 → 48 кГц. Для странных частот берём
+/// ближайшую из стольких.
+const MAX_PHASES: usize = 1280;
 
-/// Оконный sinc. При совпадении частот фильтр не строится и сэмплы идут как есть.
+/// Оконный sinc, посчитанный заранее для каждого положения выхода между сэмплами входа.
 ///
-/// Задержка фильтра в начале отбрасывается, в конце добирается тишиной, чтобы
-/// длина совпала с отношением частот. Перемотка сбрасывает состояние фильтра.
+/// Частоты относятся как целые `up` к `down`, поэтому положений ровно `up` и подбирать
+/// промежуточные не нужно.
+struct Filter {
+    up: usize,
+    down: usize,
+    phases: usize,
+    table: Vec<f32>,
+}
+
+impl Filter {
+    fn new(input_rate: u32, output_rate: u32) -> Self {
+        let gcd = |mut a: u32, mut b: u32| {
+            while b != 0 {
+                (a, b) = (b, a % b);
+            }
+            a
+        };
+        let common = gcd(input_rate, output_rate);
+        let (up, down) = ((output_rate / common) as usize, (input_rate / common) as usize);
+        let phases = up.min(MAX_PHASES);
+        let cutoff = CUTOFF * (f64::from(output_rate) / f64::from(input_rate)).min(1.0);
+        let mut table = Vec::with_capacity(phases * TAPS);
+        for phase in 0..phases {
+            let shift = phase as f64 / phases as f64;
+            let taps: Vec<f64> = (0..TAPS)
+                .map(|tap| {
+                    let at = tap as f64 - (HALF - 1) as f64 - shift;
+                    let x = std::f64::consts::PI * at * cutoff;
+                    let sinc = if x.abs() < 1e-9 { 1.0 } else { x.sin() / x };
+                    sinc * window((at + HALF as f64) / TAPS as f64)
+                })
+                .collect();
+            // У каждой фазы усиление ровно единица: иначе тихий тон на частоте повтора фаз.
+            let sum: f64 = taps.iter().sum();
+            table.extend(taps.iter().map(|tap| (tap / sum) as f32));
+        }
+        Filter { up, down, phases, table }
+    }
+
+    /// Коэффициенты для выхода, который отстоит от сэмпла входа на `at` из `up` долей.
+    fn taps(&self, at: usize) -> &[f32; TAPS] {
+        let phase = if self.phases == self.up { at } else { at * self.phases / self.up };
+        self.table[phase * TAPS..][..TAPS].try_into().expect("таблица из целых строк")
+    }
+}
+
+/// Квадрат окна Блэкмана — Харриса, `x` от 0 до 1.
+fn window(x: f64) -> f64 {
+    let angle = std::f64::consts::TAU * x;
+    let w = 0.35875 - 0.48829 * angle.cos() + 0.14128 * (2.0 * angle).cos() - 0.01168 * (3.0 * angle).cos();
+    w * w
+}
+
+/// Свёртка по шестнадцать сэмплов, на четыре вектора сразу: складывать дробные числа в другом порядке компилятор сам не станет.
+fn dot(samples: &[f32; TAPS], taps: &[f32; TAPS]) -> f32 {
+    let mut sums = [0.0f32; 16];
+    for (samples, taps) in samples.as_chunks::<16>().0.iter().zip(taps.as_chunks::<16>().0) {
+        for ((sum, sample), tap) in sums.iter_mut().zip(samples).zip(taps) {
+            // Без FMA в процессоре `mul_add` стал бы вызовом функции.
+            *sum = if cfg!(any(target_arch = "aarch64", target_feature = "fma")) {
+                sample.mul_add(*tap, *sum)
+            } else {
+                *sum + sample * tap
+            };
+        }
+    }
+    sums.iter().sum()
+}
+
+/// При совпадении частот фильтр не строится и сэмплы идут как есть. Длина выхода относится к
+/// длине входа как частоты, первый сэмпл стоит на месте первого.
 pub(super) struct Resampler<S> {
     source: S,
-    sinc: Option<Async<f32>>,
-    input_rate: u32,
-    output_rate: u32,
-    channels: usize,
-    /// Кадров выхода, которые sinc задерживает. Столько первых кадров выбрасываем.
-    delay: usize,
-    input: Vec<f32>,
-    scratch: Vec<f32>,
-    output: Vec<f32>,
-    pending: Vec<f32>,
-    pending_at: usize,
-    skip: usize,
+    filter: Option<Filter>,
+    /// Вход по каналам: сначала полфильтра прошлых сэмплов, в начале и в конце трека это тишина.
+    lines: Vec<Vec<f32>>,
+    /// Где на входе стоит следующий выход: сэмпл и доля до следующего, из `up`.
+    from: usize,
+    part: usize,
+    ready: Vec<f32>,
+    ready_at: usize,
     frames_in: usize,
-    emitted: usize,
+    frames_out: usize,
     input_done: bool,
-    finished: bool,
-    silence_pumps: u8,
 }
 
 impl<S: Source<Item = f32>> Resampler<S> {
     pub(super) fn new(source: S, output_rate: u32) -> Self {
-        let channels = usize::from(source.channels());
-        let input_rate = source.sample_rate();
+        let (channels, input_rate) = (usize::from(source.channels()), source.sample_rate());
         let same = input_rate == output_rate || input_rate == 0 || output_rate == 0 || channels == 0;
-        let sinc = if same {
-            None
-        } else {
-            // 128 отсчётов и таблица на 128 долей: для обычного 44.1 → 48 кГц этого
-            // достаточно. Таблица — десятки килобайт и живёт, только пока играет трек.
-            let params = SincInterpolationParameters::new(128, WindowFunction::BlackmanHarris2);
-            Some(
-                Async::<f32>::new_sinc(
-                    f64::from(output_rate) / f64::from(input_rate),
-                    1.0,
-                    &params,
-                    INPUT_CHUNK,
-                    channels,
-                    FixedAsync::Input,
-                )
-                .expect("параметры ресемплера корректны"),
-            )
-        };
-        let delay = sinc.as_ref().map(|sinc| sinc.output_delay()).unwrap_or(0);
-        Self {
+        let mut resampler = Self {
             source,
-            sinc,
-            input_rate,
-            output_rate,
-            channels,
-            delay,
-            input: Vec::new(),
-            scratch: Vec::new(),
-            output: Vec::new(),
-            pending: Vec::new(),
-            pending_at: 0,
-            skip: delay,
+            filter: (!same).then(|| Filter::new(input_rate, output_rate)),
+            lines: vec![Vec::with_capacity(TAPS + 2 * BLOCK); channels],
+            from: 0,
+            part: 0,
+            ready: Vec::new(),
+            ready_at: 0,
             frames_in: 0,
-            emitted: 0,
+            frames_out: 0,
             input_done: false,
-            finished: false,
-            silence_pumps: 0,
+        };
+        resampler.rewind();
+        resampler
+    }
+
+    /// Забыть прочитанное: дальше источник читают с нового места.
+    fn rewind(&mut self) {
+        for line in &mut self.lines {
+            line.clear();
+            line.resize(HALF - 1, 0.0);
         }
+        self.ready.clear();
+        (self.from, self.part, self.ready_at, self.frames_in, self.frames_out) = (0, 0, 0, 0, 0);
+        self.input_done = false;
     }
 
     pub(super) fn seek(&mut self, pos: Duration) -> Result<(), SeekError> {
         self.source.try_seek(pos)?;
-        if let Some(sinc) = self.sinc.as_mut() {
-            sinc.reset();
-        }
-        self.input.clear();
-        self.pending.clear();
-        self.pending_at = 0;
-        self.skip = self.delay;
-        self.frames_in = 0;
-        self.emitted = 0;
-        self.input_done = false;
-        self.finished = false;
-        self.silence_pumps = 0;
+        self.rewind();
         Ok(())
     }
 
-    fn expected_frames(&self) -> usize {
-        if self.input_rate == 0 {
-            return 0;
-        }
-        (self.frames_in as u128 * u128::from(self.output_rate)).div_ceil(u128::from(self.input_rate)) as usize
-    }
-
+    /// Прочитать кадр. Оборванный кадр в конце файла не считается.
     fn read_frame(&mut self) -> bool {
-        let start = self.input.len();
-        for _ in 0..self.channels {
-            match self.source.next() {
-                Some(sample) => self.input.push(sample),
-                None => {
-                    self.input.truncate(start);
-                    return false;
+        for channel in 0..self.lines.len() {
+            let Some(sample) = self.source.next() else {
+                for line in &mut self.lines[..channel] {
+                    line.pop();
                 }
-            }
+                return false;
+            };
+            self.lines[channel].push(sample);
         }
         self.frames_in += 1;
         true
     }
 
-    /// Один вызов sinc. `partial` — кадры входа, если их меньше порции, или 0, чтобы добрать хвост тишиной.
-    fn convert(&mut self, frames: usize, partial: Option<usize>) -> bool {
-        let channels = self.channels;
-        let out_frames = {
-            let Some(sinc) = self.sinc.as_ref() else {
-                self.finished = true;
-                return false;
-            };
-            sinc.output_frames_next()
-        };
-        if out_frames == 0 {
-            self.finished = true;
-            return false;
-        }
-        let mut input_buf = std::mem::take(&mut self.scratch);
-        input_buf.clear();
-        input_buf.extend_from_slice(&self.input[..frames * channels]);
-        let mut output_buf = std::mem::take(&mut self.output);
-        output_buf.resize(out_frames * channels, 0.0);
-        let indexing = Indexing { partial_len: partial, ..Indexing::default() };
-        let result = {
-            let sinc = self.sinc.as_mut().expect("фильтр уже построен");
-            let input = InterleavedSlice::new(&input_buf, channels, frames).expect("вход ресемплера");
-            let mut output =
-                InterleavedSlice::new_mut(&mut output_buf, channels, out_frames).expect("выход ресемплера");
-            sinc.process_into_buffer(&input, &mut output, Some(&indexing))
-        };
-        self.scratch = input_buf;
-        self.output = output_buf;
-        let (consumed, written) = match result {
-            Ok(counts) => counts,
-            Err(error) => {
-                crate::config::log(format!("ресемплер: {error}"));
-                self.finished = true;
-                return false;
-            }
-        };
-        let drop_samples = consumed * channels;
-        if drop_samples >= self.input.len() {
-            self.input.clear();
-        } else {
-            self.input.drain(..drop_samples);
-        }
-        self.enqueue(written);
-        if written == 0 && consumed == 0 {
-            self.finished = true;
-            return false;
-        }
-        true
-    }
-
-    fn enqueue(&mut self, written: usize) {
-        let channels = self.channels;
-        for frame in 0..written {
-            if self.skip > 0 {
-                self.skip -= 1;
-                continue;
-            }
-            if self.input_done && self.emitted >= self.expected_frames() {
-                self.finished = true;
-                return;
-            }
-            let base = frame * channels;
-            for channel in 0..channels {
-                self.pending.push(self.output[base + channel]);
-            }
-            self.emitted += 1;
-        }
-    }
-
+    /// Прочитать ещё входа и пересчитать всё, чему его хватает. `false`: трек кончился.
     fn pump(&mut self) -> bool {
-        if self.finished {
+        self.ready.clear();
+        self.ready_at = 0;
+        if self.input_done {
             return false;
         }
-        let need = match self.sinc.as_ref() {
-            Some(sinc) => sinc.input_frames_next(),
-            None => {
-                self.finished = true;
-                return false;
-            }
-        };
-        if need == 0 {
-            self.finished = true;
-            return false;
-        }
-        while self.input.len() < need * self.channels && !self.input_done {
+        for _ in 0..BLOCK {
             if !self.read_frame() {
                 self.input_done = true;
+                self.lines.iter_mut().for_each(|line| line.resize(line.len() + HALF, 0.0));
+                break;
             }
         }
-        let ready = self.input.len() / self.channels;
-        if ready >= need {
-            return self.convert(need, None);
+        let Some(filter) = self.filter.as_ref() else { return false };
+        let (up, down) = (filter.up, filter.down);
+        let have = self.lines[0].len();
+        let last = if self.input_done { (self.frames_in * up).div_ceil(down) } else { usize::MAX };
+        while self.from + TAPS <= have && self.frames_out < last {
+            let taps = filter.taps(self.part);
+            for line in &self.lines {
+                let samples = line[self.from..][..TAPS].try_into().expect("окно целиком на входе");
+                self.ready.push(dot(samples, taps));
+            }
+            self.frames_out += 1;
+            self.part += down;
+            self.from += self.part / up;
+            self.part %= up;
         }
-        if ready > 0 {
-            return self.convert(ready, Some(ready));
-        }
-        if self.frames_in == 0 || self.emitted >= self.expected_frames() {
-            self.finished = true;
-            return false;
-        }
-        self.silence_pumps += 1;
-        if self.silence_pumps > 32 {
-            self.finished = true;
-            return false;
-        }
-        self.convert(0, Some(0))
+        // Шаг бывает длиннее остатка входа: тогда начало окна ещё не прочитано.
+        let used = self.from.min(have);
+        self.lines.iter_mut().for_each(|line| drop(line.drain(..used)));
+        self.from -= used;
+        true
     }
 }
 
@@ -234,17 +197,12 @@ impl<S: Source<Item = f32>> Iterator for Resampler<S> {
     type Item = f32;
 
     fn next(&mut self) -> Option<f32> {
-        if self.sinc.is_none() {
+        if self.filter.is_none() {
             return self.source.next();
         }
         loop {
-            if self.pending_at < self.pending.len() {
-                let sample = self.pending[self.pending_at];
-                self.pending_at += 1;
-                if self.pending_at == self.pending.len() {
-                    self.pending.clear();
-                    self.pending_at = 0;
-                }
+            if let Some(&sample) = self.ready.get(self.ready_at) {
+                self.ready_at += 1;
                 return Some(sample);
             }
             if !self.pump() {
@@ -274,6 +232,33 @@ mod tests {
         let middle = &frames[frames.len() / 4..frames.len() * 3 / 4];
         let peak = middle.iter().fold(0.0f32, |peak, frame| peak.max(frame[0].abs()));
         assert!(peak < 0.01, "алиас 20 кГц: {peak}");
+    }
+
+    /// Синус обязан остаться тем же синусом: и громкость, и место каждого сэмпла.
+    #[test]
+    fn a_tone_lands_exactly_where_it_was() {
+        for (from, to) in [(44_100, 48_000), (48_000, 44_100), (22_050, 48_000), (96_000, 48_000), (44_100, 192_000), (32_000, 48_000), (44_099, 48_000)] {
+            for freq in [50.0f64, 997.0, 0.35 * f64::from(from.min(to))] {
+                let frames = 6000;
+                let samples: Vec<f32> = (0..frames).map(|i| (std::f64::consts::TAU * freq * f64::from(i) / f64::from(from)).sin() as f32).collect();
+                let out: Vec<f32> = Resampler::new(rodio::buffer::SamplesBuffer::new(1, from, samples), to).collect();
+                assert_eq!(out.len(), (frames as usize * to as usize).div_ceil(from as usize), "{from} -> {to}");
+                let edge = out.len() / 8;
+                let worst = (edge..out.len() - edge)
+                    .map(|i| (f64::from(out[i]) - (std::f64::consts::TAU * freq * i as f64 / f64::from(to)).sin()).abs())
+                    .fold(0.0, f64::max);
+                // У частот без общего делителя фаза берётся ближайшая.
+                let limit = if from == 44_099 { 4e-3 } else { 2e-5 };
+                assert!(worst < limit, "{from} -> {to}, {freq} Гц: ошибка {worst:e}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_torn_last_frame_is_dropped_and_an_empty_track_ends() {
+        let play = |samples: Vec<f32>| Resampler::new(rodio::buffer::SamplesBuffer::new(2, 44_100, samples), 48_000).count();
+        assert_eq!(play(vec![]), 0);
+        assert_eq!(play(vec![0.5; 7]), (3usize * 160).div_ceil(147) * 2);
     }
 
     fn play_sine(input_rate: u32, output_rate: u32, freq: f32, frames: usize) -> Vec<f32> {
