@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 use yamusic_core::api::{self, auth, Api, Track};
 use yamusic_core::config::{self, log, Config, Secrets};
 use yamusic_core::data::assets;
-use wave_gl::install_wave;
+use wave_gl::{install_wave, Scene};
 use yamusic_core::player::{After, Cmd, ListKind, Player, Repeat, Shared, Source, Status};
 
 slint::include_modules!();
@@ -177,6 +177,7 @@ fn set_top(ui: &App) {
 fn set_hidden(hidden: bool) {
     HIDDEN.set(hidden);
     if let Some(ui) = UI.get().and_then(|w| w.upgrade()) {
+        ui.set_on_screen(!hidden);
         ui.invoke_refresh();
     }
 }
@@ -186,7 +187,7 @@ fn run() -> Result<(), slint::PlatformError> {
     let _ = UI.set(ui.as_weak());
     set_top(&ui);
     look::draw_wave(&ui);
-    let shader = match original::Apk::open_installed() {
+    let scene = match original::Apk::open_installed() {
         Some(mut apk) => {
             original::register_fonts(&mut apk);
             // В другой версии оригинала иконку могут переименовать: тогда берём её из веб-версии.
@@ -205,21 +206,20 @@ fn run() -> Result<(), slint::PlatformError> {
                     web_icon(sprite.as_ref()?, name)
                 })
             }));
-            original::wave_shader(&mut apk)
+            original::wave_shader(&mut apk).map(Scene::original)
         }
         None => {
             log("Яндекс Музыка не установлена: шрифты и иконки с music.yandex.ru, волна своя");
             load_web_assets(&ui);
-            // Свой фон: три мягких пятна из палитры настроения кружат над заголовком.
             // Комментарии в .frag только латиницей: часть драйверов GLSL ES не берёт остальное.
-            Some(include_str!("wave.frag").to_string())
+            Some(Scene::own())
         }
     };
     profile::load_pictures(&ui);
 
     let wave: Rc<RefCell<Option<wave_gl::Wave>>> = Default::default();
-    if let Some(src) = shader {
-        install_wave(&ui, src, wave.clone());
+    if let Some(scene) = scene {
+        install_wave(&ui, scene.into(), wave.clone());
     }
 
     let weak = ui.as_weak();

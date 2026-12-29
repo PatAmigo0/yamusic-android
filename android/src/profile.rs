@@ -63,7 +63,10 @@ pub fn bind(ui: &App, player: &Player) {
     apply_theme(ui);
     p.set_kids(!c.allow_explicit);
     p.set_to_end(c.add_to_end);
-    p.set_wave_motion(c.wave_motion);
+    p.set_wave_pace(c.wave_pace.into());
+    p.set_cover_memory(c.cover_memory.into());
+    p.set_whole_frames(c.whole_frames);
+    tune(&c);
     p.set_crossfade(c.crossfade_secs > 0);
     p.set_updates(c.check_updates);
     p.set_eq_on(c.eq_on);
@@ -104,7 +107,10 @@ pub fn bind(ui: &App, player: &Player) {
         }
         c.allow_explicit = allow;
         c.add_to_end = p.get_to_end();
-        c.wave_motion = p.get_wave_motion();
+        c.wave_pace = p.get_wave_pace().clamp(0, 3) as u8;
+        c.cover_memory = p.get_cover_memory().clamp(0, 2) as u8;
+        c.whole_frames = p.get_whole_frames();
+        tune(&c);
         c.wallpaper_colors = p.get_wallpaper_colors();
         let crossfade = if p.get_crossfade() { c.crossfade_len() } else { 0 };
         if crossfade != c.crossfade_secs {
@@ -210,6 +216,12 @@ pub fn bind(ui: &App, player: &Player) {
             sys::open_url(&url);
         }
     });
+}
+
+/// «Тонкая настройка»: сколько памяти тратить и как рисовать.
+fn tune(c: &Config) {
+    crate::IMAGES.with(|i| i.set_memory(c.cover_memory));
+    i_slint_renderer_skia::set_whole_frames(c.whole_frames);
 }
 
 /// Имя, логин, аватар и «Меньше ИИ» вошедшего аккаунта.

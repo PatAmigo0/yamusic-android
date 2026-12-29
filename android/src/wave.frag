@@ -7,13 +7,15 @@ uniform vec2 vScreenSize;
 uniform float vSceneOffsetY;
 uniform vec3 vColor[6];
 
-float blob(vec2 p, float r, float t, float seed) {
-    float a = atan(p.y, p.x);
-    float edge = 1.0
-        + 0.14 * sin(a * 3.0 + t * 0.8 + seed)
-        + 0.08 * sin(a * 5.0 - t * 1.1 + seed * 2.3);
-    float d = length(p) / (r * edge);
-    return exp(-d * d * 3.0);
+// Beyond this distance from the center, in screen heights, the blob is exactly black:
+// wave_gl.rs repaints only this part of the screen. Keep in step with Scene::own there.
+const float REACH = 0.32;
+
+// Slow currents drag neighbouring points apart, so colours flow into each other in tongues.
+vec2 current(vec2 p, float t) {
+    p += 0.034 * vec2(sin(p.y * 13.0 + t * 0.9), sin(p.x * 12.0 - t * 0.7));
+    p += 0.020 * vec2(sin(p.y * 27.0 - t * 1.3), sin(p.x * 25.0 + t * 1.1));
+    return p;
 }
 
 void main() {
@@ -22,21 +24,34 @@ void main() {
     vec2 p = vec2((uv.x - 0.5) * aspect, uv.y - 0.5 + vSceneOffsetY);
     float t = vTime;
 
-    vec3 col = vec3(0.0);
+    // The closest drop gives a point its colour, equal ones share it: drops merge like liquid.
+    vec2 q = current(p, t);
+    vec3 paint = vec3(0.0);
+    float share = 0.0;
+    float body = 0.0;
     for (int i = 0; i < 3; i++) {
         float fi = float(i);
-        float phase = fi * 2.094;
-        vec2 c = 0.05 * vec2(sin(t * 0.31 + phase), cos(t * 0.23 + phase * 1.3));
-        float ang = t * 0.12 + phase;
-        mat2 rot = mat2(cos(ang), -sin(ang), sin(ang), cos(ang));
-        vec2 q = rot * (p - c) * vec2(1.0, 1.25);
-        float b = blob(q, 0.27 - fi * 0.03, t, fi * 1.7);
-        vec3 tint = mix(vColor[i * 2 + 1], vColor[i * 2], smoothstep(0.2, 0.9, b));
-        col += tint * b * (0.75 - fi * 0.12);
+        float turn = t * (0.42 - fi * 0.07) + fi * 2.094;
+        float away = 0.070 + 0.030 * sin(t * 0.53 + fi * 2.4);
+        vec2 c = away * vec2(cos(turn) * 0.85, sin(turn));
+        float r = 0.125 + 0.018 * sin(t * 0.7 + fi * 1.9);
+        vec2 d = (q - c) / r;
+        float drop = exp(-dot(d, d));
+        // Each drop has two shades that roll over inside it.
+        float side = 0.5 + 0.5 * sin(d.x * 1.3 + d.y * 0.9 + t * 0.8 + fi * 2.1);
+        vec3 tint = mix(vColor[i * 2], vColor[i * 2 + 1], side);
+        float weight = drop * drop + 0.0001;
+        paint += tint * weight;
+        share += weight;
+        body += drop;
     }
-    float glow = smoothstep(0.55, 0.0, uv.y) * 0.12;
-    col += mix(vColor[1], vColor[3], uv.x) * glow;
+    float edge = smoothstep(REACH, REACH * 0.55, length(p));
+    // Where the drops lie on each other the colour gets lighter.
+    vec3 hue = mix(paint / share, vec3(1.0), 0.16 * smoothstep(0.9, 2.2, body));
+    vec3 col = hue * (1.0 - exp(-body * body * 1.7)) * edge;
 
-    col = 1.0 - exp(-col * 1.6);
+    float glow = smoothstep(0.55, 0.0, uv.y) * 0.12;
+    col += (1.0 - exp(-1.6 * glow)) * mix(vColor[1], vColor[3], uv.x);
+
     gl_FragColor = vec4(col * vBlobsAlpha * vAlpha, 1.0);
 }

@@ -15,6 +15,14 @@ use std::time::Duration;
 
 slint::include_modules!();
 
+// The wave below the interface is the app's own as well.
+#[allow(dead_code)]
+#[path = "../../../android/src/mood.rs"]
+mod mood;
+#[allow(dead_code)]
+#[path = "../../../android/src/wave_gl.rs"]
+mod wave_gl;
+
 const SCALE: f32 = 1.3125;
 /// Skia's software rasterizer smooths an edge a little differently when it draws only a part of it.
 const LIMIT: u8 = 48;
@@ -33,7 +41,7 @@ impl Rng {
 }
 
 struct Buffer { surface: skia_safe::Surface, frame: Option<u64> }
-struct Shared { buffers: Vec<Buffer>, frame: u64, shown: usize, repainted: f64, partial_frames: u64, seen: Vec<u8>, spent: Duration }
+struct Shared { buffers: Vec<Buffer>, frame: u64, shown: usize, repainted: f64, partial_frames: u64, seen: Vec<u8>, spent: Duration, gpu: usize }
 struct TestSurface { partial: bool, state: Rc<RefCell<Shared>> }
 
 fn raster(size: PhysicalSize) -> skia_safe::Surface {
@@ -119,6 +127,11 @@ impl Surface for GlSurface {
     fn new(_: &SkiaSharedContext, _: Arc<dyn raw_window_handle::HasWindowHandle + Sync + Send>, _: Arc<dyn raw_window_handle::HasDisplayHandle + Sync + Send>,
         _: PhysicalSize, _: Option<i_slint_core::graphics::RequestedGraphicsAPI>, _: bool) -> Result<Self, PlatformError> { unreachable!() }
     fn name(&self) -> &'static str { "gl test" }
+    fn with_graphics_api(&self, callback: &mut dyn FnMut(slint::GraphicsAPI<'_>)) {
+        // Two windows, two contexts: the notifier of one must not work in the other's.
+        self.inner.with_active_surface(&mut || {}).unwrap();
+        self.inner.with_graphics_api(callback)
+    }
     fn with_active_surface(&self, callback: &mut dyn FnMut()) -> Result<(), PlatformError> { self.inner.with_active_surface(callback) }
     fn render(&self, window: &Window, size: PhysicalSize,
         callback: &dyn Fn(&skia_safe::Canvas, Option<&mut skia_safe::gpu::DirectContext>, u8) -> Result<Option<DirtyRegion>, PlatformError>,
@@ -134,6 +147,8 @@ impl Surface for GlSurface {
             Ok(region)
         }, pre)?;
         self.state.borrow_mut().spent += cpu_time() - started;
+        let gpu = self.inner.gpu_cache_bytes();
+        self.state.borrow_mut().gpu = gpu;
         let buffer = unsafe { self.buffers.lock_front_buffer() }.unwrap();
         if std::env::var_os("NO_READ").is_none() {
             self.state.borrow_mut().seen = buffer.map(0, 0, size.width, size.height, |map| {
@@ -173,7 +188,7 @@ impl Platform for Host {
         let (partial, size) = NEXT.take().expect("one window at a time");
         let count = if partial { 3 } else { 1 };
         let state = Rc::new(RefCell::new(Shared {
-            buffers: (0..count).map(|_| Buffer { surface: raster(size), frame: None }).collect(), frame: 0, shown: 0, repainted: 0., partial_frames: 0, seen: Vec::new(), spent: Duration::ZERO }));
+            buffers: (0..count).map(|_| Buffer { surface: raster(size), frame: None }).collect(), frame: 0, shown: 0, repainted: 0., partial_frames: 0, seen: Vec::new(), spent: Duration::ZERO, gpu: 0 }));
         let surface: Box<dyn Surface> = if std::env::var_os("GL").is_some() {
             Box::new(GlSurface::create(partial, size, state.clone()))
         } else {
@@ -358,9 +373,20 @@ fn bench() {
         now.set_has_track(true); now.set_title("Трек".into()); now.set_artists("Группа".into()); now.set_playing(true);
         made.push((partial, app, adapter));
     }
-    let scenes: [(&str, fn(&App, u32)); 4] = [
+    let scenes: [(&str, fn(&App, u32)); 5] = [
         ("track strip moves", |a, i| a.global::<Now>().set_progress(i as f32 / 400.)),
         ("scroll", |a, i| a.global::<Pages>().set_scroll(-4. * (i % 300) as f32)),
+        ("new covers all the time", |a, i| {
+            // Every tenth frame another cover, as when one scrolls through concerts.
+            if i % 10 == 0 {
+                let b = a.global::<Pages>().get_page().blocks.row_data(2).unwrap();
+                let at = (i / 10) as usize % b.cards.row_count();
+                let mut c = b.cards.row_data(at).unwrap();
+                c.cover = picture_of(i as u64, 650);
+                b.cards.set_row_data(at, c);
+            }
+            a.global::<Pages>().set_scroll(-1. * (i % 300) as f32);
+        }),
         ("like toggles", |a, i| a.global::<Pages>().set_here(i % 2 == 0)),
         ("one cover arrives", |a, i| { let b = a.global::<Pages>().get_page().blocks.row_data(0).unwrap(); let mut c = b.cards.row_data(0).unwrap(); c.title = i.to_string().into(); b.cards.set_row_data(0, c); }),
     ];
@@ -378,12 +404,45 @@ fn bench() {
                 if i >= 100 { each.push((adapter.state.borrow().spent - before).as_secs_f64() * 1e3); }
             }
             each.sort_by(f64::total_cmp);
-            println!("{name:20} {} {:.3} ms, slowest 5% {:.3} ms, average {:.3}, frames with a search {}", if *partial { "partial" } else { "whole  " }, each[each.len() / 2], each[each.len() * 95 / 100], each.iter().sum::<f64>() / each.len() as f64, adapter.state.borrow().partial_frames - looked);
+            println!("{name:20} {} {:.3} ms, slowest 5% {:.3} ms, average {:.3}, frames with a search {}, GPU cache {} MB", if *partial { "partial" } else { "whole  " }, each[each.len() / 2], each[each.len() * 95 / 100], each.iter().sum::<f64>() / each.len() as f64, adapter.state.borrow().partial_frames - looked, adapter.state.borrow().gpu >> 20);
         }
     }
 }
 
+/// The same for the moving wave: `partial-check bench-wave`, with GL=1 NO_READ=1.
+fn bench_wave() {
+    let pics: Vec<_> = (0..8).map(|n| picture_of(n, 325)).collect();
+    for partial in [true, false] {
+        let (app, adapter) = window(partial, PhysicalSize::new(1080, 2400));
+        wave_gl::install_wave(&app, Rc::new(wave_gl::Scene::own()), Default::default());
+        prepare(&app, &pics);
+        let now = app.global::<Now>();
+        now.set_has_track(true); now.set_title("Трек".into()); now.set_artists("Группа".into()); now.set_playing(true);
+        app.global::<Prof>().set_wave_pace(1);
+        adapter.renderer.render().unwrap();
+        std::thread::sleep(Duration::from_millis(700));
+        let (mut each, mut looks) = (Vec::new(), 0);
+        for i in 0..1200 {
+            // A screen of 120 Hz and a wave of 30.
+            NOW.set(NOW.get() + Duration::from_micros(8333));
+            slint::platform::update_timers_and_animations();
+            if !adapter.dirty.take() { continue; }
+            looks += 1;
+            let before = adapter.state.borrow().spent;
+            adapter.renderer.render().unwrap();
+            if i > 120 { each.push((adapter.state.borrow().spent - before).as_secs_f64() * 1e3); }
+        }
+        each.sort_by(f64::total_cmp);
+        println!("wave moves {} {:.3} ms a frame, slowest 5% {:.3} ms, {} frames in 10 s, {} partial, repainted {:.0}%", if partial { "partial" } else { "whole  " }, each[each.len() / 2], each[each.len() * 95 / 100], looks,
+            adapter.state.borrow().partial_frames, 100. * adapter.state.borrow().repainted / adapter.state.borrow().partial_frames.max(1) as f64);
+    }
+}
+
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("bench-wave") {
+        slint::platform::set_platform(Box::new(Host)).unwrap();
+        return bench_wave();
+    }
     if std::env::args().nth(1).as_deref() == Some("bench") {
         slint::platform::set_platform(Box::new(Host)).unwrap();
         return bench();
@@ -399,16 +458,37 @@ fn main() {
         let size = if wide { PhysicalSize::new(900, 520) } else { PhysicalSize::new(500, 1040) };
         let (a, aw) = window(true, size);
         let (b, bw) = window(false, size);
-        let _ = a.window().set_rendering_notifier(|_, _| {});
-        let weak = a.as_weak();
-        i_slint_renderer_skia::set_underlay_query(move || weak.upgrade().is_some_and(|ui| ui.get_wave_visible()));
-        for app in [&a, &b] { prepare(app, &pics); }
+        let waves: Rc<RefCell<Option<wave_gl::Wave>>> = Default::default();
+        let scenes = [0, 1].map(|_| Rc::new(wave_gl::Scene::own()));
+        if std::env::var_os("GL").is_some() {
+            // The last one answers what changed: the window that asks is the partial one.
+            wave_gl::install_wave(&b, scenes[1].clone(), Default::default());
+            wave_gl::install_wave(&a, scenes[0].clone(), waves.clone());
+        } else {
+            i_slint_renderer_skia::set_underlay_query(|| i_slint_renderer_skia::Underlay::None);
+        }
+        for app in [&a, &b] { prepare(app, &pics); app.global::<Prof>().set_wave_pace(1 + (seed % 3) as i32); }
         let mut script = Script { rng: Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), pics: pics.clone(), at: LogicalPosition::default(), down: false, size: size.to_logical(SCALE) };
+        if std::env::var_os("GL").is_some() {
+            // The wave lives by the real clock and fades in during its first moments.
+            draw(&aw, &bw);
+            std::thread::sleep(Duration::from_millis(700));
+        }
         let mut history = Vec::new();
         'seed: for step in 0..steps {
             let (name, act) = script.step();
             for (app, adapter) in [(&a, &aw), (&b, &bw)] { act(app, &adapter.window); }
             history.push(name);
+            // A wave that has moved is far from where it was.
+            for scene in &scenes { scene.time.set(step as f32 * 1.7); }
+            // Half of the runs stay on the wave, or it would hardly be seen.
+            if seed % 2 == 1 && step % 40 < 32 {
+                for app in [&a, &b] {
+                    app.global::<Pages>().set_shown(false);
+                    app.global::<Prof>().set_screen(0);
+                    app.global::<Now>().set_playing(step % 40 > 6);
+                }
+            }
             for _ in 0..1 + script.rng.below(4) {
                 NOW.set(NOW.get() + Duration::from_millis([8, 16, 33, 120, 400][script.rng.below(5) as usize]));
                 slint::platform::update_timers_and_animations();
@@ -451,6 +531,10 @@ fn main() {
                     break 'seed;
                 }
             }
+        }
+        if std::env::var_os("LOOK").is_some() {
+            println!("   seed {seed}: wave visible {}, drawn {}, pace {}", a.get_wave_visible(), waves.borrow().is_some(), a.get_wave_pace());
+            save(&format!("look-{seed}.png"), size, &pixels(&aw.state));
         }
         let s = aw.state.borrow();
         repainted += s.repainted;

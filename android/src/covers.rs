@@ -8,20 +8,32 @@ use yamusic_core::data::images::{Ask, Loader};
 
 /// Меньше нельзя: экран крупных обложек вытеснял бы сам себя.
 const MIN_BUDGET: usize = 24 << 20;
-const MAX_BUDGET: usize = 96 << 20;
 
-/// Сколько памяти занимают обложки: на телефоне с 12 ГБ и больше весь [`MAX_BUDGET`].
-fn budget() -> usize {
-    static BUDGET: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *BUDGET.get_or_init(|| budget_for(&std::fs::read_to_string("/proc/meminfo").unwrap_or_default()))
+/// Сколько памяти в телефоне.
+fn total_memory() -> usize {
+    static TOTAL: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *TOTAL.get_or_init(|| parse_total(&std::fs::read_to_string("/proc/meminfo").unwrap_or_default()))
 }
 
-fn budget_for(meminfo: &str) -> usize {
+fn parse_total(meminfo: &str) -> usize {
     let total = meminfo.lines().find_map(|l| l.strip_prefix("MemTotal:")?.split_whitespace().next()?.parse::<usize>().ok());
-    (total.unwrap_or(0) * 1024 / 120).clamp(MIN_BUDGET, MAX_BUDGET)
+    total.unwrap_or(0) * 1024
+}
+
+/// Сколько памяти занимают обложки. `level` из настроек: 0 экономно, 1 обычно, 2 больше.
+fn budget_for(total: usize, level: u8) -> usize {
+    match level {
+        0 => MIN_BUDGET,
+        1 => (total / 120).clamp(MIN_BUDGET, 96 << 20),
+        _ => (total / 48).clamp(2 * MIN_BUDGET, 256 << 20),
+    }
 }
 
 type Waiter = Box<dyn FnOnce(&Image)>;
+
+fn key(url: &str, px: u32) -> String {
+    format!("{url}#{px}")
+}
 
 struct Entry {
     image: Image,
@@ -33,6 +45,7 @@ struct Entry {
 struct Inner {
     cache: HashMap<String, Entry>,
     bytes: usize,
+    budget: usize,
     tick: u64,
     waiting: HashMap<String, Vec<Waiter>>,
 }
@@ -62,8 +75,16 @@ impl Images {
             });
         });
         let images = Images { inner: Default::default(), loader };
+        images.set_memory(1);
         CURRENT.with(|c| *c.borrow_mut() = Some(images.clone()));
         images
+    }
+
+    pub fn set_memory(&self, level: u8) {
+        let mut inner = self.inner.borrow_mut();
+        inner.budget = budget_for(total_memory(), level);
+        let budget = inner.budget;
+        Self::evict(&mut inner, budget);
     }
 
     /// Дальше просят обложки другого куска страницы: он важнее прежних.
@@ -90,7 +111,7 @@ impl Images {
         if url.trim_start_matches("https://").is_empty() {
             return;
         }
-        let key = format!("{url}#{px}");
+        let key = key(url, px);
         let mut inner = self.inner.borrow_mut();
         inner.tick += 1;
         let tick = inner.tick;
@@ -110,6 +131,14 @@ impl Images {
         }
         if let Some(old) = self.loader.enqueue(key, px, ask) {
             self.forget(&old);
+        }
+    }
+
+    /// Картинка больше не понадобится.
+    pub fn drop_cached(&self, url: &str, px: u32) {
+        let mut inner = self.inner.borrow_mut();
+        if let Some(e) = inner.cache.remove(&key(url, px)) {
+            inner.bytes -= e.bytes;
         }
     }
 
@@ -133,7 +162,9 @@ impl Images {
 
     /// Окно свернули: остаются только обложки, которые видели последними.
     pub fn shrink(&self) {
-        Self::evict(&mut self.inner.borrow_mut(), budget() / 4);
+        let mut inner = self.inner.borrow_mut();
+        let few = inner.budget / 4;
+        Self::evict(&mut inner, few);
     }
 
     fn evict(inner: &mut Inner, limit: usize) {
@@ -155,7 +186,8 @@ impl Images {
         let tick = inner.tick;
         inner.bytes += bytes;
         inner.cache.insert(key, Entry { image: image.clone(), bytes, tick });
-        Self::evict(&mut inner, budget());
+        let budget = inner.budget;
+        Self::evict(&mut inner, budget);
         drop(inner);
         for w in waiters {
             w(&image);
@@ -166,7 +198,9 @@ impl Images {
 #[cfg(test)]
 #[test]
 fn budget_follows_the_memory_of_the_phone() {
-    assert_eq!(budget_for("MemTotal:        2000000 kB\nMemFree: 1 kB"), MIN_BUDGET);
-    assert_eq!(budget_for("MemTotal:       15800000 kB"), MAX_BUDGET);
-    assert_eq!(budget_for(""), MIN_BUDGET);
+    let small = parse_total("MemTotal:        2000000 kB\nMemFree: 1 kB");
+    let big = parse_total("MemTotal:       15800000 kB");
+    assert_eq!([0, 1, 2].map(|level| budget_for(small, level) >> 20), [24, 24, 48]);
+    assert_eq!([0, 1, 2].map(|level| budget_for(big, level) >> 20), [24, 96, 256]);
+    assert_eq!(budget_for(parse_total(""), 1), MIN_BUDGET);
 }

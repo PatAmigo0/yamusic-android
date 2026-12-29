@@ -14,6 +14,8 @@ skia-safe = "0.157"
 libc = "0.2"
 gbm = { version = "0.18", default-features = false }
 glutin = { version = "0.32", default-features = false, features = ["egl"] }
+yamusic-core = { path = "../../crates/core" }
+glow = "0.16"
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [build-dependencies]

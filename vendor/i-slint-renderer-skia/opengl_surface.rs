@@ -3,7 +3,7 @@
 
 // cSpell: ignore fboid multisampled renderbuffer Veri
 use std::num::NonZeroU32;
-use std::{cell::RefCell, sync::Arc};
+use std::{cell::{Cell, RefCell}, sync::Arc};
 
 use glutin::{
     config::GetGlConfig,
@@ -59,7 +59,14 @@ pub struct OpenGLSurface {
     glutin_surface: glutin::surface::Surface<glutin::surface::WindowSurface>,
     #[cfg(not(target_vendor = "apple"))]
     set_damage_region: Option<SetDamageRegion>,
+    cleaned_up: Cell<Option<std::time::Instant>>,
 }
+
+/// Skia's cache of textures and layers. Its own limit of 256 MB is for a desktop.
+const GPU_CACHE: usize = 64 << 20;
+/// GPU resources go away after this long without use.
+const UNUSED: core::time::Duration = core::time::Duration::from_secs(10);
+const CLEANUP_PERIOD: core::time::Duration = core::time::Duration::from_secs(2);
 
 /// `eglSetDamageRegionKHR` of `EGL_KHR_partial_update`.
 #[cfg(not(target_vendor = "apple"))]
@@ -79,14 +86,9 @@ fn damage_rects(
     size: PhysicalWindowSize,
 ) -> Vec<glutin::surface::Rect> {
     let (width, height) = (size.width as i32, size.height as i32);
-    let rects: Vec<_> = region
-        .iter()
-        .map(|rect| {
-            let rect = (rect.cast::<f32>() * scale_factor).round_out().cast::<i32>();
-            let (left, right) = (rect.min.x.max(0), rect.max.x.min(width));
-            let (top, bottom) = (rect.min.y.max(0), rect.max.y.min(height));
-            glutin::surface::Rect::new(left, height - bottom, (right - left).max(0), (bottom - top).max(0))
-        })
+    let rects: Vec<_> = crate::window_rects(region, scale_factor, size)
+        .into_iter()
+        .map(|[x, y, width, height]| glutin::surface::Rect::new(x, y, width, height))
         .collect();
     if rects.iter().any(|rect| rect.width >= width && rect.height >= height) {
         return Vec::new();
@@ -182,6 +184,12 @@ impl super::Surface for OpenGLSurface {
         );
         skia_canvas.restore();
         let dirty_region = result?;
+
+        // Layers and masks of screens long gone. Covers and icons are held by our own caches.
+        if self.cleaned_up.get().is_none_or(|at| at.elapsed() > CLEANUP_PERIOD) {
+            self.cleaned_up.set(Some(std::time::Instant::now()));
+            gr_context.perform_deferred_cleanup(UNUSED, None);
+        }
 
         if let Some(pre_present_callback) = pre_present_callback.borrow_mut().as_mut() {
             pre_present_callback();
@@ -316,6 +324,11 @@ impl super::Surface for OpenGLSurface {
 }
 
 impl OpenGLSurface {
+    /// Bytes in Skia's cache of GPU resources, for measurements.
+    pub fn gpu_cache_bytes(&self) -> usize {
+        self.gr_context.borrow().resource_cache_usage().resource_bytes
+    }
+
     pub fn new_with_config(
         window_handle: Arc<dyn raw_window_handle::HasWindowHandle>,
         display_handle: Arc<dyn raw_window_handle::HasDisplayHandle>,
@@ -386,6 +399,7 @@ impl OpenGLSurface {
             skia_safe::gpu::direct_contexts::make_gl(gl_interface, Some(&options)).ok_or_else(|| {
                 "Skia Renderer: Internal Error: Could not create Skia Direct Context from GL interface".to_string()
             })?;
+        gr_context.set_resource_cache_limit(GPU_CACHE);
 
         let width: i32 = size.width.try_into().map_err(|e| {
                 format!("Attempting to create window surface with width that doesn't fit into non-zero i32: {e}")
@@ -422,6 +436,7 @@ impl OpenGLSurface {
             glutin_surface,
             #[cfg(not(target_vendor = "apple"))]
             set_damage_region,
+            cleaned_up: Cell::new(None),
         })
     }
 

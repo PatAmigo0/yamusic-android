@@ -340,7 +340,7 @@ export component Sheet inherits Rectangle {
     }
 }
 
-component QualityOption inherits Rectangle {
+component Choice inherits Rectangle {
     in property <string> title;
     in property <string> text;
     in property <bool> checked;
@@ -388,23 +388,38 @@ component QualityOption inherits Rectangle {
     }
 }
 
-/// Четыре качества звука: в настройках и в шторке плеера.
-export component QualityList inherits VerticalLayout {
+struct ChoiceText {
+    title: string,
+    text: string,
+}
+
+/// Один вариант из нескольких.
+export component ChoiceList inherits VerticalLayout {
+    in property <[ChoiceText]> choices;
+    in property <int> picked;
+    callback pick(int);
     padding-left: 8px;
     padding-right: 8px;
     spacing: 4px;
     alignment: start;
-    for o[i] in [
+    for o[i] in root.choices: Choice {
+        title: o.title;
+        text: o.text;
+        checked: root.picked == i;
+        clicked => { root.pick(i); }
+    }
+}
+
+/// Четыре качества звука: в настройках и в шторке плеера.
+export component QualityList inherits ChoiceList {
+    picked: Now.quality;
+    pick(i) => { Now.set-quality(i); }
+    choices: [
         { title: "Автоматическое", text: "Звук автоматически подстраивается под текущее качество вашей сети" },
         { title: "Превосходное", text: "Музыка в lossless и других высококачественных форматах, для безлимитного интернета и хорошей акустики" },
         { title: "Оптимальное", text: "Сбалансированный звук для большинства устройств, со средним расходом трафика" },
         { title: "Экономичное", text: "Для медленного интернета, с минимальным расходом трафика" }
-    ]: QualityOption {
-        title: o.title;
-        text: o.text;
-        checked: Now.quality == i;
-        clicked => { Now.set-quality(i); }
-    }
+    ];
 }
 
 // Цвета светлой и тёмной темы, сняты с мобильного клиента.

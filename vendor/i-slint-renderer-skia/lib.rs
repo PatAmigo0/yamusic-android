@@ -22,7 +22,7 @@ use i_slint_core::graphics::rendering_metrics_collector::RenderingMetricsCollect
 use i_slint_core::graphics::{BorderRadius, SharedPixelBuffer};
 use i_slint_core::item_rendering::{ItemCache, ItemRenderer};
 use i_slint_core::item_tree::ItemTreeWeak;
-use i_slint_core::lengths::{LogicalPoint, LogicalRect, PhysicalPx, ScaleFactor};
+use i_slint_core::lengths::{LogicalPoint, LogicalRect, LogicalSize, PhysicalPx, ScaleFactor};
 use i_slint_core::partial_renderer::{DirtyRegion, PartialRenderingState};
 use i_slint_core::platform::PlatformError;
 use i_slint_core::renderer::DrawOutcome;
@@ -402,14 +402,60 @@ impl Default for DirtyRegionDebugMode {
     }
 }
 
-std::thread_local! {
-    static UNDERLAY: RefCell<Option<Box<dyn Fn() -> bool>>> = const { RefCell::new(None) };
+/// What the rendering notifier has below the scene in the frame about to be painted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Underlay {
+    /// Nothing.
+    None,
+    /// The same picture as in the last frame.
+    Still,
+    /// The picture changed between these lines, in logical pixels from the top of the window.
+    Changed { top: f32, bottom: f32 },
+    /// All of it changed.
+    Whole,
 }
 
-/// Tells whether the rendering notifier draws below the scene in the frame about to be rendered.
+std::thread_local! {
+    static UNDERLAY: RefCell<Option<Box<dyn Fn() -> Underlay>>> = const { RefCell::new(None) };
+    static UNDERLAY_REGION: RefCell<Vec<[i32; 4]>> = const { RefCell::new(Vec::new()) };
+    static WHOLE_FRAMES: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Tells what the rendering notifier draws below the scene in the frame about to be rendered.
 /// Without an answer it might draw at any time, and every frame repaints the whole window.
-pub fn set_underlay_query(query: impl Fn() -> bool + 'static) {
+///
+/// Below a transparent window the notifier paints [`underlay_region`] opaque: nobody clears it.
+pub fn set_underlay_query(query: impl Fn() -> Underlay + 'static) {
     UNDERLAY.set(Some(Box::new(query)));
+}
+
+/// For `RenderingState::BeforeRendering`: the parts of the window that this frame repaints,
+/// in pixels as `glScissor` takes them, with y from the bottom.
+pub fn underlay_region() -> Vec<[i32; 4]> {
+    UNDERLAY_REGION.with_borrow(Clone::clone)
+}
+
+/// Repaints the whole window in every frame, for drivers that lose the last one.
+pub fn set_whole_frames(whole: bool) {
+    WHOLE_FRAMES.set(whole);
+}
+
+/// The rectangles of a region in the pixels of the window, y from the bottom as in OpenGL.
+pub(crate) fn window_rects(
+    region: &DirtyRegion,
+    scale_factor: ScaleFactor,
+    size: PhysicalWindowSize,
+) -> Vec<[i32; 4]> {
+    let (width, height) = (size.width as i32, size.height as i32);
+    region
+        .iter()
+        .map(|rect| {
+            let rect = (rect.cast::<f32>() * scale_factor).round_out().cast::<i32>();
+            let (left, right) = (rect.min.x.max(0), rect.max.x.min(width));
+            let (top, bottom) = (rect.min.y.max(0), rect.max.y.min(height));
+            [left, height - bottom, (right - left).max(0), (bottom - top).max(0)]
+        })
+        .collect()
 }
 
 /// While the whole window keeps moving, as in a scroll, looking for what changed is wasted work.
@@ -481,6 +527,7 @@ pub struct SkiaRenderer {
     surface_uses_partial_rendering: Cell<bool>,
     /// The last frame was painted whole, and nobody tracked what changed.
     was_whole: Cell<bool>,
+    had_underlay: Cell<bool>,
     busy: Cell<Busy>,
     texture_cache: texture_cache::TextureCache,
     text_blobs: text_blobs::TextBlobs,
@@ -537,6 +584,7 @@ impl SkiaRenderer {
             partial_rendering_forced: std::env::var("SLINT_SKIA_PARTIAL_RENDERING").is_ok(),
             surface_uses_partial_rendering: Cell::new(false),
             was_whole: Cell::new(false),
+            had_underlay: Cell::new(false),
             busy: Default::default(),
             texture_cache: Default::default(),
             text_blobs: Default::default(),
@@ -886,11 +934,16 @@ impl SkiaRenderer {
         skia_item_renderer.text_blobs = Some(&self.text_blobs);
 
         // The snapshot of a window has no notifier to draw below it.
-        let has_underlay = invoke_rendering_notifier && self.has_underlay();
+        let underlay = if invoke_rendering_notifier { self.underlay() } else { Underlay::None };
+        let has_underlay = underlay != Underlay::None;
         let mut busy = self.busy.get();
         // Forced means every frame, for tests.
         let is_busy = busy.skips_search(std::time::Instant::now()) && !self.partial_rendering_forced;
-        let paints_whole = has_underlay || is_busy;
+        let mut paints_whole = is_busy || underlay == Underlay::Whole;
+        // A snapshot goes to another target and tells nothing about the window.
+        if invoke_rendering_notifier {
+            paints_whole |= self.had_underlay.replace(has_underlay) != has_underlay;
+        }
 
         let scale_factor = ScaleFactor::new(window_inner.scale_factor());
         let logical_window_size = i_slint_core::lengths::logical_size_from_api(
@@ -904,12 +957,16 @@ impl SkiaRenderer {
             let mut partial_renderer;
             let mut dirty_region_to_visualize = None;
 
-            if paints_whole {
-                self.was_whole.set(true);
-                let mut dirty_region_history = self.dirty_region_history.borrow_mut();
-                dirty_region_history.rotate_right(1);
-                dirty_region_history[0] = LogicalRect::from_size(logical_window_size).into();
-            } else if let Some(partial_rendering_state) = self.partial_rendering_state() {
+            if let Some(partial_rendering_state) =
+                self.partial_rendering_state().filter(|_| !paints_whole)
+            {
+                if let Underlay::Changed { top, bottom } = underlay {
+                    let band = LogicalRect::new(
+                        LogicalPoint::new(0., top),
+                        LogicalSize::new(logical_window_size.width, bottom - top),
+                    );
+                    partial_rendering_state.mark_dirty_region(band.into());
+                }
                 let starts_over = self.was_whole.take();
                 if starts_over {
                     partial_rendering_state.force_screen_refresh();
@@ -950,8 +1007,9 @@ impl SkiaRenderer {
 
                 dirty_region = partial_renderer.dirty_region.clone().into();
 
-                // A frame that starts over is whole by itself and tells nothing.
-                if !starts_over {
+                // A frame that starts over is whole by itself and tells nothing. The bounds of
+                // the underlay are known without a search.
+                if !starts_over && !matches!(underlay, Underlay::Changed { .. }) {
                     let changed: f32 = dirty_region_for_this_frame.iter().map(|b| b.area()).sum();
                     busy.changed(changed / logical_window_size.area());
                 }
@@ -981,13 +1039,26 @@ impl SkiaRenderer {
                 partial_renderer.dirty_region =
                     partial_renderer.dirty_region.round_out_to_pixels(scale_factor);
                 item_renderer = &mut partial_renderer;
+            } else {
+                self.was_whole.set(true);
+                let mut dirty_region_history = self.dirty_region_history.borrow_mut();
+                dirty_region_history.rotate_right(1);
+                dirty_region_history[0] = LogicalRect::from_size(logical_window_size).into();
             }
 
+            if let (Some(surface), Some(dirty_region)) = (surface, &dirty_region) {
+                // The driver has to know before the first command of the frame reaches it.
+                surface.set_damage_region(dirty_region, scale_factor, window.size());
+            }
+
+            let mut is_cleared = true;
             if let Some(window_item_rc) = window_inner.window_item_rc() {
                 let window_item =
                     window_item_rc.downcast::<i_slint_core::items::WindowItem>().unwrap();
                 let background = window_item.as_pin_ref().background();
-                if let Brush::SolidColor(clear_color) = background {
+                if has_underlay && background.is_transparent() {
+                    is_cleared = false;
+                } else if let Brush::SolidColor(clear_color) = background {
                     skia_canvas.clear(itemrenderer::to_skia_color(&clear_color));
                 } else {
                     // The gradient blends over what the target holds, which may be undefined.
@@ -1010,10 +1081,15 @@ impl SkiaRenderer {
                 // For the BeforeRendering rendering notifier callback it's important that this happens *after* clearing
                 // the back buffer, in order to allow the callback to provide its own rendering of the background.
                 // Skia's clear() will merely schedule a clear call, so flush right away to make it immediate.
-                if let Some(ctx) = gr_context.as_mut() {
+                if is_cleared && let Some(ctx) = gr_context.as_mut() {
                     ctx.flush(None).map_err(|err| format!("Skia renderer: {err}"))?;
                 }
 
+                let size = window.size();
+                UNDERLAY_REGION.set(match &dirty_region {
+                    Some(region) => window_rects(region, scale_factor, size),
+                    None => vec![[0, 0, size.width as i32, size.height as i32]],
+                });
                 if let Some(surface) = surface {
                     self.with_rendering_notifier(|callback| {
                         surface.with_graphics_api(&mut |api| {
@@ -1056,10 +1132,6 @@ impl SkiaRenderer {
             }
         }
 
-        if let (Some(surface), Some(dirty_region)) = (surface, &dirty_region) {
-            // Skia has only recorded the frame so far.
-            surface.set_damage_region(dirty_region, scale_factor, window.size());
-        }
         if let Some(ctx) = gr_context.as_mut() {
             ctx.flush(None).map_err(|err| format!("Skia renderer: {err}"))?;
         }
@@ -1091,13 +1163,16 @@ impl SkiaRenderer {
     fn partial_rendering_state(&self) -> Option<&PartialRenderingState> {
         // We don't know where the application might render to, so disable partial rendering.
         let enabled = (self.partial_rendering_forced || self.surface_uses_partial_rendering.get())
-            && (!self.has_rendering_notifier.get() || UNDERLAY.with_borrow(|query| query.is_some()));
+            && (!self.has_rendering_notifier.get() || UNDERLAY.with_borrow(|query| query.is_some()))
+            && !WHOLE_FRAMES.get();
         enabled.then_some(&self.partial_rendering_state)
     }
 
-    fn has_underlay(&self) -> bool {
-        self.has_rendering_notifier.get()
-            && UNDERLAY.with_borrow(|query| query.as_ref().is_none_or(|query| query()))
+    fn underlay(&self) -> Underlay {
+        if !self.has_rendering_notifier.get() {
+            return Underlay::None;
+        }
+        UNDERLAY.with_borrow(|query| query.as_ref().map_or(Underlay::Whole, |query| query()))
     }
 }
 

@@ -74,8 +74,12 @@ pub struct Config {
     pub allow_explicit: bool,
     /// Добавлять треки в конец плейлиста, а не в начало.
     pub add_to_end: bool,
-    /// Пятно «Моей волны» движется. Выключено: анимация всё время тратит процессор.
-    pub wave_motion: bool,
+    /// Движение «Моей волны»: 0 нет, 1 30 кадров в секунду, 2 60, 3 с частотой экрана.
+    pub wave_pace: u8,
+    /// Память под обложки: 0 экономно, 1 обычно, 2 больше.
+    pub cover_memory: u8,
+    /// Рисовать каждый кадр целиком, а не только изменившееся.
+    pub whole_frames: bool,
     /// Цвета приложения берутся из обоев телефона.
     pub wallpaper_colors: bool,
     /// Сколько секунд треки перетекают друг в друга; ноль — без кроссфейда.
@@ -139,7 +143,9 @@ impl Default for Config {
             update_notify_only: false,
             allow_explicit: true,
             add_to_end: false,
-            wave_motion: false,
+            wave_pace: 1,
+            cover_memory: 1,
+            whole_frames: false,
             wallpaper_colors: true,
             crossfade_secs: 0,
             crossfade_len: CROSSFADE_SECS,

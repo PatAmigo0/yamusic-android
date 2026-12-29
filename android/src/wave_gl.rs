@@ -1,14 +1,17 @@
-//! Фон «Моей волны»: шейдер рисуется под интерфейсом Slint неподвижной картинкой.
+//! Фон «Моей волны»: шейдер рисуется под интерфейсом Slint.
 //! Картинка размытая, поэтому считается в текстуре втрое меньше экрана и растягивается:
 //! пикселей в 9 раз меньше, а на глаз разницы нет. Оригинал считает каждый пиксель экрана.
+//!
+//! Пока играет музыка, пятно движется, и на экране перерисовывается только его место.
 
 use yamusic_core::api::Mood;
 use crate::mood::{self, Palette};
 use glow::HasContext;
+use i_slint_renderer_skia::Underlay;
 use slint::ComponentHandle;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use yamusic_core::config::log;
 
 /// Во сколько раз текстура волны меньше экрана по каждой стороне.
@@ -19,6 +22,52 @@ const SCENE_OFFSET_Y: f32 = -0.225;
 const TRANSITION_MS: f32 = 1000.0;
 /// Секунд времени шейдера за секунду, когда пятно движется.
 const MOTION_SPEED: f32 = 0.5;
+
+/// Шейдер волны.
+pub struct Scene {
+    pub fragment: String,
+    /// Дальше от центра, в долях высоты экрана, пятно не заходит. `None`: неизвестно.
+    pub reach: Option<f32>,
+    /// Время шейдера. Пока музыка стоит, стоит и оно: картинка неподвижна и не тратит процессор.
+    pub time: Cell<f32>,
+}
+
+impl Scene {
+    pub fn own() -> Self {
+        Scene { fragment: include_str!("wave.frag").into(), reach: Some(0.32), time: random_start().into() }
+    }
+
+    pub fn original(fragment: String) -> Self {
+        Scene { fragment, reach: None, time: random_start().into() }
+    }
+
+    /// До какой доли высоты экрана, считая сверху, что-то движется.
+    fn bottom(&self) -> f32 {
+        self.reach.map_or(1.0, |reach| (0.5 + SCENE_OFFSET_Y + reach).min(1.0))
+    }
+}
+
+/// Как часто пятно сдвигается.
+#[derive(Clone, Copy, PartialEq, Default)]
+enum Pace {
+    #[default]
+    Still,
+    PerSecond(u32),
+    /// С каждым кадром экрана.
+    Screen,
+}
+
+impl Pace {
+    /// По номеру из настроек.
+    fn of(setting: i32) -> Pace {
+        match setting {
+            1 => Pace::PerSecond(30),
+            2 => Pace::PerSecond(60),
+            3 => Pace::Screen,
+            _ => Pace::Still,
+        }
+    }
+}
 
 const VERTEX: &str = "attribute vec2 a_position;
 varying vec2 v_uv;
@@ -103,9 +152,9 @@ pub struct Wave {
     vao: Option<glow::VertexArray>,
     target: Option<Target>,
     u: Uniforms,
-    /// Без движения время шейдера стоит на месте: картинка неподвижна и не тратит CPU.
-    /// Случайная точка даёт каждому запуску свой рисунок.
-    time: f32,
+    scene: Rc<Scene>,
+    /// Размер окна и сдвиг пятна в прошлом кадре.
+    place: (u32, u32, i32),
     /// Прошлый кадр с движением: от него отсчитывается ход времени.
     last_tick: Option<Instant>,
     /// Нужно ли пересчитать текстуру волны перед блитом на экран.
@@ -118,13 +167,6 @@ pub struct Wave {
     mood: Option<Mood>,
 }
 
-/// Движется ли пятно волны.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Motion {
-    Still,
-    Moving,
-}
-
 /// Состояние GL, которое Skia держит у себя в кэше: после волны его надо вернуть как было.
 struct Saved {
     program: u32,
@@ -135,6 +177,9 @@ struct Saved {
     vao: Option<u32>,
     sampler: Option<u32>,
     viewport: [i32; 4],
+    scissor_box: [i32; 4],
+    clear_color: [f32; 4],
+    color_mask: [bool; 4],
     blend: bool,
     scissor: bool,
     depth: bool,
@@ -145,8 +190,8 @@ struct Saved {
 impl Wave {
     /// # Safety
     /// `gl` должен быть контекстом, который сейчас текущий в этом потоке.
-    pub unsafe fn new(gl: glow::Context, fragment: &str) -> Result<Wave, String> {
-        let wave = program(&gl, VERTEX, fragment)?;
+    unsafe fn new(gl: glow::Context, scene: Rc<Scene>) -> Result<Wave, String> {
+        let wave = program(&gl, VERTEX, &scene.fragment)?;
         let blit = program(&gl, VERTEX, BLIT)?;
         let quad = gl.create_buffer()?;
         let saved_buffer = gl.get_parameter_i32(glow::ARRAY_BUFFER_BINDING);
@@ -192,7 +237,8 @@ impl Wave {
             vao,
             target: None,
             u,
-            time: random_start(),
+            scene,
+            place: (0, 0, 0),
             last_tick: None,
             dirty: true,
             alpha,
@@ -219,8 +265,23 @@ impl Wave {
         true
     }
 
-    /// Идёт ли переход: только тогда нужны новые кадры.
-    pub fn animating(&self) -> bool {
+    /// Что изменится под интерфейсом в кадре. `moves`: пора сдвинуть пятно.
+    fn changes(&self, place: (u32, u32, i32), moves: bool, scale: f32) -> Underlay {
+        if self.unfinished() || self.place != place {
+            return Underlay::Whole;
+        }
+        if !moves {
+            return Underlay::Still;
+        }
+        Underlay::Changed { top: 0.0, bottom: place.1 as f32 / scale * self.scene.bottom() }
+    }
+
+    /// Картинка ещё меняется сама: появляется или переходит к цветам нового трека.
+    fn unfinished(&self) -> bool {
+        self.dirty || self.animating()
+    }
+
+    fn animating(&self) -> bool {
         let now = Instant::now();
         ![&self.mix, &self.alpha, &self.blobs].iter().all(|t| t.done(now))
     }
@@ -236,25 +297,24 @@ impl Wave {
         out
     }
 
-    /// Нарисовать кадр волны во весь экран `width`×`height` (в пикселях).
+    /// Нарисовать волну на частях окна `region`, как их берёт `glScissor`. Окно и сдвиг центра
+    /// пятна по горизонтали в `place`, в пикселях.
     ///
     /// # Safety
     /// Вызывать только из колбэка отрисовки Slint, где контекст GL текущий.
-    /// `shift` сдвигает центр пятна по горизонтали, в пикселях экрана.
-    pub unsafe fn draw(&mut self, width: u32, height: u32, shift: i32, motion: Motion) {
+    pub unsafe fn draw(&mut self, place: (u32, u32, i32), region: &[[i32; 4]], moves: bool) {
+        let (width, height, shift) = place;
         if width == 0 || height == 0 {
             return;
         }
+        self.place = place;
         let now = Instant::now();
-        match motion {
-            Motion::Moving => {
-                if let Some(last) = self.last_tick {
-                    // После паузы в отрисовке пятно не прыгает вперёд.
-                    self.time += now.duration_since(last).as_secs_f32().min(0.1) * MOTION_SPEED;
-                }
-                self.last_tick = Some(now);
+        if moves {
+            if let Some(last) = self.last_tick.replace(now) {
+                // После паузы пятно не прыгает вперёд.
+                let passed = now.duration_since(last).as_secs_f32().min(0.1) * MOTION_SPEED;
+                self.scene.time.set(self.scene.time.get() + passed);
             }
-            Motion::Still => self.last_tick = None,
         }
 
         let saved = self.save();
@@ -281,6 +341,7 @@ impl Wave {
         gl.disable(glow::DEPTH_TEST);
         gl.disable(glow::STENCIL_TEST);
         gl.disable(glow::CULL_FACE);
+        gl.color_mask(true, true, true, true);
         if let Some(vao) = self.vao {
             gl.bind_vertex_array(Some(vao));
         }
@@ -290,12 +351,18 @@ impl Wave {
 
         // Волна в маленькую текстуру: при неподвижной картинке пересчёт шейдера не нужен.
         let animating = self.animating();
-        if self.dirty || motion == Motion::Moving || animating {
+        if self.dirty || moves || animating {
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.fbo));
             gl.viewport(0, 0, tw, th);
+            if !self.dirty && !animating {
+                // Ниже пятна всё осталось прежним.
+                let moving = (th as f32 * self.scene.bottom()).ceil() as i32;
+                gl.enable(glow::SCISSOR_TEST);
+                gl.scissor(0, th - moving, tw, moving);
+            }
             gl.use_program(Some(self.wave));
             let u = &self.u;
-            gl.uniform_1_f32(u.time.as_ref(), self.time);
+            gl.uniform_1_f32(u.time.as_ref(), self.scene.time.get());
             gl.uniform_1_f32(u.alpha.as_ref(), self.alpha.get(now));
             gl.uniform_1_f32(u.blobs_alpha.as_ref(), self.blobs.get(now));
             gl.uniform_2_f32(u.size.as_ref(), tw as f32, th as f32);
@@ -323,8 +390,9 @@ impl Wave {
         }
 
         // Растянуть на экран с билинейной фильтрацией.
-        gl.bind_framebuffer(glow::FRAMEBUFFER, native(saved.framebuffer as i32).map(glow::NativeFramebuffer));
+        gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         gl.viewport(left, 0, w, h);
+        gl.enable(glow::SCISSOR_TEST);
         gl.use_program(Some(self.blit));
         gl.active_texture(glow::TEXTURE0);
         if saved.sampler.is_some() {
@@ -332,7 +400,13 @@ impl Wave {
         }
         gl.bind_texture(glow::TEXTURE_2D, Some(target.tex));
         gl.uniform_1_i32(self.blit_tex.as_ref(), 0);
-        gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+        gl.clear_color(0.0, 0.0, 0.0, 1.0);
+        for &[x, y, width, height] in region {
+            gl.scissor(x, y, width, height);
+            // Видеочип не читает из памяти то, что сейчас закрасят целиком.
+            gl.clear(glow::COLOR_BUFFER_BIT);
+            gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+        }
 
         self.restore(&saved);
     }
@@ -342,6 +416,11 @@ impl Wave {
         let int = |p| gl.get_parameter_i32(p);
         let mut viewport = [0; 4];
         gl.get_parameter_i32_slice(glow::VIEWPORT, &mut viewport);
+        let mut scissor_box = [0; 4];
+        gl.get_parameter_i32_slice(glow::SCISSOR_BOX, &mut scissor_box);
+        let mut clear_color = [0.0; 4];
+        gl.get_parameter_f32_slice(glow::COLOR_CLEAR_VALUE, &mut clear_color);
+        let color_mask = gl.get_parameter_bool_array(glow::COLOR_WRITEMASK);
         let es3 = self.vao.is_some();
         let active_texture = int(glow::ACTIVE_TEXTURE);
         gl.active_texture(glow::TEXTURE0);
@@ -354,6 +433,9 @@ impl Wave {
             vao: es3.then(|| int(glow::VERTEX_ARRAY_BINDING) as u32),
             sampler: es3.then(|| int(glow::SAMPLER_BINDING) as u32),
             viewport,
+            scissor_box,
+            clear_color,
+            color_mask,
             blend: gl.is_enabled(glow::BLEND),
             scissor: gl.is_enabled(glow::SCISSOR_TEST),
             depth: gl.is_enabled(glow::DEPTH_TEST),
@@ -386,6 +468,12 @@ impl Wave {
         gl.bind_framebuffer(glow::FRAMEBUFFER, native(s.framebuffer as i32).map(glow::NativeFramebuffer));
         let [x, y, w, h] = s.viewport;
         gl.viewport(x, y, w, h);
+        let [x, y, w, h] = s.scissor_box;
+        gl.scissor(x, y, w, h);
+        let [r, g, b, a] = s.clear_color;
+        gl.clear_color(r, g, b, a);
+        let [r, g, b, a] = s.color_mask;
+        gl.color_mask(r, g, b, a);
     }
 }
 
@@ -482,11 +570,58 @@ unsafe fn make_target(gl: &glow::Context, width: i32, height: i32) -> Result<Tar
     Ok(Target { fbo, tex, width, height })
 }
 
-/// Шейдер волны рисуется перед интерфейсом в каждом кадре, пока окно на экране.
-pub fn install_wave(ui: &crate::App, fragment: String, wave: Rc<RefCell<Option<Wave>>>) {
-    // Пока волны не видно, Slint перерисовывает только то, что изменилось.
-    let shown = ui.as_weak();
-    i_slint_renderer_skia::set_underlay_query(move || shown.upgrade().is_some_and(|ui| ui.get_wave_visible()));
+/// Когда пятну пора сдвинуться.
+#[derive(Default)]
+struct Motion {
+    pace: Cell<Pace>,
+    /// Следующий кадр сдвигает пятно.
+    due: Cell<bool>,
+    timer: slint::Timer,
+}
+
+impl Motion {
+    fn set(self: &Rc<Self>, ui: &crate::App, pace: Pace) {
+        if self.pace.replace(pace) == pace {
+            return;
+        }
+        self.timer.stop();
+        self.due.set(pace != Pace::Still);
+        ui.window().request_redraw();
+        let Pace::PerSecond(frames) = pace else { return };
+        let (weak, motion) = (ui.as_weak(), Rc::downgrade(self));
+        // Чуть раньше срока: кадр всё равно ждёт экран, а опоздавший пропускал бы целый его такт.
+        let period = Duration::from_secs(1) / frames * 9 / 10;
+        self.timer.start(slint::TimerMode::Repeated, period, move || {
+            if let Some((ui, motion)) = weak.upgrade().zip(motion.upgrade()) {
+                motion.due.set(true);
+                ui.window().request_redraw();
+            }
+        });
+    }
+}
+
+fn place(ui: &crate::App) -> (u32, u32, i32) {
+    let size = ui.window().size();
+    (size.width, size.height, (ui.get_wave_shift() * ui.window().scale_factor()).round() as i32)
+}
+
+/// Волна рисуется под интерфейсом перед каждым кадром, пока её видно.
+pub fn install_wave(ui: &crate::App, scene: Rc<Scene>, wave: Rc<RefCell<Option<Wave>>>) {
+    let motion = Rc::<Motion>::default();
+    let (weak, moves) = (ui.as_weak(), motion.clone());
+    ui.on_wave_pace_changed(move |setting| {
+        if let Some(ui) = weak.upgrade() {
+            moves.set(&ui, Pace::of(setting));
+        }
+    });
+
+    let (shown, below, moves) = (ui.as_weak(), wave.clone(), motion.clone());
+    i_slint_renderer_skia::set_underlay_query(move || {
+        let Some(ui) = shown.upgrade().filter(|ui| ui.get_wave_visible()) else { return Underlay::None };
+        let below = below.borrow();
+        below.as_ref().map_or(Underlay::None, |w| w.changes(place(&ui), moves.due.get(), ui.window().scale_factor()))
+    });
+
     let weak = ui.as_weak();
     let res = ui.window().set_rendering_notifier(move |state, api| match state {
         slint::RenderingState::RenderingSetup => {
@@ -496,7 +631,7 @@ pub fn install_wave(ui: &crate::App, fragment: String, wave: Rc<RefCell<Option<W
             };
             // SAFETY: Slint вызывает колбэк с текущим контекстом GL своего окна.
             let gl = unsafe { glow::Context::from_loader_function_cstr(|name| get_proc_address(name)) };
-            match unsafe { Wave::new(gl, &fragment) } {
+            match unsafe { Wave::new(gl, scene.clone()) } {
                 Ok(w) => {
                     *wave.borrow_mut() = Some(w);
                     // На паузе плеер не опрашивают: цвета трека новой сцене надо передать самим.
@@ -512,15 +647,13 @@ pub fn install_wave(ui: &crate::App, fragment: String, wave: Rc<RefCell<Option<W
         }
         slint::RenderingState::BeforeRendering => {
             let Some(ui) = weak.upgrade() else { return };
-            if !ui.get_wave_visible() {
-                return;
-            }
             if let Some(w) = wave.borrow_mut().as_mut() {
-                let size = ui.window().size();
-                let shift = (ui.get_wave_shift() * ui.window().scale_factor()).round() as i32;
-                let motion = if ui.get_wave_moving() { Motion::Moving } else { Motion::Still };
-                unsafe { w.draw(size.width, size.height, shift, motion) };
-                if w.animating() || motion == Motion::Moving {
+                let region = i_slint_renderer_skia::underlay_region();
+                // SAFETY: в этом состоянии контекст GL окна текущий.
+                unsafe { w.draw(place(&ui), &region, motion.due.take()) };
+                let each_frame = motion.pace.get() == Pace::Screen;
+                motion.due.set(each_frame);
+                if w.unfinished() || each_frame {
                     ui.window().request_redraw();
                 }
             }
@@ -531,4 +664,11 @@ pub fn install_wave(ui: &crate::App, fragment: String, wave: Rc<RefCell<Option<W
     if let Err(e) = res {
         log(format!("волна: {e:?}"));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn only_the_own_scene_is_known_to_end_above_the_cards() {
+    assert!((Scene::own().bottom() - 0.595).abs() < 1e-6);
+    assert_eq!(Scene::original(String::new()).bottom(), 1.0);
 }
