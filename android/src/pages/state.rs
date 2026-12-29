@@ -40,6 +40,8 @@ pub(super) struct St {
     pub(super) heard: (String, Source),
     /// Лайки альбомов и плейлистов, на которые сервер ещё не ответил.
     pub(super) likes: Edits<Key, bool>,
+    /// То же для треков из меню: нравится и не нравится.
+    pub(super) track_marks: Edits<String, (bool, bool)>,
 }
 
 thread_local! {

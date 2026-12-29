@@ -64,34 +64,7 @@ pub(super) fn menu_action(n: i32) {
             player.send(Cmd::Wave(Source::Seed { station: format!("track:{}", t.id), header: "Моя волна по треку".into(), title: t.title.clone() }));
             player.send(Cmd::Resume);
         }
-        1 => {
-            let was = (player.is_liked(&t.id), player.is_disliked(&t.id));
-            let (liked, session) = (!was.0, Session::now());
-            // Меню остаётся открытым: отказ сервера должен быть виден и в нём.
-            let done = move |t: &Track, _: bool, res: &api::Res<()>| {
-                let id = t.id.clone();
-                if res.is_err() {
-                    session.post(move || {
-                        with(|s| {
-                            if let Some(ui) = s.ui.upgrade().filter(|_| s.menu_track.as_ref().is_some_and(|t| t.id == id)) {
-                                let pages = ui.global::<Pages>();
-                                pages.set_menu_liked(was.0);
-                                pages.set_menu_disliked(was.1);
-                            }
-                        });
-                    });
-                }
-            };
-            player.send(Cmd::LikeTrack(t, Some(Box::new(done))));
-            with(|s| {
-                if let Some(ui) = s.ui.upgrade() {
-                    let pages = ui.global::<Pages>();
-                    pages.set_menu_liked(liked);
-                    // Лайк снимает «Не нравится».
-                    pages.set_menu_disliked(pages.get_menu_disliked() && !liked);
-                }
-            });
-        }
+        1 => like_from_menu(t, &player),
         2 | 3 => player.send(Cmd::Enqueue { tracks: vec![t], next: n == 2 }),
         4 => sys::share(&crate::track_link(&t)),
         6 => {
@@ -107,6 +80,43 @@ pub(super) fn menu_action(n: i32) {
         }
         10 => about(&t),
         _ => {}
+    }
+}
+
+/// Меню остаётся открытым: отказ сервера должен быть виден и в нём.
+fn like_from_menu(t: Track, player: &Player) {
+    let id = t.id.clone();
+    let Some((number, marks)) = with(|s| {
+        // Плеер мог ещё не дойти до прошлого тапа, а на экране он уже есть.
+        let was = s.track_marks.shown(&id).unwrap_or_else(|| (player.is_liked(&id), player.is_disliked(&id)));
+        // Лайк снимает «Не нравится».
+        let marks = (!was.0, was.1 && was.0);
+        s.show_menu_marks(&id, marks);
+        (s.track_marks.start(&id, was, marks), marks)
+    }) else {
+        return;
+    };
+    let session = Session::now();
+    let done = move |_: &Track, _: bool, res: &api::Res<()>| {
+        let accepted = res.is_ok();
+        session.post(move || {
+            with(|s| {
+                if let Some(saved) = s.track_marks.finish(&id, number, marks, accepted) {
+                    s.show_menu_marks(&id, saved);
+                }
+            });
+        });
+    };
+    player.send(Cmd::LikeTrack(t, Some(Box::new(done))));
+}
+
+impl St {
+    /// Отметки трека `id` в меню, если оно открыто на нём.
+    fn show_menu_marks(&self, id: &str, (liked, disliked): (bool, bool)) {
+        let Some(ui) = self.ui.upgrade().filter(|_| self.menu_track.as_ref().is_some_and(|t| t.id == id)) else { return };
+        let pages = ui.global::<Pages>();
+        pages.set_menu_liked(liked);
+        pages.set_menu_disliked(disliked);
     }
 }
 

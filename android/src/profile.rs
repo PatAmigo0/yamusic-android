@@ -11,6 +11,7 @@ use std::time::Duration;
 use yamusic_core::api::{self, Api};
 use yamusic_core::audio::eq;
 use yamusic_core::config::{log, Config};
+use yamusic_core::data::edits::Edits;
 use yamusic_core::player::{Cmd, Player};
 use yamusic_core::update::{self, AppInfo};
 
@@ -29,6 +30,8 @@ const SUPPORT_CHAT: &str =
 thread_local! {
     static API: RefCell<Option<Arc<Api>>> = const { RefCell::new(None) };
     static RELEASE_PAGE: RefCell<String> = const { RefCell::new(String::new()) };
+    /// «Меньше ИИ», о котором сервер ещё не ответил.
+    static LESS_AI: RefCell<Edits<(), bool>> = RefCell::default();
 }
 
 /// Картинки тем из APK оригинала.
@@ -122,15 +125,15 @@ pub fn bind(ui: &App, player: &Player) {
         let on = ui.global::<Prof>().get_less_ai();
         api::LESS_AI.store(on, Relaxed);
         let Some(api) = API.with(|a| a.borrow().clone()) else { return };
+        let number = LESS_AI.with(|e| e.borrow_mut().start(&(), !on, on));
         let (weak, session) = (ui.as_weak(), Session::now());
         crate::session::in_order(move || {
-            let Err(e) = api.set_account_setting("aiContentReductionEnabled", if on { "true" } else { "false" }) else { return };
-            log(format!("меньше ИИ: {e}"));
+            let sent = api.set_account_setting("aiContentReductionEnabled", if on { "true" } else { "false" });
+            let accepted = sent.inspect_err(|e| log(format!("меньше ИИ: {e}"))).is_ok();
             session.post(move || {
-                // Переключили ещё раз: решит ответ на последний запрос.
-                let Some(ui) = weak.upgrade().filter(|ui| ui.global::<Prof>().get_less_ai() == on) else { return };
-                api::LESS_AI.store(!on, Relaxed);
-                ui.global::<Prof>().set_less_ai(!on);
+                let back = LESS_AI.with(|e| e.borrow_mut().finish(&(), number, on, accepted));
+                let Some((ui, saved)) = weak.upgrade().zip(back) else { return };
+                show_less_ai(&ui, saved);
                 crate::toast("Настройка не сохранилась");
             });
         });
@@ -230,9 +233,10 @@ pub fn start(ui: &App, api: Arc<Api>) {
                 if let Some(login) = login {
                     p.set_login(login.into());
                 }
-                if let Some(on) = settings.and_then(|v| v.get("aiContentReductionEnabled").and_then(|b| b.as_bool())) {
-                    api::LESS_AI.store(on, Relaxed);
-                    p.set_less_ai(on);
+                let on = settings.and_then(|v| v.get("aiContentReductionEnabled").and_then(|b| b.as_bool()));
+                // Переключатель уже тронули: ответ, запрошенный раньше, его не отменяет.
+                if let Some(on) = on.filter(|_| LESS_AI.with(|e| e.borrow().shown(&()).is_none())) {
+                    show_less_ai(&ui, on);
                 }
                 if let Some((name, avatar)) = about {
                     p.set_name(name.into());
@@ -256,6 +260,11 @@ fn show_avatar(ui: &App, url: Option<String>, session: Session) {
     });
 }
 
+fn show_less_ai(ui: &App, on: bool) {
+    api::LESS_AI.store(on, Relaxed);
+    ui.global::<Prof>().set_less_ai(on);
+}
+
 /// Забыть аккаунт: профиль пустой до следующего входа.
 pub fn clear(ui: &App) {
     API.with(|a| *a.borrow_mut() = None);
@@ -264,8 +273,8 @@ pub fn clear(ui: &App) {
     p.set_name("".into());
     p.set_login("".into());
     p.set_avatar(Image::default());
-    p.set_less_ai(false);
-    api::LESS_AI.store(false, Relaxed);
+    LESS_AI.with(|e| *e.borrow_mut() = Edits::default());
+    show_less_ai(ui, false);
 }
 
 /// Тема экрана; «Как в системе» меняется и на ходу.

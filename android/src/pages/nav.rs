@@ -27,6 +27,7 @@ pub fn start(ui: &App, api: Arc<Api>, player: Player) {
             menu_track: None,
             heard: Default::default(),
             likes: Edits::default(),
+            track_marks: Edits::default(),
         })
     });
     ui.on_tab_clicked(tab);
@@ -138,9 +139,6 @@ pub(super) fn push(key: Key) {
 
 pub(super) fn back() {
     with(|s| {
-        if let Some(ui) = s.ui.upgrade() {
-            ui.invoke_refocus();
-        }
         IMAGES.with(|images| images.cancel_pending());
         if s.stack.len() > 1 {
             s.stack.pop();

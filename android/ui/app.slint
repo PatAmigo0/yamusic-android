@@ -856,9 +856,12 @@ export component App inherits EdgeSwipeGuard {
             back.focus();
         }
     }
-    forward-focus: back;
-
-    public function refocus() {
-        back.focus();
+    // Поле поиска уходит с экрана вместе с фокусом: без него «Назад» закрыла бы приложение.
+    property <bool> searching: root.logged-in && Pages.shown && Pages.page.search;
+    changed searching => {
+        if !self.searching {
+            back.focus();
+        }
     }
+    forward-focus: back;
 }

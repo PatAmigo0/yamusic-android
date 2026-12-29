@@ -54,7 +54,7 @@ pub(super) fn load_playlists(s: &mut State) {
         session.post(move || {
             with(|s| match res {
                 // После добавления в плейлист список просят снова: старый ответ мог опоздать.
-                Ok(_) if s.playlists_seq != seq => {}
+                _ if s.playlists_seq != seq => {}
                 Ok(list) => s.set_playlists(list),
                 Err(e) => {
                     log(format!("плейлисты: {e}"));
