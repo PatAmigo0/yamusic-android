@@ -355,6 +355,24 @@ impl DirtyRegion {
         ret
     }
 
+    /// Expand each rectangle to the physical pixels it touches at the given scale factor.
+    ///
+    /// A renderer that repaints whole pixels must cull items against this region,
+    /// because an item next to the original region can share a pixel with it.
+    /// Compute the pixels to repaint from the original region:
+    /// scaling the result again can end just past a pixel boundary.
+    #[must_use]
+    pub fn round_out_to_pixels(&self, factor: ScaleFactor) -> Self {
+        let mut rounded = Self::default();
+        for r in self.iter() {
+            let r = (r.cast::<f32>() * factor).round_out() / factor;
+            #[cfg(slint_int_coord)]
+            let r = r.round_out();
+            rounded.add_box(r.cast());
+        }
+        rounded
+    }
+
     fn draw_intersects(&self, clipped_geom: LogicalRect) -> bool {
         let b = clipped_geom.to_box2d();
         self.iter().any(|r| r.intersects(&b))
@@ -928,6 +946,7 @@ pub struct PartialRenderingState {
     force_dirty: RefCell<DirtyRegion>,
     /// Force a redraw in the next frame, no matter what's dirty. Use only as a last resort.
     force_screen_refresh: Cell<bool>,
+    last_scale_factor: Cell<f32>,
 }
 
 impl PartialRenderingState {
@@ -966,7 +985,9 @@ impl PartialRenderingState {
         partial_renderer.dirty_region =
             partial_renderer.dirty_region.union(&self.force_dirty.take());
 
-        if self.force_screen_refresh.take() {
+        let scale_factor = partial_renderer.scale_factor().get();
+        let scale_factor_changed = self.last_scale_factor.replace(scale_factor) != scale_factor;
+        if self.force_screen_refresh.take() || scale_factor_changed {
             partial_renderer.dirty_region = screen_region.into();
         }
 

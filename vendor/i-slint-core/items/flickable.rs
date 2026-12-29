@@ -486,7 +486,7 @@ pub(super) const DISTANCE_THRESHOLD: LogicalLength = LogicalLength::new(10 as _)
 /// Time required before we stop caring about child event if the mouse hasn't been moved
 pub(super) const DURATION_THRESHOLD: Duration = Duration::from_millis(500);
 /// The delay to which press are forwarded to the inner item
-pub(super) const FORWARD_DELAY: Duration = Duration::from_millis(100);
+pub(super) const FORWARD_DELAY: Duration = Duration::from_millis(50);
 /// Duration to filter scroll events from children after receiving a scroll event
 /// Note: This needs to be rather long, as that makes it more intuitive when scrolling with the
 /// mouse in concrete steps.

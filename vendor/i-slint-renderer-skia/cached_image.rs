@@ -138,7 +138,7 @@ fn skia_cached_image(storage: &vtable::VRc<OpaqueImageVTable>) -> Option<skia_sa
     vtable::VRc::borrow(storage).downcast::<SkiaCachedImage>().map(|x| x.image.clone())
 }
 
-fn image_buffer_to_skia_image(buffer: &SharedImageBuffer) -> Option<skia_safe::Image> {
+pub(crate) fn image_buffer_to_skia_image(buffer: &SharedImageBuffer) -> Option<skia_safe::Image> {
     // Report fully opaque images as such to Skia. This allows Skia to skip
     // reading destination pixels back when blending, which is particularly
     // important for the software renderer when it renders directly into

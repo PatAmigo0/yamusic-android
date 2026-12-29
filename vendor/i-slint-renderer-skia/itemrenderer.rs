@@ -79,12 +79,17 @@ impl CutCorners {
     }
 }
 
+struct SavedState {
+    state: RenderState,
+    canvas_save_count: usize,
+}
+
 pub struct SkiaItemRenderer<'a> {
     pub canvas: &'a skia_safe::Canvas,
     pub scale_factor: ScaleFactor,
     pub window: &'a i_slint_core::api::Window,
     surface: Option<&'a dyn crate::Surface>,
-    state_stack: Vec<RenderState>,
+    state_stack: Vec<SavedState>,
     current_state: RenderState,
     cut_corners: Vec<CutCorners>,
     image_cache: &'a ItemCache<Option<skia_safe::Image>>,
@@ -92,6 +97,8 @@ pub struct SkiaItemRenderer<'a> {
     path_cache: &'a ItemCache<Option<(Vector2D<f32, PhysicalPx>, skia_safe::Path)>>,
     text_layout_cache: &'a sharedparley::TextLayoutCache,
     box_shadow_cache: &'a SkiaBoxShadowCache,
+    pub(crate) texture_cache: Option<&'a crate::texture_cache::TextureCache>,
+    pub(crate) text_blobs: Option<&'a crate::text_blobs::TextBlobs>,
 }
 
 impl<'a> SkiaItemRenderer<'a> {
@@ -144,6 +151,8 @@ impl<'a> SkiaItemRenderer<'a> {
             path_cache,
             text_layout_cache,
             box_shadow_cache,
+            texture_cache: None,
+            text_blobs: None,
         }
     }
 
@@ -487,6 +496,20 @@ impl<'a> SkiaItemRenderer<'a> {
             item_rc,
             || {
                 let image = item.source();
+                // Pictures made from pixels have no key in Slint's own image cache.
+                if let i_slint_core::ImageInner::EmbeddedImage {
+                    buffer,
+                    cache_key: i_slint_core::graphics::ImageCacheKey::Invalid,
+                } = <&i_slint_core::ImageInner>::from(&image)
+                    && let Some(texture_cache) = self.texture_cache
+                    && self.canvas.direct_context().is_some()
+                    && item.colorize().is_transparent()
+                {
+                    return texture_cache.get_or_insert(buffer, || {
+                        super::cached_image::image_buffer_to_skia_image(buffer)
+                            .map(|image| self.upload(image))
+                    });
+                }
                 super::cached_image::as_skia_image(
                     image,
                     &|| item.target_size(),
@@ -678,6 +701,18 @@ impl<'a> SkiaItemRenderer<'a> {
             corners.before = before;
             self.cut_corners.push(corners);
         }
+        true
+    }
+
+    /// Clip to the whole pixels that the content of a plain rectangle is aligned to. Smoothing its
+    /// edge leaves a seam next to it, which differs when only a part of the window is repainted.
+    fn clip_to_pixels(&self, shape: &skia_safe::RRect) -> bool {
+        if !shape.is_rect() {
+            return false;
+        }
+        let Some(origin) = self.translation_origin() else { return false };
+        let aligned = skia_safe::Point::new(origin.x.round(), origin.y.round());
+        self.canvas.clip_rect(shape.rect().with_offset(aligned - origin), None, false);
         true
     }
 
@@ -1068,7 +1103,7 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
         self.current_state.clip = None;
         let rounded_rect =
             to_skia_rrect(&(rect * self.scale_factor), &(radius * self.scale_factor));
-        if !self.clip_with_corners(&rounded_rect) {
+        if !self.clip_with_corners(&rounded_rect) && !self.clip_to_pixels(&rounded_rect) {
             self.canvas.clip_rrect(rounded_rect, None, true);
         }
         self.canvas.local_clip_bounds().is_some()
@@ -1122,8 +1157,8 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
     }
 
     fn save_state(&mut self) {
-        self.canvas.save();
-        self.state_stack.push(self.current_state);
+        let canvas_save_count = self.canvas.save();
+        self.state_stack.push(SavedState { state: self.current_state, canvas_save_count });
     }
 
     fn restore_state(&mut self) {
@@ -1139,8 +1174,10 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
                 }
             });
         }
-        self.current_state = self.state_stack.pop().unwrap();
-        self.canvas.restore();
+        let saved = self.state_stack.pop().unwrap();
+        debug_assert!(self.canvas.save_count() > saved.canvas_save_count);
+        self.current_state = saved.state;
+        self.canvas.restore_to_count(saved.canvas_save_count);
     }
 
     fn scale_factor(&self) -> ScaleFactor {
@@ -1235,26 +1272,13 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
                 paint.set_alpha_f(opacity);
                 paint
             };
+            // `restore_state` closes the layer after the children.
             self.canvas.save_layer(&layer.paint(&paint));
-            self.state_stack.push(self.current_state);
             self.current_state.alpha = 1.0;
-
-            let window_adapter = WindowInner::from_pub(self.window).window_adapter();
-
-            i_slint_core::item_rendering::render_item_children(
-                self,
-                item_rc.item_tree(),
-                item_rc.index() as isize,
-                &window_adapter,
-            );
-
-            self.current_state = self.state_stack.pop().unwrap();
-            self.canvas.restore();
-            RenderingResult::ContinueRenderingWithoutChildren
         } else {
             self.apply_opacity(opacity);
-            RenderingResult::ContinueRenderingChildren
         }
+        RenderingResult::ContinueRenderingChildren
     }
 
     fn visit_layer(
@@ -1313,6 +1337,8 @@ impl<'a> LayerRenderer<'a> for SkiaItemRenderer<'a> {
             self.text_layout_cache,
             self.box_shadow_cache,
         );
+        sub_renderer.texture_cache = self.texture_cache;
+        sub_renderer.text_blobs = self.text_blobs;
         sub_renderer.translate(-bounding_rect.origin.to_vector());
 
         i_slint_core::item_rendering::render_item_children(
@@ -1403,6 +1429,12 @@ impl GlyphRenderer for SkiaItemRenderer<'_> {
         else {
             return;
         };
+        let mut style = crate::text_blobs::Style {
+            typeface: type_face.unique_id(),
+            size: font_size.get(),
+            skew: 0.,
+            embolden: synthesis.embolden(),
+        };
         let mut font = skia_safe::Font::from_typeface(type_face, font_size.get());
         font.set_subpixel(true);
         // The typeface itself is cached (keyed on blob + variation settings, not synthesis), so
@@ -1414,7 +1446,8 @@ impl GlyphRenderer for SkiaItemRenderer<'_> {
         if let Some(skew_degrees) = synthesis.skew() {
             // Skia skews text left/right relative to the y-axis; a negative skew leans glyphs
             // to the right, matching the forward lean of real italic/oblique faces.
-            font.set_skew_x(-skew_degrees.to_radians().tan());
+            style.skew = -skew_degrees.to_radians().tan();
+            font.set_skew_x(style.skew);
         }
 
         std::thread_local! {
@@ -1427,6 +1460,12 @@ impl GlyphRenderer for SkiaItemRenderer<'_> {
             for g in glyphs_it {
                 ids.push(g.id as skia_safe::GlyphId);
                 positions.push(skia_safe::Point::new(g.x, g.y + y_offset.get()));
+            }
+            if let Some(blob) =
+                self.text_blobs.and_then(|blobs| blobs.get(style, &font, ids, positions))
+            {
+                self.canvas.draw_text_blob(&blob, skia_safe::Point::default(), &brush);
+                return;
             }
             self.canvas.draw_glyphs_at(
                 ids,

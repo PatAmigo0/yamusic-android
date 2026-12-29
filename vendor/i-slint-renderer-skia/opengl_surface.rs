@@ -14,6 +14,7 @@ use glutin::{
 };
 use i_slint_core::api::{GraphicsAPI, PhysicalSize as PhysicalWindowSize, Window};
 use i_slint_core::graphics::{BorrowedOpenGLTexture, RequestedGraphicsAPI, RequestedOpenGLVersion};
+use i_slint_core::lengths::ScaleFactor;
 use i_slint_core::partial_renderer::DirtyRegion;
 use i_slint_core::platform::PlatformError;
 use i_slint_core::renderer::DrawOutcome;
@@ -56,6 +57,47 @@ pub struct OpenGLSurface {
     gr_context: RefCell<skia_safe::gpu::DirectContext>,
     glutin_context: GlutinContext,
     glutin_surface: glutin::surface::Surface<glutin::surface::WindowSurface>,
+    #[cfg(not(target_vendor = "apple"))]
+    set_damage_region: Option<SetDamageRegion>,
+}
+
+/// `eglSetDamageRegionKHR` of `EGL_KHR_partial_update`.
+#[cfg(not(target_vendor = "apple"))]
+type SetDamageRegion = unsafe extern "system" fn(
+    display: *const core::ffi::c_void,
+    surface: *const core::ffi::c_void,
+    rects: *const i32,
+    count: i32,
+) -> u32;
+
+/// The region in pixels from the bottom left corner. Empty when that's the whole window: EGL
+/// takes no rectangles for all of it.
+#[cfg(not(target_vendor = "apple"))]
+fn damage_rects(
+    region: &DirtyRegion,
+    scale_factor: ScaleFactor,
+    size: PhysicalWindowSize,
+) -> Vec<glutin::surface::Rect> {
+    let (width, height) = (size.width as i32, size.height as i32);
+    let rects: Vec<_> = region
+        .iter()
+        .map(|rect| {
+            let rect = (rect.cast::<f32>() * scale_factor).round_out().cast::<i32>();
+            let (left, right) = (rect.min.x.max(0), rect.max.x.min(width));
+            let (top, bottom) = (rect.min.y.max(0), rect.max.y.min(height));
+            glutin::surface::Rect::new(left, height - bottom, (right - left).max(0), (bottom - top).max(0))
+        })
+        .collect();
+    if rects.iter().any(|rect| rect.width >= width && rect.height >= height) {
+        return Vec::new();
+    }
+    rects
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn egl_extension(surface: &glutin::surface::Surface<WindowSurface>, name: &str) -> bool {
+    matches!(surface, glutin::surface::Surface::Egl(surface)
+        if glutin::display::GetDisplayExtensions::extensions(&surface.display()).contains(name))
 }
 
 impl super::Surface for OpenGLSurface {
@@ -98,7 +140,7 @@ impl super::Surface for OpenGLSurface {
 
     fn render(
         &self,
-        _window: &Window,
+        window: &Window,
         size: PhysicalWindowSize,
         callback: &dyn Fn(
             &skia_safe::Canvas,
@@ -139,10 +181,27 @@ impl super::Surface for OpenGLSurface {
             u8::try_from(self.glutin_surface.buffer_age()).unwrap_or_default(),
         );
         skia_canvas.restore();
-        result?;
+        let dirty_region = result?;
 
         if let Some(pre_present_callback) = pre_present_callback.borrow_mut().as_mut() {
             pre_present_callback();
+        }
+
+        // The compositor redraws only what changed as well.
+        #[cfg(not(target_vendor = "apple"))]
+        if let (
+            Some(dirty_region),
+            glutin::surface::Surface::Egl(egl_surface),
+            glutin::context::PossiblyCurrentContext::Egl(egl_context),
+        ) = (&dirty_region, &self.glutin_surface, &**current_context)
+        {
+            let rects =
+                damage_rects(dirty_region, ScaleFactor::new(window.scale_factor()), size);
+            if !rects.is_empty()
+                && egl_surface.swap_buffers_with_damage(egl_context, &rects).is_ok()
+            {
+                return Ok(DrawOutcome::Success);
+            }
         }
 
         self.glutin_surface.swap_buffers(current_context).map(|_| DrawOutcome::Success).map_err(
@@ -160,6 +219,39 @@ impl super::Surface for OpenGLSurface {
         }
 
         Ok(())
+    }
+
+    // glutin has no EGL on Apple platforms, and reports no buffer age on WGL.
+    #[cfg(not(target_vendor = "apple"))]
+    fn use_partial_rendering(&self) -> bool {
+        egl_extension(&self.glutin_surface, "EGL_EXT_buffer_age")
+    }
+
+    /// Without this a tiled GPU loads the whole buffer to repaint a corner of it.
+    #[cfg(not(target_vendor = "apple"))]
+    fn set_damage_region(
+        &self,
+        region: &DirtyRegion,
+        scale_factor: ScaleFactor,
+        size: PhysicalWindowSize,
+    ) {
+        use glutin::display::{AsRawDisplay, RawDisplay};
+        use glutin::surface::{AsRawSurface, RawSurface};
+        let Some(set_damage_region) = self.set_damage_region else { return };
+        let rects = damage_rects(region, scale_factor, size);
+        if rects.is_empty() {
+            return;
+        }
+        let rects: Vec<i32> =
+            rects.iter().flat_map(|rect| [rect.x, rect.y, rect.width, rect.height]).collect();
+        #[allow(irrefutable_let_patterns)]
+        if let (RawDisplay::Egl(display), RawSurface::Egl(surface)) =
+            (self.glutin_context.display().raw_display(), self.glutin_surface.raw_surface())
+        {
+            // SAFETY: both handles live as long as `self`, and the list holds four numbers per
+            // rectangle, as the extension that provides the function asks for.
+            unsafe { set_damage_region(display, surface, rects.as_ptr(), rects.len() as i32 / 4) };
+        }
     }
 
     fn bits_per_pixel(&self) -> Result<u8, PlatformError> {
@@ -313,12 +405,23 @@ impl OpenGLSurface {
         )?
         .into();
 
+        #[cfg(not(target_vendor = "apple"))]
+        let set_damage_region = egl_extension(&glutin_surface, "EGL_KHR_partial_update")
+            .then(|| current_glutin_context.display().get_proc_address(c"eglSetDamageRegionKHR"))
+            .filter(|address| !address.is_null())
+            // SAFETY: the display has the extension, so this is its function.
+            .map(|address| unsafe {
+                core::mem::transmute::<*const core::ffi::c_void, SetDamageRegion>(address)
+            });
+
         Ok(Self {
             fb_info,
             surface,
             gr_context: RefCell::new(gr_context),
             glutin_context: GlutinContext::new(current_glutin_context),
             glutin_surface,
+            #[cfg(not(target_vendor = "apple"))]
+            set_damage_region,
         })
     }
 

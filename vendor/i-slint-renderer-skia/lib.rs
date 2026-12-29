@@ -38,6 +38,8 @@ type PhysicalBorderRadius = BorderRadius<f32, PhysicalPx>;
 mod cached_image;
 mod font_cache;
 mod itemrenderer;
+mod text_blobs;
+mod texture_cache;
 
 #[cfg(skia_backend_software)]
 pub mod software_surface;
@@ -400,15 +402,45 @@ impl Default for DirtyRegionDebugMode {
     }
 }
 
-fn create_partial_renderer_state(
-    maybe_surface: Option<&dyn Surface>,
-) -> Option<PartialRenderingState> {
-    maybe_surface
-        .map_or_else(
-            || std::env::var("SLINT_SKIA_PARTIAL_RENDERING").as_deref().is_ok(),
-            |surface| surface.use_partial_rendering(),
-        )
-        .then(PartialRenderingState::default)
+std::thread_local! {
+    static UNDERLAY: RefCell<Option<Box<dyn Fn() -> bool>>> = const { RefCell::new(None) };
+}
+
+/// Tells whether the rendering notifier draws below the scene in the frame about to be rendered.
+/// Without an answer it might draw at any time, and every frame repaints the whole window.
+pub fn set_underlay_query(query: impl Fn() -> bool + 'static) {
+    UNDERLAY.set(Some(Box::new(query)));
+}
+
+/// While the whole window keeps moving, as in a scroll, looking for what changed is wasted work.
+#[derive(Clone, Copy, Default)]
+struct Busy {
+    /// So many frames are painted whole before the next look.
+    whole_frames: u8,
+    last_frame: Option<std::time::Instant>,
+}
+
+impl Busy {
+    const FRAMES: u8 = 30;
+    /// A longer break ends the movement.
+    const BREAK: core::time::Duration = core::time::Duration::from_millis(50);
+
+    fn skips_search(&mut self, now: std::time::Instant) -> bool {
+        let paused = self.last_frame.replace(now).is_none_or(|last| now - last > Self::BREAK);
+        if paused {
+            self.whole_frames = 0;
+        }
+        let skips = self.whole_frames > 0;
+        self.whole_frames = self.whole_frames.saturating_sub(1);
+        skips
+    }
+
+    /// `share`: the part of the window that this frame had to repaint.
+    fn changed(&mut self, share: f32) {
+        if share > 0.6 {
+            self.whole_frames = Self::FRAMES;
+        }
+    }
 }
 
 #[derive(Default)]
@@ -444,10 +476,18 @@ pub struct SkiaRenderer {
     surface: RefCell<Option<Box<dyn Surface>>>,
     surface_factory: SurfaceFactoryFn,
     pre_present_callback: RefCell<Option<Box<dyn FnMut()>>>,
-    partial_rendering_state: Option<PartialRenderingState>,
+    partial_rendering_state: PartialRenderingState,
+    partial_rendering_forced: bool,
+    surface_uses_partial_rendering: Cell<bool>,
+    /// The last frame was painted whole, and nobody tracked what changed.
+    was_whole: Cell<bool>,
+    busy: Cell<Busy>,
+    texture_cache: texture_cache::TextureCache,
+    text_blobs: text_blobs::TextBlobs,
     dirty_region_debug_mode: DirtyRegionDebugMode,
-    /// Tracking dirty regions indexed by buffer age - 1. More than 3 back buffers aren't supported, but also unlikely to happen.
-    dirty_region_history: RefCell<[DirtyRegion; 3]>,
+    /// The dirty regions of the last frames, most recent first.
+    /// A buffer of age n misses the first n - 1, so ages above 5 get a full repaint.
+    dirty_region_history: RefCell<[DirtyRegion; 5]>,
     shared_context: SkiaSharedContext,
 }
 
@@ -478,7 +518,6 @@ impl SkiaRenderer {
     fn new_with_surface_factory(
         context: &SkiaSharedContext,
         surface_factory: SurfaceFactoryFn,
-        partial_rendering_state: Option<PartialRenderingState>,
     ) -> Self {
         Self {
             maybe_window_adapter: Default::default(),
@@ -494,7 +533,13 @@ impl SkiaRenderer {
             surface: Default::default(),
             surface_factory,
             pre_present_callback: Default::default(),
-            partial_rendering_state,
+            partial_rendering_state: Default::default(),
+            partial_rendering_forced: std::env::var("SLINT_SKIA_PARTIAL_RENDERING").is_ok(),
+            surface_uses_partial_rendering: Cell::new(false),
+            was_whole: Cell::new(false),
+            busy: Default::default(),
+            texture_cache: Default::default(),
+            text_blobs: Default::default(),
             dirty_region_debug_mode: Default::default(),
             dirty_region_history: Default::default(),
             shared_context: context.clone(),
@@ -506,7 +551,6 @@ impl SkiaRenderer {
         Self::new_with_surface_factory(
             context,
             create_default_surface,
-            create_partial_renderer_state(None),
         )
     }
 
@@ -516,7 +560,6 @@ impl SkiaRenderer {
         Self::new_with_surface_factory(
             context,
             surface_factory::<software_surface::SoftwareSurface>,
-            PartialRenderingState::default().into(),
         )
     }
 
@@ -526,7 +569,6 @@ impl SkiaRenderer {
         Self::new_with_surface_factory(
             context,
             surface_factory::<opengl_surface::OpenGLSurface>,
-            create_partial_renderer_state(None),
         )
     }
 
@@ -536,7 +578,6 @@ impl SkiaRenderer {
         Self::new_with_surface_factory(
             context,
             metal_wgpu_surface_factory,
-            create_partial_renderer_state(None),
         )
     }
 
@@ -546,7 +587,6 @@ impl SkiaRenderer {
         Self::new_with_surface_factory(
             context,
             vulkan_wgpu_surface_factory,
-            create_partial_renderer_state(None),
         )
     }
 
@@ -556,7 +596,6 @@ impl SkiaRenderer {
         Self::new_with_surface_factory(
             context,
             direct3d_wgpu_surface_factory,
-            create_partial_renderer_state(None),
         )
     }
 
@@ -566,7 +605,6 @@ impl SkiaRenderer {
         Self::new_with_surface_factory(
             context,
             surface_factory::<wgpu_30_surface::WGPUSurface>,
-            create_partial_renderer_state(None),
         )
     }
 
@@ -576,7 +614,6 @@ impl SkiaRenderer {
         Self::new_with_surface_factory(
             context,
             surface_factory::<wgpu_29_surface::WGPUSurface>,
-            create_partial_renderer_state(None),
         )
     }
 
@@ -604,10 +641,8 @@ impl SkiaRenderer {
             |_, _, _, _, _, _| {
                 Err("Skia renderer constructed with surface does not support dynamic surface re-creation".into())
             },
-            create_partial_renderer_state(Some(surface.as_ref())),
         );
-        renderer.rendering_first_time.set(true);
-        *renderer.surface.borrow_mut() = Some(surface);
+        renderer.set_surface(surface);
         renderer
     }
 
@@ -626,6 +661,8 @@ impl SkiaRenderer {
         self.layer_cache.clear_all();
         self.path_cache.clear_all();
         self.box_shadow_cache.clear();
+        self.texture_cache.clear();
+        self.text_blobs.clear();
         self.text_layout_cache.release_shaped();
     }
 
@@ -633,6 +670,9 @@ impl SkiaRenderer {
     pub fn set_surface(&self, surface: Box<dyn Surface + 'static>) {
         self.clear_graphics_caches();
         self.rendering_first_time.set(true);
+        self.partial_rendering_state.clear_cache();
+        self.partial_rendering_state.force_screen_refresh();
+        self.surface_uses_partial_rendering.set(surface.use_partial_rendering());
         *self.surface.borrow_mut() = Some(surface);
     }
 
@@ -705,6 +745,8 @@ impl SkiaRenderer {
 
     /// Drops the GPU resources Skia caches, so that the next frame uploads glyphs and images again.
     pub fn free_gpu_resources(&self) {
+        self.texture_cache.clear();
+        self.text_blobs.clear();
         if let Some(surface) = self.surface.borrow().as_ref() {
             surface.free_gpu_resources();
         }
@@ -840,6 +882,15 @@ impl SkiaRenderer {
             &self.text_layout_cache,
             &self.box_shadow_cache,
         );
+        skia_item_renderer.texture_cache = Some(&self.texture_cache);
+        skia_item_renderer.text_blobs = Some(&self.text_blobs);
+
+        // The snapshot of a window has no notifier to draw below it.
+        let has_underlay = invoke_rendering_notifier && self.has_underlay();
+        let mut busy = self.busy.get();
+        // Forced means every frame, for tests.
+        let is_busy = busy.skips_search(std::time::Instant::now()) && !self.partial_rendering_forced;
+        let paints_whole = has_underlay || is_busy;
 
         let scale_factor = ScaleFactor::new(window_inner.scale_factor());
         let logical_window_size = i_slint_core::lengths::logical_size_from_api(
@@ -853,7 +904,16 @@ impl SkiaRenderer {
             let mut partial_renderer;
             let mut dirty_region_to_visualize = None;
 
-            if let Some(partial_rendering_state) = self.partial_rendering_state() {
+            if paints_whole {
+                self.was_whole.set(true);
+                let mut dirty_region_history = self.dirty_region_history.borrow_mut();
+                dirty_region_history.rotate_right(1);
+                dirty_region_history[0] = LogicalRect::from_size(logical_window_size).into();
+            } else if let Some(partial_rendering_state) = self.partial_rendering_state() {
+                let starts_over = self.was_whole.take();
+                if starts_over {
+                    partial_rendering_state.force_screen_refresh();
+                }
                 partial_renderer =
                     partial_rendering_state.create_partial_renderer(skia_item_renderer);
 
@@ -890,6 +950,12 @@ impl SkiaRenderer {
 
                 dirty_region = partial_renderer.dirty_region.clone().into();
 
+                // A frame that starts over is whole by itself and tells nothing.
+                if !starts_over {
+                    let changed: f32 = dirty_region_for_this_frame.iter().map(|b| b.area()).sum();
+                    busy.changed(changed / logical_window_size.area());
+                }
+
                 dirty_region_history.rotate_right(1);
                 dirty_region_history[0] = dirty_region_for_this_frame;
 
@@ -912,6 +978,8 @@ impl SkiaRenderer {
                     }
                 }
 
+                partial_renderer.dirty_region =
+                    partial_renderer.dirty_region.round_out_to_pixels(scale_factor);
                 item_renderer = &mut partial_renderer;
             }
 
@@ -938,7 +1006,7 @@ impl SkiaRenderer {
                 }
             }
 
-            if invoke_rendering_notifier && self.has_rendering_notifier.get() {
+            if has_underlay {
                 // For the BeforeRendering rendering notifier callback it's important that this happens *after* clearing
                 // the back buffer, in order to allow the callback to provide its own rendering of the background.
                 // Skia's clear() will merely schedule a clear call, so flush right away to make it immediate.
@@ -988,9 +1056,15 @@ impl SkiaRenderer {
             }
         }
 
+        if let (Some(surface), Some(dirty_region)) = (surface, &dirty_region) {
+            // Skia has only recorded the frame so far.
+            surface.set_damage_region(dirty_region, scale_factor, window.size());
+        }
         if let Some(ctx) = gr_context.as_mut() {
             ctx.flush(None).map_err(|err| format!("Skia renderer: {err}"))?;
         }
+        self.text_blobs.end_frame();
+        self.busy.set(busy);
 
         Ok(dirty_region)
     }
@@ -1016,7 +1090,14 @@ impl SkiaRenderer {
 
     fn partial_rendering_state(&self) -> Option<&PartialRenderingState> {
         // We don't know where the application might render to, so disable partial rendering.
-        if self.has_rendering_notifier.get() { None } else { self.partial_rendering_state.as_ref() }
+        let enabled = (self.partial_rendering_forced || self.surface_uses_partial_rendering.get())
+            && (!self.has_rendering_notifier.get() || UNDERLAY.with_borrow(|query| query.is_some()));
+        enabled.then_some(&self.partial_rendering_state)
+    }
+
+    fn has_underlay(&self) -> bool {
+        self.has_rendering_notifier.get()
+            && UNDERLAY.with_borrow(|query| query.as_ref().is_none_or(|query| query()))
     }
 }
 
@@ -1191,8 +1272,19 @@ pub trait Surface {
     ) -> Result<(), i_slint_core::platform::PlatformError>;
     fn bits_per_pixel(&self) -> Result<u8, PlatformError>;
 
+    /// Returns true when `render` passes the back buffer's age to its callback.
+    /// The renderer then repaints only the regions that changed since that buffer was shown.
     fn use_partial_rendering(&self) -> bool {
         false
+    }
+
+    /// Called before the first drawing command of a partially repainted frame is submitted.
+    fn set_damage_region(
+        &self,
+        _region: &DirtyRegion,
+        _scale_factor: ScaleFactor,
+        _size: PhysicalWindowSize,
+    ) {
     }
 
     fn import_opengl_texture(

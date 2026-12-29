@@ -87,7 +87,11 @@ diff -ruN a/i-slint-core/input.rs b/i-slint-core/input.rs
      /// Return the item in the top of the stack
      fn top_item(&self) -> Option<ItemRc> {
          self.item_stack.last().and_then(|x| x.0.upgrade())
-@@ -1832,6 +1837,36 @@
+@@ -1829,9 +1834,40 @@
+         .is_none_or(|((accepting_item, _), delaying_item)| accepting_item != delaying_item);
+     let delaying_item_still_undecided = is_move && !result.grabbed;
+     if mouse_input_state.delayed.is_some()
++        && !matches!(mouse_event, MouseEvent::Exit)
          && !moved_outside_delaying_item
          && (!accepted || accepted_by_other_item || delaying_item_still_undecided)
      {
@@ -124,6 +128,50 @@ diff -ruN a/i-slint-core/input.rs b/i-slint-core/input.rs
          // The speculative dispatch above may still have run `input_event_filter_before_children`
          // on items in its path or observer list before we knew it would be thrown away.
          // Queue an Exit for items absent from the retained state so their hover and tooltip
+@@ -2638,13 +2674,15 @@
+             GestureRecognitionState::Idle => {
+                 if self.primary_touch_id == Some(id) {
+                     self.primary_touch_id = None;
+-                    events.push(MouseEvent::Released {
+-                        position,
+-                        button: PointerEventButton::Left,
+-                        click_count: 0,
+-                        touch_finger_id: id + 1,
+-                        event_time: None,
+-                    });
++                    if !is_cancelled {
++                        events.push(MouseEvent::Released {
++                            position,
++                            button: PointerEventButton::Left,
++                            click_count: 0,
++                            touch_finger_id: id + 1,
++                            event_time: None,
++                        });
++                    }
+                     events.push(MouseEvent::Exit);
+                 }
+             }
+@@ -2921,7 +2959,7 @@
+ 
+         let evs =
+             state.process(1, pt(100.0, 200.0), TouchPhase::Cancelled, None, Default::default());
+-        assert_eq!(classify(&evs), vec![Ev::Released(100.0, 200.0), Ev::Exit]);
++        assert_eq!(classify(&evs), vec![Ev::Exit]);
+     }
+ 
+     #[test]
+diff -ruN a/i-slint-core/items/flickable.rs b/i-slint-core/items/flickable.rs
+--- i-slint-core/items/flickable.rs
++++ i-slint-core/items/flickable.rs
+@@ -486,7 +486,7 @@
+ /// Time required before we stop caring about child event if the mouse hasn't been moved
+ pub(super) const DURATION_THRESHOLD: Duration = Duration::from_millis(500);
+ /// The delay to which press are forwarded to the inner item
+-pub(super) const FORWARD_DELAY: Duration = Duration::from_millis(100);
++pub(super) const FORWARD_DELAY: Duration = Duration::from_millis(50);
+ /// Duration to filter scroll events from children after receiving a scroll event
+ /// Note: This needs to be rather long, as that makes it more intuitive when scrolling with the
+ /// mouse in concrete steps.
 diff -ruN a/i-slint-core/items/image.rs b/i-slint-core/items/image.rs
 --- i-slint-core/items/image.rs
 +++ i-slint-core/items/image.rs
@@ -294,10 +342,136 @@ diff -ruN a/i-slint-core/items/input_items.rs b/i-slint-core/items/input_items.r
      fn is_over_threshold(self: Pin<&Self>, position: &LogicalPoint) -> bool {
          let pressed_pos = self.pressed_position();
          let dx = position.x - pressed_pos.x as Coord;
+diff -ruN a/i-slint-core/items/path.rs b/i-slint-core/items/path.rs
+--- i-slint-core/items/path.rs
++++ i-slint-core/items/path.rs
+@@ -21,8 +21,8 @@
+ use crate::items::ImageFit;
+ use crate::layout::{LayoutInfo, Orientation};
+ use crate::lengths::{
+-    LogicalBorderRadius, LogicalLength, LogicalPx, LogicalRect, LogicalSize, LogicalVector,
+-    RectLengths,
++    LogicalBorderRadius, LogicalLength, LogicalPoint, LogicalPx, LogicalRect, LogicalSize,
++    LogicalVector, RectLengths,
+ };
+ use crate::once_box::OnceBox;
+ #[cfg(feature = "rtti")]
+@@ -147,10 +147,22 @@
+     fn bounding_rect(
+         self: core::pin::Pin<&Self>,
+         _window_adapter: &Rc<dyn WindowAdapter>,
+-        _self_rc: &ItemRc,
++        self_rc: &ItemRc,
+         geometry: LogicalRect,
+     ) -> LogicalRect {
+-        geometry
++        if self.clip() {
++            return geometry;
++        }
++        let outset = self.stroke_outset();
++        let path_rect = self.fit_rect(geometry.size).or_else(|| {
++            let (offset, elements_iter) = self.fitted_path_events(self_rc)?;
++            let bounds = lyon_algorithms::aabb::bounding_box(elements_iter.iter());
++            Some(LogicalRect::from_untyped(&bounds.to_rect().cast()).translate(offset))
++        });
++        path_rect
++            .map_or(LogicalRect::zero(), |rect| rect.inflate(outset, outset))
++            .union(&LogicalRect::from_size(geometry.size))
++            .translate(geometry.origin.to_vector())
+     }
+ 
+     fn clips_children(self: core::pin::Pin<&Self>) -> bool {
+@@ -196,6 +208,42 @@
+         (offset, elements_iter).into()
+     }
+ 
++    /// The rectangle that `fitted_path_events` fits the path's outline into, or `None` when
++    /// the outline may lie outside of it, so that only its own bounds tell where it is.
++    fn fit_rect(self: Pin<&Self>, size: LogicalSize) -> Option<LogicalRect> {
++        if !matches!(self.fit(), ImageFit::Contain | ImageFit::Fill)
++            || (self.viewbox_width() > 0. && self.viewbox_height() > 0.)
++        {
++            return None;
++        }
++        let stroke_width = self.stroke_width().get();
++        let fit_size =
++            (size - LogicalSize::new(stroke_width, stroke_width)).max(LogicalSize::zero());
++        (fit_size.width > 0 as Coord || fit_size.height > 0 as Coord).then(|| {
++            LogicalRect::new(
++                LogicalPoint::new(stroke_width / 2 as Coord, stroke_width / 2 as Coord),
++                fit_size,
++            )
++        })
++    }
++
++    /// How far the stroke reaches past the path's outline.
++    fn stroke_outset(self: Pin<&Self>) -> Coord {
++        if self.stroke().is_transparent() {
++            return 0 as Coord;
++        }
++        // Skia draws a zero width stroke as a one pixel wide hairline.
++        let half_width = self.stroke_width().get().max(1 as Coord) / 2 as Coord;
++        let join_factor = if self.stroke_line_join() == LineJoin::Miter {
++            self.stroke_miter_limit().max(1.)
++        } else {
++            1.
++        };
++        let cap_factor =
++            if self.stroke_line_cap() == LineCap::Square { core::f32::consts::SQRT_2 } else { 1. };
++        half_width * join_factor.max(cap_factor) as Coord
++    }
++
+     fn sample_at(
+         self: Pin<&Self>,
+         self_rc: &ItemRc,
 diff -ruN a/i-slint-core/items/text.rs b/i-slint-core/items/text.rs
 --- i-slint-core/items/text.rs
 +++ i-slint-core/items/text.rs
-@@ -246,10 +246,17 @@
+@@ -148,10 +148,20 @@
+     fn bounding_rect(
+         self: core::pin::Pin<&Self>,
+         _window_adapter: &Rc<dyn WindowAdapter>,
+-        _self_rc: &ItemRc,
++        self_rc: &ItemRc,
+         geometry: LogicalRect,
+     ) -> LogicalRect {
+-        geometry
++        if self.overflow() == TextOverflow::Clip {
++            return geometry;
++        }
++        // Glyph ink, such as italics, swashes, and stacked diacritics, may overhang the
++        // advance and the line's ascent and descent. One em covers it in practice.
++        let font_size = match self.font_size() {
++            size if size.get() > 0 as Coord => size,
++            _ => crate::items::WindowItem::resolved_default_font_size(self_rc.item_tree().clone()),
++        };
++        let outset = font_size + self.stroke_outset();
++        geometry.outer_rect(euclid::SideOffsets2D::new_all_same(outset.get()))
+     }
+ 
+     fn clips_children(self: core::pin::Pin<&Self>) -> bool {
+@@ -179,6 +189,20 @@
+     }
+ }
+ 
++impl ComplexText {
++    /// How far the stroke reaches past the glyph outlines.
++    fn stroke_outset(self: Pin<&Self>) -> LogicalLength {
++        if self.stroke().is_transparent() {
++            return LogicalLength::new(0 as Coord);
++        }
++        let width = self.stroke_width().max(LogicalLength::new(1 as Coord));
++        match self.stroke_style() {
++            TextStrokeStyle::Outside => width,
++            TextStrokeStyle::Center => width / 2 as Coord,
++        }
++    }
++}
++
+ impl RenderString for ComplexText {
+     fn text(self: Pin<&Self>) -> PlainOrStyledText {
+         PlainOrStyledText::Plain(self.text())
+@@ -246,10 +270,17 @@
      pub default_color: Property<Brush>,
      pub default_font_size: Property<LogicalLength>,
      pub default_font_family: Property<SharedString>,
@@ -315,7 +489,7 @@ diff -ruN a/i-slint-core/items/text.rs b/i-slint-core/items/text.rs
      pub link_color: Property<Color>,
      pub selectable: Property<bool>,
      pub selection_background_color: Property<Color>,
-@@ -338,11 +345,18 @@
+@@ -338,11 +369,18 @@
  
      fn input_event_filter_before_children(
          self: Pin<&Self>,
@@ -336,7 +510,7 @@ diff -ruN a/i-slint-core/items/text.rs b/i-slint-core/items/text.rs
          InputEventFilterResult::ForwardEvent
      }
  
-@@ -354,73 +368,22 @@
+@@ -354,73 +392,22 @@
          self_rc: &ItemRc,
          cursor: &mut super::MouseCursorInner,
      ) -> InputEventResult {
@@ -423,7 +597,7 @@ diff -ruN a/i-slint-core/items/text.rs b/i-slint-core/items/text.rs
      }
  
      fn capture_key_event(
-@@ -446,10 +409,8 @@
+@@ -446,10 +433,8 @@
                  self.copy_clipboard(window_adapter, Clipboard::DefaultClipboard);
                  KeyEventResult::EventAccepted
              }
@@ -436,7 +610,7 @@ diff -ruN a/i-slint-core/items/text.rs b/i-slint-core/items/text.rs
              _ => KeyEventResult::EventIgnored,
          }
      }
-@@ -473,6 +434,7 @@
+@@ -473,6 +458,7 @@
              FocusEvent::FocusOut(reason) => {
                  if !matches!(reason, FocusReason::WindowActivation | FocusReason::PopupActivation) {
                      self.clear_selection();
@@ -444,7 +618,28 @@ diff -ruN a/i-slint-core/items/text.rs b/i-slint-core/items/text.rs
                  }
                  FocusEventResult::FocusAccepted
              }
-@@ -515,9 +477,9 @@
+@@ -492,10 +478,18 @@
+     fn bounding_rect(
+         self: core::pin::Pin<&Self>,
+         _window_adapter: &Rc<dyn WindowAdapter>,
+-        _self_rc: &ItemRc,
++        self_rc: &ItemRc,
+         geometry: LogicalRect,
+     ) -> LogicalRect {
+-        geometry
++        if self.overflow() == TextOverflow::Clip {
++            return geometry;
++        }
++        // The same overhang as in `ComplexText`.
++        let font_size = match self.default_font_size() {
++            size if size.get() > 0 as Coord => size,
++            _ => crate::items::WindowItem::resolved_default_font_size(self_rc.item_tree().clone()),
++        };
++        geometry.outer_rect(euclid::SideOffsets2D::new_all_same(font_size.get()))
+     }
+ 
+     fn clips_children(self: Pin<&Self>) -> bool {
+@@ -515,9 +509,9 @@
          crate::items::WindowItem::resolved_font_request(
              self_rc,
              self.default_font_family(),
@@ -456,7 +651,7 @@ diff -ruN a/i-slint-core/items/text.rs b/i-slint-core/items/text.rs
              Default::default(),
          )
      }
-@@ -553,11 +515,11 @@
+@@ -553,11 +547,11 @@
      }
  
      fn wrap(self: Pin<&Self>) -> TextWrap {
@@ -470,7 +665,7 @@ diff -ruN a/i-slint-core/items/text.rs b/i-slint-core/items/text.rs
      }
  
      fn is_markdown(self: Pin<&Self>) -> bool {
-@@ -574,6 +536,94 @@
+@@ -574,6 +568,94 @@
  }
  
  impl StyledTextItem {
@@ -565,7 +760,7 @@ diff -ruN a/i-slint-core/items/text.rs b/i-slint-core/items/text.rs
      pub fn font_metrics(
          self: Pin<&Self>,
          window_adapter: &Rc<dyn WindowAdapter>,
-@@ -583,6 +633,11 @@
+@@ -583,6 +665,11 @@
          window_adapter.renderer().font_metrics(font_request)
      }
  
@@ -577,7 +772,7 @@ diff -ruN a/i-slint-core/items/text.rs b/i-slint-core/items/text.rs
      /// Whether text is selected, for the `has-selection` property.
      pub fn has_selection(self: Pin<&Self>) -> bool {
          self.selection_range().is_some()
-@@ -611,15 +666,18 @@
+@@ -611,15 +698,18 @@
          window_adapter: &Rc<dyn WindowAdapter>,
          clipboard: Clipboard,
      ) {
@@ -600,7 +795,7 @@ diff -ruN a/i-slint-core/items/text.rs b/i-slint-core/items/text.rs
      }
  
      /// Selects the text between two byte offsets, clamped to the raw text.
-@@ -661,14 +719,19 @@
+@@ -661,14 +751,19 @@
          };
          match event {
              MouseEvent::Pressed {
@@ -623,7 +818,7 @@ diff -ruN a/i-slint-core/items/text.rs b/i-slint-core/items/text.rs
                  // As in a `TextInput`, the press takes the focus, which clears the selection
                  // of the item that had it. A no-op when this item has it already.
                  WindowInner::from_pub(window_adapter.window()).set_focus_item(
-@@ -676,7 +739,7 @@
+@@ -676,7 +771,7 @@
                      true,
                      FocusReason::PointerClick,
                  );
@@ -632,7 +827,7 @@ diff -ruN a/i-slint-core/items/text.rs b/i-slint-core/items/text.rs
                      crate::styled_text::clamp_byte_offset(
                          &styled,
                          self.anchor_position_byte_offset(),
-@@ -686,14 +749,26 @@
+@@ -686,14 +781,26 @@
                  };
                  let (anchor, focus) = selection_by_unit(&styled, anchor, offset, unit);
                  set(anchor, focus);
@@ -661,7 +856,7 @@ diff -ruN a/i-slint-core/items/text.rs b/i-slint-core/items/text.rs
                  if let Some(offset) = offset_at(position) {
                      let styled = self.text();
                      let offset = crate::styled_text::clamp_byte_offset(&styled, offset as i32);
-@@ -707,7 +782,8 @@
+@@ -707,7 +814,8 @@
                  Some(InputEventResult::GrabMouse)
              }
              MouseEvent::Released { position, button: PointerEventButton::Left, .. } => {
@@ -671,7 +866,7 @@ diff -ruN a/i-slint-core/items/text.rs b/i-slint-core/items/text.rs
                  // A press released with nothing selected is a click, left to the link handling
                  // in `input_event`. (A Shift-click extends the selection without moving.)
                  let clicked = self.mouse_selection.take().get() == Some(SelectionUnit::Character)
-@@ -719,7 +795,10 @@
+@@ -719,7 +827,10 @@
                  Some(InputEventResult::EventAccepted)
              }
              MouseEvent::Exit => {
@@ -683,7 +878,7 @@ diff -ruN a/i-slint-core/items/text.rs b/i-slint-core/items/text.rs
                  Some(InputEventResult::EventIgnored)
              }
              _ => None,
-@@ -727,6 +806,285 @@
+@@ -727,6 +838,285 @@
      }
  }
  
@@ -969,302 +1164,57 @@ diff -ruN a/i-slint-core/items/text.rs b/i-slint-core/items/text.rs
  /// The pointer over a link, an I-beam over the rest of selectable text.
  #[cfg(feature = "shared-parley")]
  fn selectable_text_cursor(over_link: bool) -> super::MouseCursorInner {
-diff -ruN a/i-slint-core/window.rs b/i-slint-core/window.rs
---- i-slint-core/window.rs
-+++ i-slint-core/window.rs
-@@ -646,6 +646,11 @@
-     static DEFAULT_WINDOW_TITLE: core::cell::RefCell<Option<SharedString>> = Default::default();
+diff -ruN a/i-slint-core/partial_renderer.rs b/i-slint-core/partial_renderer.rs
+--- i-slint-core/partial_renderer.rs
++++ i-slint-core/partial_renderer.rs
+@@ -355,6 +355,24 @@
+         ret
+     }
+ 
++    /// Expand each rectangle to the physical pixels it touches at the given scale factor.
++    ///
++    /// A renderer that repaints whole pixels must cull items against this region,
++    /// because an item next to the original region can share a pixel with it.
++    /// Compute the pixels to repaint from the original region:
++    /// scaling the result again can end just past a pixel boundary.
++    #[must_use]
++    pub fn round_out_to_pixels(&self, factor: ScaleFactor) -> Self {
++        let mut rounded = Self::default();
++        for r in self.iter() {
++            let r = (r.cast::<f32>() * factor).round_out() / factor;
++            #[cfg(slint_int_coord)]
++            let r = r.round_out();
++            rounded.add_box(r.cast());
++        }
++        rounded
++    }
++
+     fn draw_intersects(&self, clipped_geom: LogicalRect) -> bool {
+         let b = clipped_geom.to_box2d();
+         self.iter().any(|r| r.intersects(&b))
+@@ -928,6 +946,7 @@
+     force_dirty: RefCell<DirtyRegion>,
+     /// Force a redraw in the next frame, no matter what's dirty. Use only as a last resort.
+     force_screen_refresh: Cell<bool>,
++    last_scale_factor: Cell<f32>,
  }
  
-+crate::thread_local! {
-+    /// The focused selectable text that the last left press was outside of.
-+    static PRESS_OUTSIDE_TEXT: core::cell::Cell<Option<ItemWeak>> = const { core::cell::Cell::new(None) };
-+}
-+
- /// Override what [`default_window_title`] returns, for this thread.
- ///
- /// A tool that hosts someone else's component, like the Slint viewer, says here what its windows
-@@ -919,7 +924,49 @@
-     /// `Drop` (if a `DropArea` had previously accepted the matching `DragMove`) or an
-     /// `Exit` (if not). The reported `accepted` reflects the rewritten event, so a
-     /// `Released` that completes a drop on a non-accepting target reports `accepted = false`.
--    pub(crate) fn process_mouse_input(&self, mut event: MouseEvent) -> Option<MouseDispatchResult> {
-+    /// A click outside the focused selectable text takes the focus and the selection from it, as
-+    /// in a browser; on the release, so that a menu item can still copy the selection.
-+    pub(crate) fn process_mouse_input(&self, event: MouseEvent) -> Option<MouseDispatchResult> {
-+        if self.drag_selection(&event) {
-+            return Some(MouseDispatchResult { drag_action: None, accepted: true });
-+        }
-+        let wheel = match event {
-+            MouseEvent::Wheel { position, .. } => Some(position),
-+            _ => None,
-+        };
-+        let replayed = crate::items::is_click_through();
-+        let shift = self.context().modifiers().get().shift();
-+        if let MouseEvent::Pressed { position, button: PointerEventButton::Left, .. } = &event
-+            && !replayed
-+        {
-+            let focused = self.focus_item.borrow().upgrade();
-+            let outside = focused.filter(|f| !shift && crate::items::is_outside_text(f, *position));
-+            PRESS_OUTSIDE_TEXT.set(outside.map(|f| f.downgrade()));
-+        }
-+        let released = matches!(event, MouseEvent::Released { button: PointerEventButton::Left, .. });
-+        let result = self.dispatch_mouse_input(event);
-+        if released && !replayed
-+            && let Some(text) = PRESS_OUTSIDE_TEXT.take()
-+            && *self.focus_item.borrow() == text
-+        {
-+            self.take_focus_item(&FocusEvent::FocusOut(FocusReason::PointerClick));
-+        }
-+        if let Some(position) = wheel {
-+            self.drag_selection(&MouseEvent::Moved { position, touch_finger_id: 0, event_time: None, history: Default::default() });
-+        }
-+        result
-+    }
-+
-+    /// Sends `event` to the text a left drag selects in, if a wheel took the grab from it.
-+    fn drag_selection(&self, event: &MouseEvent) -> bool {
-+        let Some(text) = crate::items::dragged_text() else { return false };
-+        let state = self.mouse_input_state.take();
-+        let grabbed = state.has_grab(&text);
-+        self.mouse_input_state.set(state);
-+        !grabbed && crate::items::drag_without_grab(&self.window_adapter(), &text, event)
-+    }
-+
-+    fn dispatch_mouse_input(&self, mut event: MouseEvent) -> Option<MouseDispatchResult> {
-         crate::animations::update_animations(crate::animations::Instant::now(self.context()));
+ impl PartialRenderingState {
+@@ -966,7 +985,9 @@
+         partial_renderer.dirty_region =
+             partial_renderer.dirty_region.union(&self.force_dirty.take());
  
-         let item_tree = self.try_component()?;
-@@ -941,7 +988,9 @@
+-        if self.force_screen_refresh.take() {
++        let scale_factor = partial_renderer.scale_factor().get();
++        let scale_factor_changed = self.last_scale_factor.replace(scale_factor) != scale_factor;
++        if self.force_screen_refresh.take() || scale_factor_changed {
+             partial_renderer.dirty_region = screen_region.into();
          }
  
-         // handle multiple press release
--        event = self.click_state.check_repeat(event, self.context());
-+        if !crate::items::is_click_through() {
-+            event = self.click_state.check_repeat(event, self.context());
-+        }
- 
-         let window_adapter = self.window_adapter();
-         let mut mouse_input_state = self.mouse_input_state.take();
-@@ -1471,6 +1520,14 @@
-             item = focus_item.parent_item(ParentItemTraversalMode::StopAtPopups);
-         }
- 
-+        if internal_key_event.event_type == KeyEventType::KeyPressed
-+            && matches!(internal_key_event.shortcut(), Some(crate::input::StandardShortcut::SelectAll))
-+            && let Some(root) = self.try_component()
-+            && crate::items::select_all_text(self, &ItemRc::new_root(root))
-+        {
-+            return crate::input::KeyEventResult::EventAccepted;
-+        }
-+
-         // Make Tab/Backtab handle keyboard focus
-         let extra_mod = internal_key_event.key_event.modifiers.control
-             || internal_key_event.key_event.modifiers.meta
-diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemrenderer.rs
---- i-slint-renderer-skia/itemrenderer.rs
-+++ i-slint-renderer-skia/itemrenderer.rs
-@@ -32,6 +32,50 @@
-     transform: i_slint_core::lengths::ItemTransform,
- }
- 
-+/// The corners a rounded clip cuts off, as they were before its content was drawn.
-+struct CutCorners {
-+    /// The clip ends together with this level of the state stack.
-+    level: usize,
-+    /// The clip and the part of it that can be drawn to, in pixels of the top layer.
-+    rect: skia_safe::IRect,
-+    visible: skia_safe::IRect,
-+    radius: f32,
-+    before: Vec<u8>,
-+}
-+
-+impl CutCorners {
-+    /// Calls `f` for the runs of pixels on and beyond the rounded edge: their place in the pixels
-+    /// of the layer and how much of them the clip covers, from 0 to 256.
-+    fn runs(&self, row_bytes: usize, mut f: impl FnMut(core::ops::Range<usize>, i32)) {
-+        let Self { rect, visible, radius, .. } = self;
-+        for y in rect.top.max(visible.top)..rect.bottom.min(visible.bottom) {
-+            // Distances between the centers of the pixel and of the corner's circle.
-+            let dy = radius - 0.5 - (y - rect.top).min(rect.bottom - 1 - y) as f32;
-+            if dy <= 0. {
-+                continue;
-+            }
-+            let dx = |distance: f32| (distance * distance - dy * dy).max(0.).sqrt();
-+            let mut run = |from: i32, to: i32, coverage: i32| {
-+                for (from, to) in
-+                    [(rect.left + from, rect.left + to), (rect.right - to, rect.right - from)]
-+                {
-+                    let (from, to) = (from.max(visible.left), to.min(visible.right));
-+                    if from < to {
-+                        let at = |x: i32| y as usize * row_bytes + x as usize * 4;
-+                        f(at(from)..at(to), coverage);
-+                    }
-+                }
-+            };
-+            let edge = ((radius - 0.5 - dx(radius + 0.5)).floor() as i32 + 1).max(0);
-+            run(0, edge, 0);
-+            for column in edge..(radius - 0.5 - dx(radius - 0.5)).ceil() as i32 {
-+                let distance = (radius - 0.5 - column as f32).hypot(dy);
-+                run(column, column + 1, ((radius + 0.5 - distance) * 256.) as i32);
-+            }
-+        }
-+    }
-+}
-+
- pub struct SkiaItemRenderer<'a> {
-     pub canvas: &'a skia_safe::Canvas,
-     pub scale_factor: ScaleFactor,
-@@ -39,6 +83,7 @@
-     surface: Option<&'a dyn crate::Surface>,
-     state_stack: Vec<RenderState>,
-     current_state: RenderState,
-+    cut_corners: Vec<CutCorners>,
-     image_cache: &'a ItemCache<Option<skia_safe::Image>>,
-     layer_cache: &'a ItemCache<Option<(PhysicalPoint, skia_safe::Image)>>,
-     path_cache: &'a ItemCache<Option<(Vector2D<f32, PhysicalPx>, skia_safe::Path)>>,
-@@ -73,6 +118,7 @@
-                 alpha: 1.0,
-                 transform: i_slint_core::lengths::ItemTransform::identity(),
-             },
-+            cut_corners: Vec::new(),
-             image_cache,
-             layer_cache,
-             path_cache,
-@@ -589,6 +635,36 @@
-         RenderingResult::ContinueRenderingWithoutChildren
-     }
- 
-+    /// Inside an anti-aliased clip Skia's software rasterizer blends everything row by row, several
-+    /// times slower than in a plain rectangle. With access to the pixels, clip to the rectangle and
-+    /// put its corners back in `restore_state`. Returns false when that's not possible.
-+    fn clip_with_corners(&mut self, shape: &skia_safe::RRect) -> bool {
-+        let radii = shape.radii_ref();
-+        let Some(origin) = self.translation_origin() else { return false };
-+        let Some(layer) = self.canvas.access_top_layer_pixels() else { return false };
-+        if layer.info.bytes_per_pixel() != 4 || radii.iter().any(|radius| *radius != radii[0]) {
-+            return false;
-+        }
-+        // The same whole pixels an image inside of the clip is aligned to.
-+        let aligned = skia_safe::Point::new(origin.x.round(), origin.y.round());
-+        self.canvas.clip_rect(shape.rect().with_offset(aligned - origin), None, false);
-+        let Some(visible) = self.canvas.device_clip_bounds() else { return true };
-+        if radii[0].x > 0. {
-+            let mut corners = CutCorners {
-+                level: self.state_stack.len(),
-+                rect: shape.rect().with_offset(aligned).round().with_offset(-layer.origin),
-+                visible: visible.with_offset(-layer.origin),
-+                radius: radii[0].x,
-+                before: Vec::new(),
-+            };
-+            let mut before = Vec::new();
-+            corners.runs(layer.row_bytes, |run, _| before.extend_from_slice(&layer.pixels[run]));
-+            corners.before = before;
-+            self.cut_corners.push(corners);
-+        }
-+        true
-+    }
-+
-     // Snap the alignment anchor; the caller restores the canvas when this returns true.
-     fn save_canvas_and_pixel_align_origin(&self, anchor: PhysicalPoint) -> bool {
-         let local_to_device = self.canvas.local_to_device_as_3x3();
-@@ -956,7 +1032,12 @@
-             return;
-         };
-         self.canvas.save();
--        self.combine_clip(LogicalRect::from_size(size), backdrop_blur.logical_border_radius());
-+        let radius = backdrop_blur.logical_border_radius() * self.scale_factor;
-+        self.canvas.clip_rrect(
-+            to_skia_rrect(&PhysicalRect::from_size(size * self.scale_factor), &radius),
-+            None,
-+            true,
-+        );
-         let paint = Self::backdrop_layer_paint(self.current_state.alpha);
-         let layer = skia_safe::canvas::SaveLayerRec::default()
-             .bounds(&bounds)
-@@ -970,7 +1051,9 @@
-     fn combine_clip(&mut self, rect: LogicalRect, radius: LogicalBorderRadius) -> bool {
-         let rounded_rect =
-             to_skia_rrect(&(rect * self.scale_factor), &(radius * self.scale_factor));
--        self.canvas.clip_rrect(rounded_rect, None, true);
-+        if !self.clip_with_corners(&rounded_rect) {
-+            self.canvas.clip_rrect(rounded_rect, None, true);
-+        }
-         self.canvas.local_clip_bounds().is_some()
-     }
- 
-@@ -1009,6 +1092,18 @@
-     }
- 
-     fn restore_state(&mut self) {
-+        let level = self.state_stack.len();
-+        if let Some(corners) = self.cut_corners.pop_if(|corners| corners.level == level)
-+            && let Some(layer) = self.canvas.access_top_layer_pixels()
-+        {
-+            let mut before = corners.before.iter();
-+            corners.runs(layer.row_bytes, |run, coverage| {
-+                for (now, before) in layer.pixels[run].iter_mut().zip(&mut before) {
-+                    let before = *before as i32;
-+                    *now = (before + (((*now as i32 - before) * coverage) >> 8)) as u8;
-+                }
-+            });
-+        }
-         self.current_state = self.state_stack.pop().unwrap();
-         self.canvas.restore();
-     }
-diff -ruN a/i-slint-renderer-skia/software_surface.rs b/i-slint-renderer-skia/software_surface.rs
---- i-slint-renderer-skia/software_surface.rs
-+++ i-slint-renderer-skia/software_surface.rs
-@@ -98,7 +98,15 @@
-                     }
-                 })
-                 .collect::<Vec<_>>();
--            target_buffer.present_with_damage(&damage_rects)
-+            // A Wayland commit that attaches a buffer without any damage is not picked up by
-+            // KWin: it keeps holding the previous buffer and never releases it, so the next
-+            // `buffer_mut()` blocks forever and the window stops answering pings. Present the
-+            // whole buffer instead. Windows doesn't wait for a frame that changes nothing.
-+            if damage_rects.is_empty() {
-+                if cfg!(target_os = "windows") { Ok(()) } else { target_buffer.present() }
-+            } else {
-+                target_buffer.present_with_damage(&damage_rects)
-+            }
-         } else {
-             target_buffer.present()
-         }
---- i-slint-core/textlayout/sharedparley/cache.rs
-+++ i-slint-core/textlayout/sharedparley/cache.rs
-@@ -103,6 +103,16 @@ impl TextLayoutCache {
-         self.content_widths.clear_all();
-     }
- 
-+    /// Drops all shaped data. Unlike [`Self::clear_all`] the entries stay: a layout that measured
-+    /// a text is only notified of its later changes while the entry exists.
-+    pub fn release_shaped(&self) {
-+        self.inner.for_each_mut(|entry| {
-+            entry.paragraphs = None;
-+            entry.line_breaking = None;
-+        });
-+        self.entry_count_estimate.set(0);
-+    }
-+
-     /// Returns the cached content widths of `item_rc`, computing them on a miss.
-     ///
-     /// The entry is invalidated by the properties `compute` reads, so it must read the
---- i-slint-renderer-skia/lib.rs
-+++ i-slint-renderer-skia/lib.rs
-@@ -626,7 +626,7 @@ impl SkiaRenderer {
-         self.layer_cache.clear_all();
-         self.path_cache.clear_all();
-         self.box_shadow_cache.clear();
--        self.text_layout_cache.clear_all();
-+        self.text_layout_cache.release_shaped();
-     }
- 
-     /// Reset the surface to a new surface. (destroy the previously set surface if any)
+diff -ruN a/i-slint-core/properties.rs b/i-slint-core/properties.rs
 --- i-slint-core/properties.rs
 +++ i-slint-core/properties.rs
-@@ -27,6 +27,92 @@ mod single_linked_list_pin {
+@@ -27,6 +27,92 @@
          value: T,
      }
  
@@ -1357,7 +1307,7 @@ diff -ruN a/i-slint-renderer-skia/software_surface.rs b/i-slint-renderer-skia/so
      pub struct SingleLinkedListPinHead<T>(NodePtr<T>);
      impl<T> Default for SingleLinkedListPinHead<T> {
          fn default() -> Self {
-@@ -44,7 +130,7 @@ mod single_linked_list_pin {
+@@ -44,7 +130,7 @@
                  unsafe {
                      cur = (*node.as_ptr()).next;
                      core::ptr::drop_in_place(&raw mut (*node.as_ptr()).value);
@@ -1366,7 +1316,7 @@ diff -ruN a/i-slint-renderer-skia/software_surface.rs b/i-slint-renderer-skia/so
                          node.as_ptr().cast(),
                          core::alloc::Layout::new::<SingleLinkedListPinNode<T>>(),
                      );
-@@ -59,7 +145,7 @@ mod single_linked_list_pin {
+@@ -59,7 +145,7 @@
              // Safety: raw allocation, written once and never moved
              let ptr = unsafe {
                  let layout = core::alloc::Layout::new::<SingleLinkedListPinNode<T>>();
@@ -1375,7 +1325,7 @@ diff -ruN a/i-slint-renderer-skia/software_surface.rs b/i-slint-renderer-skia/so
                  assert!(!mem.is_null(), "allocation failed");
                  core::ptr::write(mem, node);
                  NonNull::new_unchecked(mem)
-@@ -107,6 +193,24 @@ mod single_linked_list_pin {
+@@ -107,6 +193,24 @@
          );
      }
      #[test]
@@ -1400,59 +1350,217 @@ diff -ruN a/i-slint-renderer-skia/software_surface.rs b/i-slint-renderer-skia/so
      fn big_list() {
          // should not stack overflow
          let mut head = SingleLinkedListPinHead::default();
---- i-slint-renderer-skia/itemrenderer.rs
-+++ i-slint-renderer-skia/itemrenderer.rs
-@@ -1382,18 +1382,25 @@ impl GlyphRenderer for SkiaItemRenderer<'_> {
-             font.set_skew_x(-skew_degrees.to_radians().tan());
-         }
- 
--        let (glyph_ids, glyph_positions): (Vec<_>, Vec<_>) = glyphs_it
--            .into_iter()
--            .map(|g| (g.id as skia_safe::GlyphId, skia_safe::Point::new(g.x, g.y + y_offset.get())))
--            .unzip();
--
--        self.canvas.draw_glyphs_at(
--            &glyph_ids,
--            skia_safe::canvas::GlyphPositions::Points(&glyph_positions),
--            skia_safe::Point::default(),
--            &font,
--            &brush,
--        );
-+        std::thread_local! {
-+            /// Every run of text needs both lists, dozens of times per frame.
-+            static GLYPHS: std::cell::RefCell<(Vec<skia_safe::GlyphId>, Vec<skia_safe::Point>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
-+        }
-+        GLYPHS.with_borrow_mut(|(ids, positions)| {
-+            ids.clear();
-+            positions.clear();
-+            for g in glyphs_it {
-+                ids.push(g.id as skia_safe::GlyphId);
-+                positions.push(skia_safe::Point::new(g.x, g.y + y_offset.get()));
-+            }
-+            self.canvas.draw_glyphs_at(
-+                ids,
-+                skia_safe::canvas::GlyphPositions::Points(positions),
-+                skia_safe::Point::default(),
-+                &font,
-+                &brush,
-+            );
-+        });
+diff -ruN a/i-slint-core/textlayout/sharedparley/cache.rs b/i-slint-core/textlayout/sharedparley/cache.rs
+--- i-slint-core/textlayout/sharedparley/cache.rs
++++ i-slint-core/textlayout/sharedparley/cache.rs
+@@ -103,6 +103,16 @@
+         self.content_widths.clear_all();
      }
  
-     fn fill_rectangle(
++    /// Drops all shaped data. Unlike [`Self::clear_all`] the entries stay: a layout that measured
++    /// a text is only notified of its later changes while the entry exists.
++    pub fn release_shaped(&self) {
++        self.inner.for_each_mut(|entry| {
++            entry.paragraphs = None;
++            entry.line_breaking = None;
++        });
++        self.entry_count_estimate.set(0);
++    }
++
+     /// Returns the cached content widths of `item_rc`, computing them on a miss.
+     ///
+     /// The entry is invalidated by the properties `compute` reads, so it must read the
+diff -ruN a/i-slint-core/window.rs b/i-slint-core/window.rs
+--- i-slint-core/window.rs
++++ i-slint-core/window.rs
+@@ -646,6 +646,11 @@
+     static DEFAULT_WINDOW_TITLE: core::cell::RefCell<Option<SharedString>> = Default::default();
+ }
+ 
++crate::thread_local! {
++    /// The focused selectable text that the last left press was outside of.
++    static PRESS_OUTSIDE_TEXT: core::cell::Cell<Option<ItemWeak>> = const { core::cell::Cell::new(None) };
++}
++
+ /// Override what [`default_window_title`] returns, for this thread.
+ ///
+ /// A tool that hosts someone else's component, like the Slint viewer, says here what its windows
+@@ -919,7 +924,49 @@
+     /// `Drop` (if a `DropArea` had previously accepted the matching `DragMove`) or an
+     /// `Exit` (if not). The reported `accepted` reflects the rewritten event, so a
+     /// `Released` that completes a drop on a non-accepting target reports `accepted = false`.
+-    pub(crate) fn process_mouse_input(&self, mut event: MouseEvent) -> Option<MouseDispatchResult> {
++    /// A click outside the focused selectable text takes the focus and the selection from it, as
++    /// in a browser; on the release, so that a menu item can still copy the selection.
++    pub(crate) fn process_mouse_input(&self, event: MouseEvent) -> Option<MouseDispatchResult> {
++        if self.drag_selection(&event) {
++            return Some(MouseDispatchResult { drag_action: None, accepted: true });
++        }
++        let wheel = match event {
++            MouseEvent::Wheel { position, .. } => Some(position),
++            _ => None,
++        };
++        let replayed = crate::items::is_click_through();
++        let shift = self.context().modifiers().get().shift();
++        if let MouseEvent::Pressed { position, button: PointerEventButton::Left, .. } = &event
++            && !replayed
++        {
++            let focused = self.focus_item.borrow().upgrade();
++            let outside = focused.filter(|f| !shift && crate::items::is_outside_text(f, *position));
++            PRESS_OUTSIDE_TEXT.set(outside.map(|f| f.downgrade()));
++        }
++        let released = matches!(event, MouseEvent::Released { button: PointerEventButton::Left, .. });
++        let result = self.dispatch_mouse_input(event);
++        if released && !replayed
++            && let Some(text) = PRESS_OUTSIDE_TEXT.take()
++            && *self.focus_item.borrow() == text
++        {
++            self.take_focus_item(&FocusEvent::FocusOut(FocusReason::PointerClick));
++        }
++        if let Some(position) = wheel {
++            self.drag_selection(&MouseEvent::Moved { position, touch_finger_id: 0, event_time: None, history: Default::default() });
++        }
++        result
++    }
++
++    /// Sends `event` to the text a left drag selects in, if a wheel took the grab from it.
++    fn drag_selection(&self, event: &MouseEvent) -> bool {
++        let Some(text) = crate::items::dragged_text() else { return false };
++        let state = self.mouse_input_state.take();
++        let grabbed = state.has_grab(&text);
++        self.mouse_input_state.set(state);
++        !grabbed && crate::items::drag_without_grab(&self.window_adapter(), &text, event)
++    }
++
++    fn dispatch_mouse_input(&self, mut event: MouseEvent) -> Option<MouseDispatchResult> {
+         crate::animations::update_animations(crate::animations::Instant::now(self.context()));
+ 
+         let item_tree = self.try_component()?;
+@@ -941,7 +988,9 @@
+         }
+ 
+         // handle multiple press release
+-        event = self.click_state.check_repeat(event, self.context());
++        if !crate::items::is_click_through() {
++            event = self.click_state.check_repeat(event, self.context());
++        }
+ 
+         let window_adapter = self.window_adapter();
+         let mut mouse_input_state = self.mouse_input_state.take();
+@@ -1471,6 +1520,14 @@
+             item = focus_item.parent_item(ParentItemTraversalMode::StopAtPopups);
+         }
+ 
++        if internal_key_event.event_type == KeyEventType::KeyPressed
++            && matches!(internal_key_event.shortcut(), Some(crate::input::StandardShortcut::SelectAll))
++            && let Some(root) = self.try_component()
++            && crate::items::select_all_text(self, &ItemRc::new_root(root))
++        {
++            return crate::input::KeyEventResult::EventAccepted;
++        }
++
+         // Make Tab/Backtab handle keyboard focus
+         let extra_mod = internal_key_event.key_event.modifiers.control
+             || internal_key_event.key_event.modifiers.meta
+@@ -1990,6 +2047,9 @@
+             Self::render_image_overlay(&self.cursor_image_overlay, renderer);
+         };
+         let render = || {
++            // Makes the redraw tracker depend on the scale factor.
++            // Some renderers read it only before calling `draw_contents`.
++            self.scale_factor();
+             let has_child_popup = self
+                 .active_popups
+                 .borrow()
+diff -ruN a/i-slint-renderer-skia/cached_image.rs b/i-slint-renderer-skia/cached_image.rs
+--- i-slint-renderer-skia/cached_image.rs
++++ i-slint-renderer-skia/cached_image.rs
+@@ -138,7 +138,7 @@
+     vtable::VRc::borrow(storage).downcast::<SkiaCachedImage>().map(|x| x.image.clone())
+ }
+ 
+-fn image_buffer_to_skia_image(buffer: &SharedImageBuffer) -> Option<skia_safe::Image> {
++pub(crate) fn image_buffer_to_skia_image(buffer: &SharedImageBuffer) -> Option<skia_safe::Image> {
+     // Report fully opaque images as such to Skia. This allows Skia to skip
+     // reading destination pixels back when blending, which is particularly
+     // important for the software renderer when it renders directly into
+diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemrenderer.rs
 --- i-slint-renderer-skia/itemrenderer.rs
 +++ i-slint-renderer-skia/itemrenderer.rs
-@@ -30,6 +30,9 @@ pub type SkiaBoxShadowCache = BoxShadowCache<skia_safe::Image>;
+@@ -30,6 +30,58 @@
  struct RenderState {
      alpha: f32,
      transform: i_slint_core::lengths::ItemTransform,
 +    /// The clip in the coordinates of the current item, once somebody asked: every item does, and
 +    /// Skia inverts the canvas matrix for each answer.
 +    clip: Option<LogicalRect>,
++}
++
++/// The corners a rounded clip cuts off, as they were before its content was drawn.
++struct CutCorners {
++    /// The clip ends together with this level of the state stack.
++    level: usize,
++    /// The clip and the part of it that can be drawn to, in pixels of the top layer.
++    rect: skia_safe::IRect,
++    visible: skia_safe::IRect,
++    radius: f32,
++    before: Vec<u8>,
++}
++
++impl CutCorners {
++    /// Calls `f` for the runs of pixels on and beyond the rounded edge: their place in the pixels
++    /// of the layer and how much of them the clip covers, from 0 to 256.
++    fn runs(&self, row_bytes: usize, mut f: impl FnMut(core::ops::Range<usize>, i32)) {
++        let Self { rect, visible, radius, .. } = self;
++        for y in rect.top.max(visible.top)..rect.bottom.min(visible.bottom) {
++            // Distances between the centers of the pixel and of the corner's circle.
++            let dy = radius - 0.5 - (y - rect.top).min(rect.bottom - 1 - y) as f32;
++            if dy <= 0. {
++                continue;
++            }
++            let dx = |distance: f32| (distance * distance - dy * dy).max(0.).sqrt();
++            let mut run = |from: i32, to: i32, coverage: i32| {
++                for (from, to) in
++                    [(rect.left + from, rect.left + to), (rect.right - to, rect.right - from)]
++                {
++                    let (from, to) = (from.max(visible.left), to.min(visible.right));
++                    if from < to {
++                        let at = |x: i32| y as usize * row_bytes + x as usize * 4;
++                        f(at(from)..at(to), coverage);
++                    }
++                }
++            };
++            let edge = ((radius - 0.5 - dx(radius + 0.5)).floor() as i32 + 1).max(0);
++            run(0, edge, 0);
++            for column in edge..(radius - 0.5 - dx(radius - 0.5)).ceil() as i32 {
++                let distance = (radius - 0.5 - column as f32).hypot(dy);
++                run(column, column + 1, ((radius + 0.5 - distance) * 256.) as i32);
++            }
++        }
++    }
++}
++
++struct SavedState {
++    state: RenderState,
++    canvas_save_count: usize,
  }
  
- /// The corners a rounded clip cuts off, as they were before its content was drawn.
-@@ -92,6 +95,22 @@ pub struct SkiaItemRenderer<'a> {
+ pub struct SkiaItemRenderer<'a> {
+@@ -37,16 +89,35 @@
+     pub scale_factor: ScaleFactor,
+     pub window: &'a i_slint_core::api::Window,
+     surface: Option<&'a dyn crate::Surface>,
+-    state_stack: Vec<RenderState>,
++    state_stack: Vec<SavedState>,
+     current_state: RenderState,
++    cut_corners: Vec<CutCorners>,
+     image_cache: &'a ItemCache<Option<skia_safe::Image>>,
+     layer_cache: &'a ItemCache<Option<(PhysicalPoint, skia_safe::Image)>>,
+     path_cache: &'a ItemCache<Option<(Vector2D<f32, PhysicalPx>, skia_safe::Path)>>,
+     text_layout_cache: &'a sharedparley::TextLayoutCache,
+     box_shadow_cache: &'a SkiaBoxShadowCache,
++    pub(crate) texture_cache: Option<&'a crate::texture_cache::TextureCache>,
++    pub(crate) text_blobs: Option<&'a crate::text_blobs::TextBlobs>,
  }
  
  impl<'a> SkiaItemRenderer<'a> {
@@ -1475,15 +1583,45 @@ diff -ruN a/i-slint-renderer-skia/software_surface.rs b/i-slint-renderer-skia/so
      /// The device position of the item's origin, when the canvas only translates the item.
      fn translation_origin(&self) -> Option<skia_safe::Point> {
          let transform = self.canvas.local_to_device_as_3x3();
-@@ -117,6 +136,7 @@ impl<'a> SkiaItemRenderer<'a> {
+@@ -72,12 +143,16 @@
              current_state: RenderState {
                  alpha: 1.0,
                  transform: i_slint_core::lengths::ItemTransform::identity(),
 +                clip: None,
              },
-             cut_corners: Vec::new(),
++            cut_corners: Vec::new(),
              image_cache,
-@@ -481,7 +501,7 @@ impl<'a> SkiaItemRenderer<'a> {
+             layer_cache,
+             path_cache,
+             text_layout_cache,
+             box_shadow_cache,
++            texture_cache: None,
++            text_blobs: None,
+         }
+     }
+ 
+@@ -421,6 +496,20 @@
+             item_rc,
+             || {
+                 let image = item.source();
++                // Pictures made from pixels have no key in Slint's own image cache.
++                if let i_slint_core::ImageInner::EmbeddedImage {
++                    buffer,
++                    cache_key: i_slint_core::graphics::ImageCacheKey::Invalid,
++                } = <&i_slint_core::ImageInner>::from(&image)
++                    && let Some(texture_cache) = self.texture_cache
++                    && self.canvas.direct_context().is_some()
++                    && item.colorize().is_transparent()
++                {
++                    return texture_cache.get_or_insert(buffer, || {
++                        super::cached_image::image_buffer_to_skia_image(buffer)
++                            .map(|image| self.upload(image))
++                    });
++                }
+                 super::cached_image::as_skia_image(
+                     image,
+                     &|| item.target_size(),
+@@ -435,7 +524,7 @@
                      if !brush.is_transparent() {
                          self.colorize_image(skia_image, brush)
                      } else {
@@ -1492,7 +1630,7 @@ diff -ruN a/i-slint-renderer-skia/software_surface.rs b/i-slint-renderer-skia/so
                      }
                  })
              },
-@@ -540,10 +560,7 @@ impl<'a> SkiaItemRenderer<'a> {
+@@ -494,10 +583,7 @@
  
          let _saved_canvas = self.pixel_align_origin_auto_restore();
          for fit in fits {
@@ -1503,7 +1641,7 @@ diff -ruN a/i-slint-renderer-skia/software_surface.rs b/i-slint-renderer-skia/so
              let src = skia_safe::IRect::from_xywh(
                  skia_image.width() * fit.clip_rect.origin.x / source_size.width as i32,
                  skia_image.height() * fit.clip_rect.origin.y / source_size.height as i32,
-@@ -559,6 +576,8 @@ impl<'a> SkiaItemRenderer<'a> {
+@@ -513,6 +599,8 @@
                  .into();
  
              if let Some(tiled_offset) = fit.tiled {
@@ -1512,7 +1650,7 @@ diff -ruN a/i-slint-renderer-skia/software_surface.rs b/i-slint-renderer-skia/so
                  let matrix = Matrix::translate(((fit.offset.x as i32), (fit.offset.y as i32)))
                      * Matrix::scale((
                          fit.source_to_target_x * source_size.width as f32
-@@ -603,19 +622,16 @@ impl<'a> SkiaItemRenderer<'a> {
+@@ -557,19 +645,16 @@
                      paint.set_shader(shader);
                      self.canvas.draw_paint(&paint);
                  }
@@ -1539,15 +1677,81 @@ diff -ruN a/i-slint-renderer-skia/software_surface.rs b/i-slint-renderer-skia/so
          }
      }
  
-@@ -1049,6 +1065,7 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
+@@ -589,6 +674,48 @@
+         RenderingResult::ContinueRenderingWithoutChildren
+     }
+ 
++    /// Inside an anti-aliased clip Skia's software rasterizer blends everything row by row, several
++    /// times slower than in a plain rectangle. With access to the pixels, clip to the rectangle and
++    /// put its corners back in `restore_state`. Returns false when that's not possible.
++    fn clip_with_corners(&mut self, shape: &skia_safe::RRect) -> bool {
++        let radii = shape.radii_ref();
++        let Some(origin) = self.translation_origin() else { return false };
++        let Some(layer) = self.canvas.access_top_layer_pixels() else { return false };
++        if layer.info.bytes_per_pixel() != 4 || radii.iter().any(|radius| *radius != radii[0]) {
++            return false;
++        }
++        // The same whole pixels an image inside of the clip is aligned to.
++        let aligned = skia_safe::Point::new(origin.x.round(), origin.y.round());
++        self.canvas.clip_rect(shape.rect().with_offset(aligned - origin), None, false);
++        let Some(visible) = self.canvas.device_clip_bounds() else { return true };
++        if radii[0].x > 0. {
++            let mut corners = CutCorners {
++                level: self.state_stack.len(),
++                rect: shape.rect().with_offset(aligned).round().with_offset(-layer.origin),
++                visible: visible.with_offset(-layer.origin),
++                radius: radii[0].x,
++                before: Vec::new(),
++            };
++            let mut before = Vec::new();
++            corners.runs(layer.row_bytes, |run, _| before.extend_from_slice(&layer.pixels[run]));
++            corners.before = before;
++            self.cut_corners.push(corners);
++        }
++        true
++    }
++
++    /// Clip to the whole pixels that the content of a plain rectangle is aligned to. Smoothing its
++    /// edge leaves a seam next to it, which differs when only a part of the window is repainted.
++    fn clip_to_pixels(&self, shape: &skia_safe::RRect) -> bool {
++        if !shape.is_rect() {
++            return false;
++        }
++        let Some(origin) = self.translation_origin() else { return false };
++        let aligned = skia_safe::Point::new(origin.x.round(), origin.y.round());
++        self.canvas.clip_rect(shape.rect().with_offset(aligned - origin), None, false);
++        true
++    }
++
+     // Snap the alignment anchor; the caller restores the canvas when this returns true.
+     fn save_canvas_and_pixel_align_origin(&self, anchor: PhysicalPoint) -> bool {
+         let local_to_device = self.canvas.local_to_device_as_3x3();
+@@ -956,7 +1083,12 @@
+             return;
+         };
+         self.canvas.save();
+-        self.combine_clip(LogicalRect::from_size(size), backdrop_blur.logical_border_radius());
++        let radius = backdrop_blur.logical_border_radius() * self.scale_factor;
++        self.canvas.clip_rrect(
++            to_skia_rrect(&PhysicalRect::from_size(size * self.scale_factor), &radius),
++            None,
++            true,
++        );
+         let paint = Self::backdrop_layer_paint(self.current_state.alpha);
+         let layer = skia_safe::canvas::SaveLayerRec::default()
+             .bounds(&bounds)
+@@ -968,18 +1100,37 @@
      }
  
      fn combine_clip(&mut self, rect: LogicalRect, radius: LogicalBorderRadius) -> bool {
 +        self.current_state.clip = None;
          let rounded_rect =
              to_skia_rrect(&(rect * self.scale_factor), &(radius * self.scale_factor));
-         if !self.clip_with_corners(&rounded_rect) {
-@@ -1058,11 +1075,27 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
+-        self.canvas.clip_rrect(rounded_rect, None, true);
++        if !self.clip_with_corners(&rounded_rect) && !self.clip_to_pixels(&rounded_rect) {
++            self.canvas.clip_rrect(rounded_rect, None, true);
++        }
+         self.canvas.local_clip_bounds().is_some()
      }
  
      fn get_current_clip(&self) -> LogicalRect {
@@ -1576,7 +1780,7 @@ diff -ruN a/i-slint-renderer-skia/software_surface.rs b/i-slint-renderer-skia/so
          let distance = distance * self.scale_factor;
          self.canvas.translate(skia_safe::Vector::from((distance.x, distance.y)));
      }
-@@ -1074,11 +1107,13 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
+@@ -991,11 +1142,13 @@
      fn rotate(&mut self, angle_in_degrees: f32) {
          self.current_state.transform =
              self.current_state.transform.pre_rotate(euclid::Angle::degrees(angle_in_degrees));
@@ -1590,3 +1794,863 @@ diff -ruN a/i-slint-renderer-skia/software_surface.rs b/i-slint-renderer-skia/so
          self.canvas.scale((x_factor, y_factor));
      }
  
+@@ -1004,13 +1157,27 @@
+     }
+ 
+     fn save_state(&mut self) {
+-        self.canvas.save();
+-        self.state_stack.push(self.current_state);
++        let canvas_save_count = self.canvas.save();
++        self.state_stack.push(SavedState { state: self.current_state, canvas_save_count });
+     }
+ 
+     fn restore_state(&mut self) {
+-        self.current_state = self.state_stack.pop().unwrap();
+-        self.canvas.restore();
++        let level = self.state_stack.len();
++        if let Some(corners) = self.cut_corners.pop_if(|corners| corners.level == level)
++            && let Some(layer) = self.canvas.access_top_layer_pixels()
++        {
++            let mut before = corners.before.iter();
++            corners.runs(layer.row_bytes, |run, coverage| {
++                for (now, before) in layer.pixels[run].iter_mut().zip(&mut before) {
++                    let before = *before as i32;
++                    *now = (before + (((*now as i32 - before) * coverage) >> 8)) as u8;
++                }
++            });
++        }
++        let saved = self.state_stack.pop().unwrap();
++        debug_assert!(self.canvas.save_count() > saved.canvas_save_count);
++        self.current_state = saved.state;
++        self.canvas.restore_to_count(saved.canvas_save_count);
+     }
+ 
+     fn scale_factor(&self) -> ScaleFactor {
+@@ -1105,26 +1272,13 @@
+                 paint.set_alpha_f(opacity);
+                 paint
+             };
++            // `restore_state` closes the layer after the children.
+             self.canvas.save_layer(&layer.paint(&paint));
+-            self.state_stack.push(self.current_state);
+             self.current_state.alpha = 1.0;
+-
+-            let window_adapter = WindowInner::from_pub(self.window).window_adapter();
+-
+-            i_slint_core::item_rendering::render_item_children(
+-                self,
+-                item_rc.item_tree(),
+-                item_rc.index() as isize,
+-                &window_adapter,
+-            );
+-
+-            self.current_state = self.state_stack.pop().unwrap();
+-            self.canvas.restore();
+-            RenderingResult::ContinueRenderingWithoutChildren
+         } else {
+             self.apply_opacity(opacity);
+-            RenderingResult::ContinueRenderingChildren
+         }
++        RenderingResult::ContinueRenderingChildren
+     }
+ 
+     fn visit_layer(
+@@ -1183,6 +1337,8 @@
+             self.text_layout_cache,
+             self.box_shadow_cache,
+         );
++        sub_renderer.texture_cache = self.texture_cache;
++        sub_renderer.text_blobs = self.text_blobs;
+         sub_renderer.translate(-bounding_rect.origin.to_vector());
+ 
+         i_slint_core::item_rendering::render_item_children(
+@@ -1273,6 +1429,12 @@
+         else {
+             return;
+         };
++        let mut style = crate::text_blobs::Style {
++            typeface: type_face.unique_id(),
++            size: font_size.get(),
++            skew: 0.,
++            embolden: synthesis.embolden(),
++        };
+         let mut font = skia_safe::Font::from_typeface(type_face, font_size.get());
+         font.set_subpixel(true);
+         // The typeface itself is cached (keyed on blob + variation settings, not synthesis), so
+@@ -1284,21 +1446,35 @@
+         if let Some(skew_degrees) = synthesis.skew() {
+             // Skia skews text left/right relative to the y-axis; a negative skew leans glyphs
+             // to the right, matching the forward lean of real italic/oblique faces.
+-            font.set_skew_x(-skew_degrees.to_radians().tan());
++            style.skew = -skew_degrees.to_radians().tan();
++            font.set_skew_x(style.skew);
+         }
+ 
+-        let (glyph_ids, glyph_positions): (Vec<_>, Vec<_>) = glyphs_it
+-            .into_iter()
+-            .map(|g| (g.id as skia_safe::GlyphId, skia_safe::Point::new(g.x, g.y + y_offset.get())))
+-            .unzip();
+-
+-        self.canvas.draw_glyphs_at(
+-            &glyph_ids,
+-            skia_safe::canvas::GlyphPositions::Points(&glyph_positions),
+-            skia_safe::Point::default(),
+-            &font,
+-            &brush,
+-        );
++        std::thread_local! {
++            /// Every run of text needs both lists, dozens of times per frame.
++            static GLYPHS: std::cell::RefCell<(Vec<skia_safe::GlyphId>, Vec<skia_safe::Point>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
++        }
++        GLYPHS.with_borrow_mut(|(ids, positions)| {
++            ids.clear();
++            positions.clear();
++            for g in glyphs_it {
++                ids.push(g.id as skia_safe::GlyphId);
++                positions.push(skia_safe::Point::new(g.x, g.y + y_offset.get()));
++            }
++            if let Some(blob) =
++                self.text_blobs.and_then(|blobs| blobs.get(style, &font, ids, positions))
++            {
++                self.canvas.draw_text_blob(&blob, skia_safe::Point::default(), &brush);
++                return;
++            }
++            self.canvas.draw_glyphs_at(
++                ids,
++                skia_safe::canvas::GlyphPositions::Points(positions),
++                skia_safe::Point::default(),
++                &font,
++                &brush,
++            );
++        });
+     }
+ 
+     fn fill_rectangle(
+diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
+--- i-slint-renderer-skia/lib.rs
++++ i-slint-renderer-skia/lib.rs
+@@ -38,6 +38,8 @@
+ mod cached_image;
+ mod font_cache;
+ mod itemrenderer;
++mod text_blobs;
++mod texture_cache;
+ 
+ #[cfg(skia_backend_software)]
+ pub mod software_surface;
+@@ -400,15 +402,45 @@
+     }
+ }
+ 
+-fn create_partial_renderer_state(
+-    maybe_surface: Option<&dyn Surface>,
+-) -> Option<PartialRenderingState> {
+-    maybe_surface
+-        .map_or_else(
+-            || std::env::var("SLINT_SKIA_PARTIAL_RENDERING").as_deref().is_ok(),
+-            |surface| surface.use_partial_rendering(),
+-        )
+-        .then(PartialRenderingState::default)
++std::thread_local! {
++    static UNDERLAY: RefCell<Option<Box<dyn Fn() -> bool>>> = const { RefCell::new(None) };
++}
++
++/// Tells whether the rendering notifier draws below the scene in the frame about to be rendered.
++/// Without an answer it might draw at any time, and every frame repaints the whole window.
++pub fn set_underlay_query(query: impl Fn() -> bool + 'static) {
++    UNDERLAY.set(Some(Box::new(query)));
++}
++
++/// While the whole window keeps moving, as in a scroll, looking for what changed is wasted work.
++#[derive(Clone, Copy, Default)]
++struct Busy {
++    /// So many frames are painted whole before the next look.
++    whole_frames: u8,
++    last_frame: Option<std::time::Instant>,
++}
++
++impl Busy {
++    const FRAMES: u8 = 30;
++    /// A longer break ends the movement.
++    const BREAK: core::time::Duration = core::time::Duration::from_millis(50);
++
++    fn skips_search(&mut self, now: std::time::Instant) -> bool {
++        let paused = self.last_frame.replace(now).is_none_or(|last| now - last > Self::BREAK);
++        if paused {
++            self.whole_frames = 0;
++        }
++        let skips = self.whole_frames > 0;
++        self.whole_frames = self.whole_frames.saturating_sub(1);
++        skips
++    }
++
++    /// `share`: the part of the window that this frame had to repaint.
++    fn changed(&mut self, share: f32) {
++        if share > 0.6 {
++            self.whole_frames = Self::FRAMES;
++        }
++    }
+ }
+ 
+ #[derive(Default)]
+@@ -444,10 +476,18 @@
+     surface: RefCell<Option<Box<dyn Surface>>>,
+     surface_factory: SurfaceFactoryFn,
+     pre_present_callback: RefCell<Option<Box<dyn FnMut()>>>,
+-    partial_rendering_state: Option<PartialRenderingState>,
++    partial_rendering_state: PartialRenderingState,
++    partial_rendering_forced: bool,
++    surface_uses_partial_rendering: Cell<bool>,
++    /// The last frame was painted whole, and nobody tracked what changed.
++    was_whole: Cell<bool>,
++    busy: Cell<Busy>,
++    texture_cache: texture_cache::TextureCache,
++    text_blobs: text_blobs::TextBlobs,
+     dirty_region_debug_mode: DirtyRegionDebugMode,
+-    /// Tracking dirty regions indexed by buffer age - 1. More than 3 back buffers aren't supported, but also unlikely to happen.
+-    dirty_region_history: RefCell<[DirtyRegion; 3]>,
++    /// The dirty regions of the last frames, most recent first.
++    /// A buffer of age n misses the first n - 1, so ages above 5 get a full repaint.
++    dirty_region_history: RefCell<[DirtyRegion; 5]>,
+     shared_context: SkiaSharedContext,
+ }
+ 
+@@ -478,7 +518,6 @@
+     fn new_with_surface_factory(
+         context: &SkiaSharedContext,
+         surface_factory: SurfaceFactoryFn,
+-        partial_rendering_state: Option<PartialRenderingState>,
+     ) -> Self {
+         Self {
+             maybe_window_adapter: Default::default(),
+@@ -494,7 +533,13 @@
+             surface: Default::default(),
+             surface_factory,
+             pre_present_callback: Default::default(),
+-            partial_rendering_state,
++            partial_rendering_state: Default::default(),
++            partial_rendering_forced: std::env::var("SLINT_SKIA_PARTIAL_RENDERING").is_ok(),
++            surface_uses_partial_rendering: Cell::new(false),
++            was_whole: Cell::new(false),
++            busy: Default::default(),
++            texture_cache: Default::default(),
++            text_blobs: Default::default(),
+             dirty_region_debug_mode: Default::default(),
+             dirty_region_history: Default::default(),
+             shared_context: context.clone(),
+@@ -506,7 +551,6 @@
+         Self::new_with_surface_factory(
+             context,
+             create_default_surface,
+-            create_partial_renderer_state(None),
+         )
+     }
+ 
+@@ -516,7 +560,6 @@
+         Self::new_with_surface_factory(
+             context,
+             surface_factory::<software_surface::SoftwareSurface>,
+-            PartialRenderingState::default().into(),
+         )
+     }
+ 
+@@ -526,7 +569,6 @@
+         Self::new_with_surface_factory(
+             context,
+             surface_factory::<opengl_surface::OpenGLSurface>,
+-            create_partial_renderer_state(None),
+         )
+     }
+ 
+@@ -536,7 +578,6 @@
+         Self::new_with_surface_factory(
+             context,
+             metal_wgpu_surface_factory,
+-            create_partial_renderer_state(None),
+         )
+     }
+ 
+@@ -546,7 +587,6 @@
+         Self::new_with_surface_factory(
+             context,
+             vulkan_wgpu_surface_factory,
+-            create_partial_renderer_state(None),
+         )
+     }
+ 
+@@ -556,7 +596,6 @@
+         Self::new_with_surface_factory(
+             context,
+             direct3d_wgpu_surface_factory,
+-            create_partial_renderer_state(None),
+         )
+     }
+ 
+@@ -566,7 +605,6 @@
+         Self::new_with_surface_factory(
+             context,
+             surface_factory::<wgpu_30_surface::WGPUSurface>,
+-            create_partial_renderer_state(None),
+         )
+     }
+ 
+@@ -576,7 +614,6 @@
+         Self::new_with_surface_factory(
+             context,
+             surface_factory::<wgpu_29_surface::WGPUSurface>,
+-            create_partial_renderer_state(None),
+         )
+     }
+ 
+@@ -604,10 +641,8 @@
+             |_, _, _, _, _, _| {
+                 Err("Skia renderer constructed with surface does not support dynamic surface re-creation".into())
+             },
+-            create_partial_renderer_state(Some(surface.as_ref())),
+         );
+-        renderer.rendering_first_time.set(true);
+-        *renderer.surface.borrow_mut() = Some(surface);
++        renderer.set_surface(surface);
+         renderer
+     }
+ 
+@@ -626,13 +661,18 @@
+         self.layer_cache.clear_all();
+         self.path_cache.clear_all();
+         self.box_shadow_cache.clear();
+-        self.text_layout_cache.clear_all();
++        self.texture_cache.clear();
++        self.text_blobs.clear();
++        self.text_layout_cache.release_shaped();
+     }
+ 
+     /// Reset the surface to a new surface. (destroy the previously set surface if any)
+     pub fn set_surface(&self, surface: Box<dyn Surface + 'static>) {
+         self.clear_graphics_caches();
+         self.rendering_first_time.set(true);
++        self.partial_rendering_state.clear_cache();
++        self.partial_rendering_state.force_screen_refresh();
++        self.surface_uses_partial_rendering.set(surface.use_partial_rendering());
+         *self.surface.borrow_mut() = Some(surface);
+     }
+ 
+@@ -705,6 +745,8 @@
+ 
+     /// Drops the GPU resources Skia caches, so that the next frame uploads glyphs and images again.
+     pub fn free_gpu_resources(&self) {
++        self.texture_cache.clear();
++        self.text_blobs.clear();
+         if let Some(surface) = self.surface.borrow().as_ref() {
+             surface.free_gpu_resources();
+         }
+@@ -840,6 +882,15 @@
+             &self.text_layout_cache,
+             &self.box_shadow_cache,
+         );
++        skia_item_renderer.texture_cache = Some(&self.texture_cache);
++        skia_item_renderer.text_blobs = Some(&self.text_blobs);
++
++        // The snapshot of a window has no notifier to draw below it.
++        let has_underlay = invoke_rendering_notifier && self.has_underlay();
++        let mut busy = self.busy.get();
++        // Forced means every frame, for tests.
++        let is_busy = busy.skips_search(std::time::Instant::now()) && !self.partial_rendering_forced;
++        let paints_whole = has_underlay || is_busy;
+ 
+         let scale_factor = ScaleFactor::new(window_inner.scale_factor());
+         let logical_window_size = i_slint_core::lengths::logical_size_from_api(
+@@ -853,7 +904,16 @@
+             let mut partial_renderer;
+             let mut dirty_region_to_visualize = None;
+ 
+-            if let Some(partial_rendering_state) = self.partial_rendering_state() {
++            if paints_whole {
++                self.was_whole.set(true);
++                let mut dirty_region_history = self.dirty_region_history.borrow_mut();
++                dirty_region_history.rotate_right(1);
++                dirty_region_history[0] = LogicalRect::from_size(logical_window_size).into();
++            } else if let Some(partial_rendering_state) = self.partial_rendering_state() {
++                let starts_over = self.was_whole.take();
++                if starts_over {
++                    partial_rendering_state.force_screen_refresh();
++                }
+                 partial_renderer =
+                     partial_rendering_state.create_partial_renderer(skia_item_renderer);
+ 
+@@ -890,6 +950,12 @@
+ 
+                 dirty_region = partial_renderer.dirty_region.clone().into();
+ 
++                // A frame that starts over is whole by itself and tells nothing.
++                if !starts_over {
++                    let changed: f32 = dirty_region_for_this_frame.iter().map(|b| b.area()).sum();
++                    busy.changed(changed / logical_window_size.area());
++                }
++
+                 dirty_region_history.rotate_right(1);
+                 dirty_region_history[0] = dirty_region_for_this_frame;
+ 
+@@ -912,6 +978,8 @@
+                     }
+                 }
+ 
++                partial_renderer.dirty_region =
++                    partial_renderer.dirty_region.round_out_to_pixels(scale_factor);
+                 item_renderer = &mut partial_renderer;
+             }
+ 
+@@ -938,7 +1006,7 @@
+                 }
+             }
+ 
+-            if invoke_rendering_notifier && self.has_rendering_notifier.get() {
++            if has_underlay {
+                 // For the BeforeRendering rendering notifier callback it's important that this happens *after* clearing
+                 // the back buffer, in order to allow the callback to provide its own rendering of the background.
+                 // Skia's clear() will merely schedule a clear call, so flush right away to make it immediate.
+@@ -988,9 +1056,15 @@
+             }
+         }
+ 
++        if let (Some(surface), Some(dirty_region)) = (surface, &dirty_region) {
++            // Skia has only recorded the frame so far.
++            surface.set_damage_region(dirty_region, scale_factor, window.size());
++        }
+         if let Some(ctx) = gr_context.as_mut() {
+             ctx.flush(None).map_err(|err| format!("Skia renderer: {err}"))?;
+         }
++        self.text_blobs.end_frame();
++        self.busy.set(busy);
+ 
+         Ok(dirty_region)
+     }
+@@ -1016,7 +1090,14 @@
+ 
+     fn partial_rendering_state(&self) -> Option<&PartialRenderingState> {
+         // We don't know where the application might render to, so disable partial rendering.
+-        if self.has_rendering_notifier.get() { None } else { self.partial_rendering_state.as_ref() }
++        let enabled = (self.partial_rendering_forced || self.surface_uses_partial_rendering.get())
++            && (!self.has_rendering_notifier.get() || UNDERLAY.with_borrow(|query| query.is_some()));
++        enabled.then_some(&self.partial_rendering_state)
++    }
++
++    fn has_underlay(&self) -> bool {
++        self.has_rendering_notifier.get()
++            && UNDERLAY.with_borrow(|query| query.as_ref().is_none_or(|query| query()))
+     }
+ }
+ 
+@@ -1191,10 +1272,21 @@
+     ) -> Result<(), i_slint_core::platform::PlatformError>;
+     fn bits_per_pixel(&self) -> Result<u8, PlatformError>;
+ 
++    /// Returns true when `render` passes the back buffer's age to its callback.
++    /// The renderer then repaints only the regions that changed since that buffer was shown.
+     fn use_partial_rendering(&self) -> bool {
+         false
+     }
+ 
++    /// Called before the first drawing command of a partially repainted frame is submitted.
++    fn set_damage_region(
++        &self,
++        _region: &DirtyRegion,
++        _scale_factor: ScaleFactor,
++        _size: PhysicalWindowSize,
++    ) {
++    }
++
+     fn import_opengl_texture(
+         &self,
+         _canvas: &skia_safe::Canvas,
+diff -ruN a/i-slint-renderer-skia/opengl_surface.rs b/i-slint-renderer-skia/opengl_surface.rs
+--- i-slint-renderer-skia/opengl_surface.rs
++++ i-slint-renderer-skia/opengl_surface.rs
+@@ -14,6 +14,7 @@
+ };
+ use i_slint_core::api::{GraphicsAPI, PhysicalSize as PhysicalWindowSize, Window};
+ use i_slint_core::graphics::{BorrowedOpenGLTexture, RequestedGraphicsAPI, RequestedOpenGLVersion};
++use i_slint_core::lengths::ScaleFactor;
+ use i_slint_core::partial_renderer::DirtyRegion;
+ use i_slint_core::platform::PlatformError;
+ use i_slint_core::renderer::DrawOutcome;
+@@ -56,6 +57,47 @@
+     gr_context: RefCell<skia_safe::gpu::DirectContext>,
+     glutin_context: GlutinContext,
+     glutin_surface: glutin::surface::Surface<glutin::surface::WindowSurface>,
++    #[cfg(not(target_vendor = "apple"))]
++    set_damage_region: Option<SetDamageRegion>,
++}
++
++/// `eglSetDamageRegionKHR` of `EGL_KHR_partial_update`.
++#[cfg(not(target_vendor = "apple"))]
++type SetDamageRegion = unsafe extern "system" fn(
++    display: *const core::ffi::c_void,
++    surface: *const core::ffi::c_void,
++    rects: *const i32,
++    count: i32,
++) -> u32;
++
++/// The region in pixels from the bottom left corner. Empty when that's the whole window: EGL
++/// takes no rectangles for all of it.
++#[cfg(not(target_vendor = "apple"))]
++fn damage_rects(
++    region: &DirtyRegion,
++    scale_factor: ScaleFactor,
++    size: PhysicalWindowSize,
++) -> Vec<glutin::surface::Rect> {
++    let (width, height) = (size.width as i32, size.height as i32);
++    let rects: Vec<_> = region
++        .iter()
++        .map(|rect| {
++            let rect = (rect.cast::<f32>() * scale_factor).round_out().cast::<i32>();
++            let (left, right) = (rect.min.x.max(0), rect.max.x.min(width));
++            let (top, bottom) = (rect.min.y.max(0), rect.max.y.min(height));
++            glutin::surface::Rect::new(left, height - bottom, (right - left).max(0), (bottom - top).max(0))
++        })
++        .collect();
++    if rects.iter().any(|rect| rect.width >= width && rect.height >= height) {
++        return Vec::new();
++    }
++    rects
++}
++
++#[cfg(not(target_vendor = "apple"))]
++fn egl_extension(surface: &glutin::surface::Surface<WindowSurface>, name: &str) -> bool {
++    matches!(surface, glutin::surface::Surface::Egl(surface)
++        if glutin::display::GetDisplayExtensions::extensions(&surface.display()).contains(name))
+ }
+ 
+ impl super::Surface for OpenGLSurface {
+@@ -98,7 +140,7 @@
+ 
+     fn render(
+         &self,
+-        _window: &Window,
++        window: &Window,
+         size: PhysicalWindowSize,
+         callback: &dyn Fn(
+             &skia_safe::Canvas,
+@@ -139,12 +181,29 @@
+             u8::try_from(self.glutin_surface.buffer_age()).unwrap_or_default(),
+         );
+         skia_canvas.restore();
+-        result?;
++        let dirty_region = result?;
+ 
+         if let Some(pre_present_callback) = pre_present_callback.borrow_mut().as_mut() {
+             pre_present_callback();
+         }
+ 
++        // The compositor redraws only what changed as well.
++        #[cfg(not(target_vendor = "apple"))]
++        if let (
++            Some(dirty_region),
++            glutin::surface::Surface::Egl(egl_surface),
++            glutin::context::PossiblyCurrentContext::Egl(egl_context),
++        ) = (&dirty_region, &self.glutin_surface, &**current_context)
++        {
++            let rects =
++                damage_rects(dirty_region, ScaleFactor::new(window.scale_factor()), size);
++            if !rects.is_empty()
++                && egl_surface.swap_buffers_with_damage(egl_context, &rects).is_ok()
++            {
++                return Ok(DrawOutcome::Success);
++            }
++        }
++
+         self.glutin_surface.swap_buffers(current_context).map(|_| DrawOutcome::Success).map_err(
+             |glutin_error| {
+                 format!("Skia OpenGL Renderer: Error swapping buffers: {glutin_error}").into()
+@@ -162,6 +221,39 @@
+         Ok(())
+     }
+ 
++    // glutin has no EGL on Apple platforms, and reports no buffer age on WGL.
++    #[cfg(not(target_vendor = "apple"))]
++    fn use_partial_rendering(&self) -> bool {
++        egl_extension(&self.glutin_surface, "EGL_EXT_buffer_age")
++    }
++
++    /// Without this a tiled GPU loads the whole buffer to repaint a corner of it.
++    #[cfg(not(target_vendor = "apple"))]
++    fn set_damage_region(
++        &self,
++        region: &DirtyRegion,
++        scale_factor: ScaleFactor,
++        size: PhysicalWindowSize,
++    ) {
++        use glutin::display::{AsRawDisplay, RawDisplay};
++        use glutin::surface::{AsRawSurface, RawSurface};
++        let Some(set_damage_region) = self.set_damage_region else { return };
++        let rects = damage_rects(region, scale_factor, size);
++        if rects.is_empty() {
++            return;
++        }
++        let rects: Vec<i32> =
++            rects.iter().flat_map(|rect| [rect.x, rect.y, rect.width, rect.height]).collect();
++        #[allow(irrefutable_let_patterns)]
++        if let (RawDisplay::Egl(display), RawSurface::Egl(surface)) =
++            (self.glutin_context.display().raw_display(), self.glutin_surface.raw_surface())
++        {
++            // SAFETY: both handles live as long as `self`, and the list holds four numbers per
++            // rectangle, as the extension that provides the function asks for.
++            unsafe { set_damage_region(display, surface, rects.as_ptr(), rects.len() as i32 / 4) };
++        }
++    }
++
+     fn bits_per_pixel(&self) -> Result<u8, PlatformError> {
+         let config = self.glutin_context.config();
+         let rgb_bits = match config.color_buffer_type() {
+@@ -313,12 +405,23 @@
+         )?
+         .into();
+ 
++        #[cfg(not(target_vendor = "apple"))]
++        let set_damage_region = egl_extension(&glutin_surface, "EGL_KHR_partial_update")
++            .then(|| current_glutin_context.display().get_proc_address(c"eglSetDamageRegionKHR"))
++            .filter(|address| !address.is_null())
++            // SAFETY: the display has the extension, so this is its function.
++            .map(|address| unsafe {
++                core::mem::transmute::<*const core::ffi::c_void, SetDamageRegion>(address)
++            });
++
+         Ok(Self {
+             fb_info,
+             surface,
+             gr_context: RefCell::new(gr_context),
+             glutin_context: GlutinContext::new(current_glutin_context),
+             glutin_surface,
++            #[cfg(not(target_vendor = "apple"))]
++            set_damage_region,
+         })
+     }
+ 
+diff -ruN a/i-slint-renderer-skia/software_surface.rs b/i-slint-renderer-skia/software_surface.rs
+--- i-slint-renderer-skia/software_surface.rs
++++ i-slint-renderer-skia/software_surface.rs
+@@ -98,7 +98,15 @@
+                     }
+                 })
+                 .collect::<Vec<_>>();
+-            target_buffer.present_with_damage(&damage_rects)
++            // A Wayland commit that attaches a buffer without any damage is not picked up by
++            // KWin: it keeps holding the previous buffer and never releases it, so the next
++            // `buffer_mut()` blocks forever and the window stops answering pings. Present the
++            // whole buffer instead. Windows doesn't wait for a frame that changes nothing.
++            if damage_rects.is_empty() {
++                if cfg!(target_os = "windows") { Ok(()) } else { target_buffer.present() }
++            } else {
++                target_buffer.present_with_damage(&damage_rects)
++            }
+         } else {
+             target_buffer.present()
+         }
+diff -ruN a/i-slint-renderer-skia/text_blobs.rs b/i-slint-renderer-skia/text_blobs.rs
+--- i-slint-renderer-skia/text_blobs.rs
++++ i-slint-renderer-skia/text_blobs.rs
+@@ -0,0 +1,127 @@
++// Copyright © SixtyFPS GmbH <info@slint.dev>
++// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
++
++//! Glyph runs as Skia text blobs. Skia prepares the glyphs of a blob once and finds them by the
++//! blob's id, but does it anew for glyphs that come as plain lists. The blobs are looked up by
++//! what they draw, so that a changed text can't meet its old blob.
++
++use std::cell::RefCell;
++use std::collections::HashMap;
++use std::hash::{BuildHasher, Hasher};
++
++/// Blobs that weren't drawn for this many frames go away, a quarter of a minute of scrolling.
++const KEPT_FRAMES: u32 = 2000;
++/// How often to look for them.
++const SWEEP_FRAMES: u32 = 256;
++
++/// What a font adds to the glyphs.
++#[derive(Clone, Copy, PartialEq)]
++pub struct Style {
++    pub typeface: u32,
++    pub size: f32,
++    pub skew: f32,
++    pub embolden: bool,
++}
++
++struct Entry {
++    style: Style,
++    glyphs: Box<[skia_safe::GlyphId]>,
++    positions: Box<[skia_safe::Point]>,
++    blob: skia_safe::TextBlob,
++    used: u32,
++}
++
++#[derive(Default)]
++struct Inner {
++    blobs: HashMap<u64, Entry, BuildKeyHasher>,
++    frame: u32,
++}
++
++#[derive(Default)]
++pub struct TextBlobs(RefCell<Inner>);
++
++/// The key is a hash already.
++#[derive(Default, Clone, Copy)]
++struct BuildKeyHasher;
++struct KeyHasher(u64);
++
++impl BuildHasher for BuildKeyHasher {
++    type Hasher = KeyHasher;
++    fn build_hasher(&self) -> KeyHasher {
++        KeyHasher(0)
++    }
++}
++
++impl Hasher for KeyHasher {
++    fn finish(&self) -> u64 {
++        self.0
++    }
++    fn write(&mut self, _: &[u8]) {
++        unreachable!()
++    }
++    fn write_u64(&mut self, key: u64) {
++        self.0 = key;
++    }
++}
++
++fn key(style: &Style, glyphs: &[skia_safe::GlyphId], positions: &[skia_safe::Point]) -> u64 {
++    let mix = |hash: u64, x: u64| (hash.rotate_left(5) ^ x).wrapping_mul(0x517c_c1b7_2722_0a95);
++    let mut hash = mix(style.typeface as u64, (style.size.to_bits() as u64) << 1 | style.embolden as u64);
++    hash = mix(hash, style.skew.to_bits() as u64);
++    for (glyph, at) in glyphs.iter().zip(positions) {
++        hash = mix(hash, (at.x.to_bits() as u64) << 32 | at.y.to_bits() as u64);
++        hash = mix(hash, *glyph as u64);
++    }
++    // The table takes its slot from the low bits and its tag from the high ones.
++    hash ^ (hash >> 32)
++}
++
++impl TextBlobs {
++    pub fn get(
++        &self,
++        style: Style,
++        font: &skia_safe::Font,
++        glyphs: &[skia_safe::GlyphId],
++        positions: &[skia_safe::Point],
++    ) -> Option<skia_safe::TextBlob> {
++        let mut inner = self.0.borrow_mut();
++        let (key, frame) = (key(&style, glyphs, positions), inner.frame);
++        if let Some(entry) = inner.blobs.get_mut(&key)
++            && entry.style == style
++            && *entry.glyphs == *glyphs
++            && *entry.positions == *positions
++        {
++            entry.used = frame;
++            return Some(entry.blob.clone());
++        }
++        let mut builder = skia_safe::TextBlobBuilder::new();
++        let (to_glyphs, to_positions) = builder.alloc_run_pos(font, glyphs.len(), None);
++        to_glyphs.copy_from_slice(glyphs);
++        to_positions.copy_from_slice(positions);
++        let blob = builder.make()?;
++        inner.blobs.insert(
++            key,
++            Entry {
++                style,
++                glyphs: glyphs.into(),
++                positions: positions.into(),
++                blob: blob.clone(),
++                used: frame,
++            },
++        );
++        Some(blob)
++    }
++
++    pub fn end_frame(&self) {
++        let mut inner = self.0.borrow_mut();
++        inner.frame = inner.frame.wrapping_add(1);
++        let frame = inner.frame;
++        if frame.is_multiple_of(SWEEP_FRAMES) {
++            inner.blobs.retain(|_, entry| frame.wrapping_sub(entry.used) < KEPT_FRAMES);
++        }
++    }
++
++    pub fn clear(&self) {
++        self.0.borrow_mut().blobs.clear();
++    }
++}
+diff -ruN a/i-slint-renderer-skia/texture_cache.rs b/i-slint-renderer-skia/texture_cache.rs
+--- i-slint-renderer-skia/texture_cache.rs
++++ i-slint-renderer-skia/texture_cache.rs
+@@ -0,0 +1,74 @@
++// Copyright © SixtyFPS GmbH <info@slint.dev>
++// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
++
++//! Textures of pixel buffers, shared by all the items that show the same picture. The item cache
++//! keeps one image per item: a row that comes back to the screen would upload its cover again.
++
++use i_slint_core::graphics::SharedImageBuffer;
++use std::cell::RefCell;
++use std::collections::HashMap;
++
++/// Pictures nobody shows are kept up to this many bytes.
++const BUDGET: usize = 24 << 20;
++
++struct Entry {
++    /// Keeps the address in the key from being given to another picture.
++    _buffer: SharedImageBuffer,
++    image: skia_safe::Image,
++    bytes: usize,
++    used: u64,
++}
++
++#[derive(Default)]
++struct Inner {
++    entries: HashMap<(usize, usize), Entry>,
++    bytes: usize,
++    clock: u64,
++}
++
++#[derive(Default)]
++pub struct TextureCache(RefCell<Inner>);
++
++fn pixels(buffer: &SharedImageBuffer) -> Option<&[u8]> {
++    match buffer {
++        SharedImageBuffer::RGB8(pixels) => Some(pixels.as_bytes()),
++        SharedImageBuffer::RGBA8(pixels) | SharedImageBuffer::RGBA8Premultiplied(pixels) => {
++            Some(pixels.as_bytes())
++        }
++        #[allow(unreachable_patterns)]
++        _ => None,
++    }
++}
++
++impl TextureCache {
++    pub fn get_or_insert(
++        &self,
++        buffer: &SharedImageBuffer,
++        upload: impl FnOnce() -> Option<skia_safe::Image>,
++    ) -> Option<skia_safe::Image> {
++        let Some(pixels) = pixels(buffer) else { return upload() };
++        let (key, bytes) = ((pixels.as_ptr() as usize, pixels.len()), pixels.len());
++        let mut inner = self.0.borrow_mut();
++        inner.clock += 1;
++        let clock = inner.clock;
++        if let Some(entry) = inner.entries.get_mut(&key) {
++            entry.used = clock;
++            return Some(entry.image.clone());
++        }
++        let image = upload()?;
++        inner.bytes += bytes;
++        inner.entries.insert(
++            key,
++            Entry { _buffer: buffer.clone(), image: image.clone(), bytes, used: clock },
++        );
++        while inner.bytes > BUDGET && inner.entries.len() > 1 {
++            let oldest = *inner.entries.iter().min_by_key(|(_, entry)| entry.used).unwrap().0;
++            inner.bytes -= inner.entries.remove(&oldest).unwrap().bytes;
++        }
++        Some(image)
++    }
++
++    pub fn clear(&self) {
++        *self.0.borrow_mut() = Default::default();
++    }
++}

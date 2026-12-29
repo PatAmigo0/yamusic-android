@@ -484,6 +484,9 @@ unsafe fn make_target(gl: &glow::Context, width: i32, height: i32) -> Result<Tar
 
 /// Шейдер волны рисуется перед интерфейсом в каждом кадре, пока окно на экране.
 pub fn install_wave(ui: &crate::App, fragment: String, wave: Rc<RefCell<Option<Wave>>>) {
+    // Пока волны не видно, Slint перерисовывает только то, что изменилось.
+    let shown = ui.as_weak();
+    i_slint_renderer_skia::set_underlay_query(move || shown.upgrade().is_some_and(|ui| ui.get_wave_visible()));
     let weak = ui.as_weak();
     let res = ui.window().set_rendering_notifier(move |state, api| match state {
         slint::RenderingState::RenderingSetup => {
