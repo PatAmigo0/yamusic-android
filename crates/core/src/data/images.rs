@@ -112,7 +112,7 @@ fn neighbours(from: usize, to: usize) -> Vec<(usize, u16)> {
 /// Уменьшить картинку, где на точку `C` байт. На выходе RGBA. `image::imageops::resize` тратит на
 /// это втрое больше, чем на разбор самого JPEG.
 fn shrink<const C: usize>(mut src: Vec<u8>, (mut w, mut h): (usize, usize), (nw, nh): (usize, usize)) -> Vec<u8> {
-    while w >= nw * 2 && h >= nh * 2 {
+    while w >= nw * 2 && h >= nh * 2 && w >= 4 && h >= 4 {
         src = halve::<C>(&src, w, h);
         (w, h) = (w / 2, h / 2);
     }
@@ -375,6 +375,18 @@ mod tests {
         }
         assert_eq!(fitted(50, 50, 100), None);
         assert_eq!(decode(&encoded(RgbImage::new(300, 1).into(), ImageFormat::Png), 100).unwrap().width, 300);
+    }
+
+    #[test]
+    fn narrow_images_shrink_without_panicking() {
+        for (w, h, ew, eh) in [(3, 300, 1, 100), (2, 300, 1, 100), (300, 3, 100, 1), (300, 2, 100, 1)] {
+            let rgb = encoded(RgbImage::from_pixel(w, h, image::Rgb([10, 20, 30])).into(), ImageFormat::Png);
+            let small = decode(&rgb, 100).unwrap();
+            assert_eq!((small.width, small.height, small.pixels.len()), (ew, eh, (ew * eh * 4) as usize));
+            let rgba = encoded(Rgba::from_pixel(w, h, image::Rgba([10, 20, 30, 128])).into(), ImageFormat::Png);
+            let small = decode(&rgba, 100).unwrap();
+            assert_eq!((small.width, small.height, small.pixels[3]), (ew, eh, 128));
+        }
     }
 
     /// Замер, а не проверка: `cargo test --release decode_speed -- --ignored --nocapture`.

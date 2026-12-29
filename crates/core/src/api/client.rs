@@ -568,7 +568,7 @@ impl Api {
             }
             return Err(format!("HTTP {status}: {said}"));
         }
-        let v = reply.map_err(|(_, e)| e.to_string())?;
+        let v = reply.map_err(|(text, _)| format!("HTTP {status}: {}", short(&text)))?;
         Ok(v.into_result().unwrap_or_else(|whole| whole))
     }
 
@@ -1041,5 +1041,20 @@ mod tests {
         assert!(api.send_text(api.http.get(format!("http://{addr}/slow"))).is_err());
         assert!(started.elapsed() < Duration::from_millis(350));
         assert_eq!(h.join().unwrap().as_deref(), Some("yandex-music-api"));
+    }
+
+    #[test]
+    fn send_raw_marks_captive_portal_html_as_temporary() {
+        let html = "<html><body>Sign in to Wi-Fi</body></html>";
+        let reply = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}", html.len());
+        let (base, asked) = serve(vec![reply]);
+        let api = Api::local_server(base);
+        let err = api.get_raw("/landing/skeleton/main").err().unwrap();
+        assert!(is_temporary(&err), "portal error must be temporary: {err}");
+        assert_eq!(for_screen(&err), "Wi-Fi просит войти в сеть");
+        let page = Optional::default();
+        assert!(page.part(Err(err)).is_ok());
+        assert!(page.is_unsure());
+        asked.join().unwrap();
     }
 }
