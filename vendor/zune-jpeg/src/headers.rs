@@ -692,7 +692,7 @@ where
     let mut output = [i32::default(); 64];
 
     for i in 0..64 {
-        output[UN_ZIGZAG[i]] = i32::from(a[i]);
+        output[UN_ZIGZAG[i] as usize] = i32::from(a[i]);
     }
 
     output

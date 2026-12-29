@@ -122,20 +122,21 @@ fn halve_row_rgb(top: &[u8], bottom: &[u8], out: &mut [u8]) {
 
 fn halve<const C: usize>(src: &[u8], w: usize, h: usize) -> Vec<u8> {
     let (nw, nh) = (w / 2, h / 2);
+    let mut out = vec![0u8; nw * nh * C];
     #[cfg(target_arch = "aarch64")]
     if C == 3 {
-        let mut out = vec![0u8; nw * nh * 3];
         for (dst, rows) in out.chunks_exact_mut(nw * 3).zip(src.chunks_exact(w * 6)) {
             let (top, bottom) = rows.split_at(w * 3);
             halve_row_rgb(top, bottom, dst);
         }
         return out;
     }
-    let mut out = Vec::with_capacity(nw * nh * C);
-    for rows in src.chunks_exact(w * C * 2).take(nh) {
+    for (dst, rows) in out.chunks_exact_mut(nw * C).zip(src.chunks_exact(w * C * 2)) {
         let (top, bottom) = rows.split_at(w * C);
-        for (a, b) in top.chunks_exact(C * 2).zip(bottom.chunks_exact(C * 2)) {
-            out.extend((0..C).map(|c| ((a[c] as u16 + a[c + C] as u16 + b[c] as u16 + b[c + C] as u16 + 2) / 4) as u8));
+        for ((o, a), b) in dst.chunks_exact_mut(C).zip(top.chunks_exact(C * 2)).zip(bottom.chunks_exact(C * 2)) {
+            for c in 0..C {
+                o[c] = ((a[c] as u16 + a[c + C] as u16 + b[c] as u16 + b[c + C] as u16 + 2) / 4) as u8;
+            }
         }
     }
     out
@@ -155,36 +156,64 @@ fn neighbours(from: usize, to: usize) -> Vec<u32> {
         .collect()
 }
 
-/// Уменьшить картинку, где на точку `C` байт. На выходе RGBA. `image::imageops::resize` тратит на
-/// это втрое больше, чем на разбор самого JPEG.
+/// Уменьшить картинку, где на точку `C` байт (3 или 4). На выходе RGBA. `image::imageops::resize`
+/// тратит на это втрое больше, чем на разбор самого JPEG.
 fn shrink<const C: usize>(mut src: Vec<u8>, (mut w, mut h): (usize, usize), (nw, nh): (usize, usize)) -> Vec<u8> {
+    assert!(C == 3 || C == 4);
     while w >= nw * 2 && h >= nh * 2 && w >= 4 && h >= 4 {
         src = halve::<C>(&src, w, h);
         (w, h) = (w / 2, h / 2);
     }
     assert!(w >= 2 && h >= 2 && src.len() >= w * h * C);
     let columns = neighbours(w, nw);
+    // Промежуточные строки всегда в 4 каналах (для RGB альфа = 255 * 256): вертикальный проход
+    // сразу пишет RGBA-выход без `memset(255)` и отдельного копирования строки.
     let squeeze = |y: usize, row: &mut [u16]| {
         let line = &src[y * w * C..][..w * C];
         let ptr = line.as_ptr();
-        for (o, &tap) in row.chunks_exact_mut(C).zip(&columns) {
+        for (o, &tap) in row.chunks_exact_mut(4).zip(&columns) {
             let left = (tap >> 9) as usize;
             let k = (tap & 0x1ff) as u16;
+            let inv = 256 - k;
             debug_assert!(left + 2 <= w);
             // SAFETY: `neighbours(w, nw)` clamps `left <= w - 2` with `w >= 2`, so
-            // `[left * C .. (left + 2) * C]` stays within `line` (`w * C` bytes).
-            let (a, b) = unsafe {
+            // `[left * C .. (left + 2) * C]` (6 bytes for C=3, 8 bytes for C=4) stays within `line`.
+            unsafe {
                 let p = ptr.add(left * C);
-                (std::slice::from_raw_parts(p, C), std::slice::from_raw_parts(p.add(C), C))
-            };
-            for ((o, a), b) in o.iter_mut().zip(a).zip(b) {
-                *o = *a as u16 * (256 - k) + *b as u16 * k;
+                #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+                {
+                    use std::arch::aarch64::*;
+                    let pair = if C == 3 {
+                        let lo = p.cast::<u32>().read_unaligned();
+                        let hi = p.add(4).cast::<u16>().read_unaligned();
+                        let raw = u64::from(lo) | (u64::from(hi) << 32);
+                        let a_rgba = (lo & 0x00FF_FFFF) | 0xFF00_0000;
+                        let b_rgba = (((raw >> 24) as u32) & 0x00FF_FFFF) | 0xFF00_0000;
+                        vreinterpret_u8_u64(vcreate_u64(u64::from(a_rgba) | (u64::from(b_rgba) << 32)))
+                    } else {
+                        vld1_u8(p)
+                    };
+                    let wide = vmovl_u8(pair);
+                    let res = vmla_n_u16(vmul_n_u16(vget_low_u16(wide), inv), vget_high_u16(wide), k);
+                    vst1_u16(o.as_mut_ptr(), res);
+                }
+                #[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
+                if C == 3 {
+                    o[0] = *p as u16 * inv + *p.add(3) as u16 * k;
+                    o[1] = *p.add(1) as u16 * inv + *p.add(4) as u16 * k;
+                    o[2] = *p.add(2) as u16 * inv + *p.add(5) as u16 * k;
+                    o[3] = 255 * 256;
+                } else {
+                    for c in 0..4 {
+                        o[c] = *p.add(c) as u16 * inv + *p.add(c + 4) as u16 * k;
+                    }
+                }
             }
         }
     };
-    let (mut top, mut bottom) = (vec![0u16; nw * C], vec![0u16; nw * C]);
-    let (mut shown, mut line) = (None, vec![0u8; nw * C]);
-    let mut out = vec![255u8; nw * nh * 4];
+    let (mut top, mut bottom) = (vec![0u16; nw * 4], vec![0u16; nw * 4]);
+    let mut shown = None;
+    let mut out = vec![0u8; nw * nh * 4];
     for (row, tap) in out.chunks_exact_mut(nw * 4).zip(neighbours(h, nh)) {
         let (y, k) = ((tap >> 9) as usize, tap & 0x1ff);
         if shown.is_some_and(|s| s + 1 == y) {
@@ -196,11 +225,8 @@ fn shrink<const C: usize>(mut src: Vec<u8>, (mut w, mut h): (usize, usize), (nw,
         }
         shown = Some(y);
         let (a, b) = (256 - k, k);
-        for ((o, t), d) in line.iter_mut().zip(&top).zip(&bottom) {
-            *o = ((*t as u32 * a + *d as u32 * b + (1 << 15)) >> 16) as u8;
-        }
-        for (o, p) in row.chunks_exact_mut(4).zip(line.chunks_exact(C)) {
-            o[..C].copy_from_slice(p);
+        for ((o, &t), &d) in row.iter_mut().zip(&top).zip(&bottom) {
+            *o = ((t as u32 * a + d as u32 * b + (1 << 15)) >> 16) as u8;
         }
     }
     out
@@ -472,6 +498,56 @@ mod tests {
             let rgba = encoded(Rgba::from_pixel(w, h, image::Rgba([10, 20, 30, 128])).into(), ImageFormat::Png);
             let small = decode(&rgba, 100).unwrap();
             assert_eq!((small.width, small.height, small.pixels[3]), (ew, eh, 128));
+        }
+    }
+
+    #[test]
+    fn shrink_rgb_and_rgba_are_bit_exact_with_scalar_reference() {
+        fn ref_shrink<const C: usize>(mut src: Vec<u8>, (mut w, mut h): (usize, usize), (nw, nh): (usize, usize)) -> Vec<u8> {
+            while w >= nw * 2 && h >= nh * 2 && w >= 4 && h >= 4 {
+                let (hw, hh) = (w / 2, h / 2);
+                let mut next = Vec::with_capacity(hw * hh * C);
+                for rows in src.chunks_exact(w * C * 2).take(hh) {
+                    let (top, bottom) = rows.split_at(w * C);
+                    for (a, b) in top.chunks_exact(C * 2).zip(bottom.chunks_exact(C * 2)) {
+                        next.extend((0..C).map(|c| ((a[c] as u16 + a[c + C] as u16 + b[c] as u16 + b[c + C] as u16 + 2) / 4) as u8));
+                    }
+                }
+                src = next;
+                (w, h) = (hw, hh);
+            }
+            let cols = neighbours(w, nw);
+            let sq = |y: usize, row: &mut [u16]| {
+                let line = &src[y * w * C..][..w * C];
+                for (o, &tap) in row.chunks_exact_mut(C).zip(&cols) {
+                    let (left, k) = ((tap >> 9) as usize, (tap & 0x1ff) as u16);
+                    for c in 0..C {
+                        o[c] = line[left * C + c] as u16 * (256 - k) + line[(left + 1) * C + c] as u16 * k;
+                    }
+                }
+            };
+            let (mut top, mut bottom, mut line) = (vec![0u16; nw * C], vec![0u16; nw * C], vec![0u8; nw * C]);
+            let mut out = vec![255u8; nw * nh * 4];
+            for (row, tap) in out.chunks_exact_mut(nw * 4).zip(neighbours(h, nh)) {
+                let (y, k) = ((tap >> 9) as usize, tap & 0x1ff);
+                sq(y, &mut top);
+                sq(y + 1, &mut bottom);
+                for ((o, t), d) in line.iter_mut().zip(&top).zip(&bottom) {
+                    *o = ((*t as u32 * (256 - k) + *d as u32 * k + (1 << 15)) >> 16) as u8;
+                }
+                for (o, p) in row.chunks_exact_mut(4).zip(line.chunks_exact(C)) {
+                    o[..C].copy_from_slice(p);
+                }
+            }
+            out
+        }
+        let rgb: Vec<u8> = (0..137 * 99 * 3).map(|i| ((i * 73 + 17) & 255) as u8).collect();
+        for (nw, nh) in [(101, 73), (33, 21), (1, 17)] {
+            assert_eq!(shrink::<3>(rgb.clone(), (137, 99), (nw, nh)), ref_shrink::<3>(rgb.clone(), (137, 99), (nw, nh)));
+        }
+        let rgba: Vec<u8> = (0..137 * 99 * 4).map(|i| ((i * 59 + 31) & 255) as u8).collect();
+        for (nw, nh) in [(101, 73), (33, 21), (1, 17)] {
+            assert_eq!(shrink::<4>(rgba.clone(), (137, 99), (nw, nh)), ref_shrink::<4>(rgba.clone(), (137, 99), (nw, nh)));
         }
     }
 

@@ -46,8 +46,6 @@
 //! (or learn something cool)
 //!
 //! Knock yourself out.
-use alloc::format;
-use alloc::string::ToString;
 use zune_core::log::warn;
 use core::cmp::min;
 
@@ -89,7 +87,7 @@ macro_rules! decode_huff {
                 // panic, because Huffman codes are sensitive, probably everything
                 // after this will be corrupt, so no need to continue.
                 // panic!("Bad Huffman code length");
-                return Err(DecodeErrors::Format(format!("Bad Huffman Code 0x{:X}, corrupt JPEG",$symbol)))
+                return Err(DecodeErrors::FormatStatic("Bad Huffman Code, corrupt JPEG"))
             }
 
             $symbol >>= (16-code_length);
@@ -99,8 +97,7 @@ macro_rules! decode_huff {
             );
         }
         if code_length> i32::from(($stream).bits_left){
-            let left = ($stream).bits_left;
-            return Err(DecodeErrors::Format(format!("Code length {code_length}  more than bits left {left}")))
+            return Err(DecodeErrors::FormatStatic("Code length more than bits left"))
         }
         // drop bits read
         ($stream).drop_bits(code_length as u8);
@@ -222,7 +219,7 @@ impl BitStream {
                             self.marker = marker;
 
                             if let Some(Marker::UNKNOWN(_)) = marker{
-                                return Err(DecodeErrors::Format("Unknown marker in bit stream".to_string()));
+                                return Err(DecodeErrors::FormatStatic("Unknown marker in bit stream"));
                             }
                             if next_byte == 0xD9 {
                                 // special handling for eoi, fill some bytes,even if its zero,
@@ -412,8 +409,8 @@ impl BitStream {
         // Decode AC coefficients
         let mut pos: usize = 1;
         if  self.bits_left < 1 && self.marker.is_some() {
-            return Err(DecodeErrors::Format(
-                "No more bytes left in stream before marker".to_string()
+            return Err(DecodeErrors::FormatStatic(
+                "No more bytes left in stream before marker"
             ));
         }
         // decode DC, dc prediction will contain the value
@@ -431,7 +428,7 @@ impl BitStream {
             if fast_ac != 0 {
                 //  FAST AC path
                 pos += ((fast_ac >> 4) & 15) as usize; // run
-                let t_pos = UN_ZIGZAG[min(pos, 63)] & 63;
+                let t_pos = (UN_ZIGZAG[min(pos, 63)] as usize) & 63;
 
                 block[t_pos] = i32::from(fast_ac >> 8) * (qt_table[t_pos]); // Value
                 self.drop_bits((fast_ac & 15) as u8);
@@ -446,7 +443,7 @@ impl BitStream {
                     pos += r as usize;
                     r = self.get_bits(symbol as u8);
                     symbol = huff_extend(r, symbol);
-                    let t_pos = UN_ZIGZAG[pos & 63] & 63;
+                    let t_pos = (UN_ZIGZAG[pos & 63] as usize) & 63;
 
                     block[t_pos] = symbol * qt_table[t_pos];
 
@@ -573,8 +570,8 @@ impl BitStream {
             // if we find a marker, it may happens we don't refill.
             // So let's confirm again that refill worked
             if self.bits_left < 1 {
-                return Err(DecodeErrors::Format(
-                    "Marker found where not expected in refine bit".to_string()
+                return Err(DecodeErrors::FormatStatic(
+                    "Marker found where not expected in refine bit"
                 ));
             }
         }
@@ -617,7 +614,7 @@ impl BitStream {
             if fac != 0 {
                 // fast ac path
                 k += ((fac >> 4) & 15) as usize; // run
-                block[UN_ZIGZAG[min(k, 63)] & 63] = (fac >> 8).wrapping_mul(bit); // value
+                block[(UN_ZIGZAG[min(k, 63)] as usize) & 63] = (fac >> 8).wrapping_mul(bit); // value
                 self.drop_bits((fac & 15) as u8);
                 k += 1;
             } else {
@@ -630,7 +627,7 @@ impl BitStream {
                     k += r as usize;
                     r = self.get_bits(symbol as u8);
                     symbol = huff_extend(r, symbol);
-                    block[UN_ZIGZAG[k & 63] & 63] = (symbol as i16).wrapping_mul(bit);
+                    block[(UN_ZIGZAG[k & 63] as usize) & 63] = (symbol as i16).wrapping_mul(bit);
                     k += 1;
                 } else {
                     if r != 15 {
@@ -704,14 +701,14 @@ impl BitStream {
 
                 if k <= self.spec_end {
                     'advance_nonzero: loop {
-                        let coefficient = &mut block[UN_ZIGZAG[k as usize & 63] & 63];
+                        let coefficient = &mut block[(UN_ZIGZAG[k as usize & 63] as usize) & 63];
 
                         if *coefficient != 0 {
                             if self.bits_left < 1 {
                                 self.refill(reader)?;
                                 if self.bits_left < 1 && self.marker.is_some() {
-                                    return Err(DecodeErrors::Format(
-                                        "Marker found where not expected in refine bit".to_string()
+                                    return Err(DecodeErrors::FormatStatic(
+                                        "Marker found where not expected in refine bit"
                                     ));
                                 }
                             }
@@ -740,7 +737,7 @@ impl BitStream {
                 }
 
                 if symbol != 0 {
-                    let pos = UN_ZIGZAG[k as usize & 63];
+                    let pos = UN_ZIGZAG[k as usize & 63] as usize;
                     // output new non-zero coefficient.
                     block[pos & 63] = symbol as i16;
                 }
@@ -758,7 +755,7 @@ impl BitStream {
                 self.refill(reader)?;
 
                 while k <= self.spec_end {
-                    let coefficient = &mut block[UN_ZIGZAG[k as usize & 63] & 63];
+                    let coefficient = &mut block[(UN_ZIGZAG[k as usize & 63] as usize) & 63];
 
                     if *coefficient != 0 && self.get_bit() == 1 {
                         // check if we already modified it, if so do nothing, otherwise

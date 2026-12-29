@@ -89,18 +89,56 @@ impl Biquad {
     /// Стерео: каналы друг от друга не зависят, и процессор считает их одновременно.
     fn run_stereo(&self, sound: &mut [f32], [left, right]: [&mut [f32; 4]; 2]) {
         let Biquad { b0, b1, b2, a1, a2 } = *self;
-        let step = |sample: &mut f32, [x1, x2, y1, y2]: [f32; 4]| {
-            let x = *sample;
-            let y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
-            *sample = y;
-            [x, x1, y, y1]
-        };
-        let (mut l, mut r) = (*left, *right);
-        for frame in sound.as_chunks_mut::<2>().0 {
-            l = step(&mut frame[0], l);
-            r = step(&mut frame[1], r);
+        #[cfg(target_arch = "aarch64")]
+        {
+            use std::arch::aarch64::*;
+            // SAFETY: AArch64 baseline guarantees NEON; every chunk in `as_chunks_mut::<2>()`
+            // is two contiguous `f32` samples. Separate mul/add/sub (no FMA) keeps rounding
+            // bit-identical to the scalar `run` path.
+            unsafe {
+                let (vb0, vb1, vb2) = (vdup_n_f32(b0), vdup_n_f32(b1), vdup_n_f32(b2));
+                let (va1, va2) = (vdup_n_f32(a1), vdup_n_f32(a2));
+                let mut vx1 = vld1_f32([left[0], right[0]].as_ptr());
+                let mut vx2 = vld1_f32([left[1], right[1]].as_ptr());
+                let mut vy1 = vld1_f32([left[2], right[2]].as_ptr());
+                let mut vy2 = vld1_f32([left[3], right[3]].as_ptr());
+                for frame in sound.as_chunks_mut::<2>().0 {
+                    let vx = vld1_f32(frame.as_ptr());
+                    let mut vy = vadd_f32(vmul_f32(vb0, vx), vmul_f32(vb1, vx1));
+                    vy = vadd_f32(vy, vmul_f32(vb2, vx2));
+                    vy = vsub_f32(vy, vmul_f32(va1, vy1));
+                    vy = vsub_f32(vy, vmul_f32(va2, vy2));
+                    vst1_f32(frame.as_mut_ptr(), vy);
+                    vx2 = vx1;
+                    vx1 = vx;
+                    vy2 = vy1;
+                    vy1 = vy;
+                }
+                let (mut sx1, mut sx2, mut sy1, mut sy2) = ([0.0f32; 2], [0.0f32; 2], [0.0f32; 2], [0.0f32; 2]);
+                vst1_f32(sx1.as_mut_ptr(), vx1);
+                vst1_f32(sx2.as_mut_ptr(), vx2);
+                vst1_f32(sy1.as_mut_ptr(), vy1);
+                vst1_f32(sy2.as_mut_ptr(), vy2);
+                *left = [sx1[0], sx2[0], sy1[0], sy2[0]];
+                *right = [sx1[1], sx2[1], sy1[1], sy2[1]];
+                return;
+            }
         }
-        (*left, *right) = (l, r);
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let step = |sample: &mut f32, [x1, x2, y1, y2]: [f32; 4]| {
+                let x = *sample;
+                let y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+                *sample = y;
+                [x, x1, y, y1]
+            };
+            let (mut l, mut r) = (*left, *right);
+            for frame in sound.as_chunks_mut::<2>().0 {
+                l = step(&mut frame[0], l);
+                r = step(&mut frame[1], r);
+            }
+            (*left, *right) = (l, r);
+        }
     }
 
     /// Каждый `stride`-й сэмпл: один канал порции.

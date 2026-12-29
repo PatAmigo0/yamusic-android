@@ -55,7 +55,7 @@ pub const START_OF_FRAME_LOS_SEQ_AR: u16 = 0xffcb;
 ///
 /// This is an index from position-in-bitstream to position-in-row-major-order.
 #[rustfmt::skip]
-pub const UN_ZIGZAG: [usize; 64 + 16] = [
+pub const UN_ZIGZAG: [u8; 64 + 16] = [
      0,  1,  8, 16,  9,  2,  3, 10,
     17, 24, 32, 25, 18, 11,  4,  5,
     12, 19, 26, 33, 40, 48, 41, 34,

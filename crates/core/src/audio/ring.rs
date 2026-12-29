@@ -28,11 +28,12 @@ impl Shared {
         self.tail.0.load(Ordering::SeqCst).wrapping_sub(head)
     }
 
-    /// Ячейки подряд от `from`; у края буфера их две группы.
-    fn cells(&self, from: usize, count: usize) -> impl Iterator<Item = &AtomicU32> {
+    /// Две смежные части буфера от `from` (при переходе через край вторая непуста).
+    #[inline]
+    fn slices(&self, from: usize, count: usize) -> (&[AtomicU32], &[AtomicU32]) {
         let start = from & (self.cells.len() - 1);
         let first = count.min(self.cells.len() - start);
-        self.cells[start..start + first].iter().chain(&self.cells[..count - first])
+        (&self.cells[start..start + first], &self.cells[..count - first])
     }
 }
 
@@ -66,7 +67,12 @@ impl Producer {
             return false;
         }
         let tail = self.position();
-        for (cell, sample) in self.0.cells(tail, samples.len()).zip(samples) {
+        let (a, b) = self.0.slices(tail, samples.len());
+        let (sa, sb) = samples.split_at(a.len());
+        for (cell, &sample) in a.iter().zip(sa) {
+            cell.store(sample.to_bits(), Ordering::Relaxed);
+        }
+        for (cell, &sample) in b.iter().zip(sb) {
             cell.store(sample.to_bits(), Ordering::Relaxed);
         }
         self.0.tail.0.store(tail.wrapping_add(samples.len()), Ordering::SeqCst);
@@ -87,7 +93,12 @@ impl Consumer {
     pub fn pop(&mut self, out: &mut [f32]) -> usize {
         let count = self.len().min(out.len());
         let head = self.0.head.0.load(Ordering::Relaxed);
-        for (sample, cell) in out.iter_mut().zip(self.0.cells(head, count)) {
+        let (a, b) = self.0.slices(head, count);
+        let (oa, ob) = out[..count].split_at_mut(a.len());
+        for (sample, cell) in oa.iter_mut().zip(a) {
+            *sample = f32::from_bits(cell.load(Ordering::Relaxed));
+        }
+        for (sample, cell) in ob.iter_mut().zip(b) {
             *sample = f32::from_bits(cell.load(Ordering::Relaxed));
         }
         self.0.head.0.store(head.wrapping_add(count), Ordering::SeqCst);
