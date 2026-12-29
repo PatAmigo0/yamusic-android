@@ -71,20 +71,28 @@ fn window(x: f64) -> f64 {
     w * w
 }
 
-/// Свёртка по шестнадцать сэмплов, на четыре вектора сразу: складывать дробные числа в другом порядке компилятор сам не станет.
-fn dot(samples: &[f32; TAPS], taps: &[f32; TAPS]) -> f32 {
-    let mut sums = [0.0f32; 16];
-    for (samples, taps) in samples.as_chunks::<16>().0.iter().zip(taps.as_chunks::<16>().0) {
-        for ((sum, sample), tap) in sums.iter_mut().zip(samples).zip(taps) {
-            // Без FMA в процессоре `mul_add` стал бы вызовом функции.
-            *sum = if cfg!(any(target_arch = "aarch64", target_feature = "fma")) {
-                sample.mul_add(*tap, *sum)
-            } else {
-                *sum + sample * tap
-            };
+/// Свёртка нескольких каналов с одними коэффициентами, их читаем один раз на всех. По шестнадцать
+/// сэмплов, на четыре вектора сразу: складывать дробные числа в другом порядке компилятор сам не станет.
+fn dot<const N: usize>(channels: [&[f32; TAPS]; N], taps: &[f32; TAPS]) -> [f32; N] {
+    let mut sums = [[0.0f32; 16]; N];
+    for (i, taps) in taps.as_chunks::<16>().0.iter().enumerate() {
+        for (sums, samples) in sums.iter_mut().zip(channels) {
+            for ((sum, sample), tap) in sums.iter_mut().zip(&samples.as_chunks::<16>().0[i]).zip(taps) {
+                // Без FMA в процессоре `mul_add` стал бы вызовом функции.
+                *sum = if cfg!(any(target_arch = "aarch64", target_feature = "fma")) {
+                    sample.mul_add(*tap, *sum)
+                } else {
+                    *sum + sample * tap
+                };
+            }
         }
     }
-    sums.iter().sum()
+    sums.map(|sums| sums.iter().sum())
+}
+
+/// Кусок канала под фильтром.
+fn window_at(line: &[f32], from: usize) -> &[f32; TAPS] {
+    line[from..][..TAPS].try_into().expect("окно целиком на входе")
 }
 
 /// При совпадении частот фильтр не строится и сэмплы идут как есть. Длина выхода относится к
@@ -176,9 +184,9 @@ impl<S: Source<Item = f32>> Resampler<S> {
         let last = if self.input_done { (self.frames_in * up).div_ceil(down) } else { usize::MAX };
         while self.from + TAPS <= have && self.frames_out < last {
             let taps = filter.taps(self.part);
-            for line in &self.lines {
-                let samples = line[self.from..][..TAPS].try_into().expect("окно целиком на входе");
-                self.ready.push(dot(samples, taps));
+            match &self.lines[..] {
+                [left, right] => self.ready.extend(dot([window_at(left, self.from), window_at(right, self.from)], taps)),
+                lines => self.ready.extend(lines.iter().flat_map(|line| dot([window_at(line, self.from)], taps))),
             }
             self.frames_out += 1;
             self.part += down;

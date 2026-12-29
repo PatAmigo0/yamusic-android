@@ -86,6 +86,23 @@ impl Biquad {
         }
     }
 
+    /// Стерео: каналы друг от друга не зависят, и процессор считает их одновременно.
+    fn run_stereo(&self, sound: &mut [f32], [left, right]: [&mut [f32; 4]; 2]) {
+        let Biquad { b0, b1, b2, a1, a2 } = *self;
+        let step = |sample: &mut f32, [x1, x2, y1, y2]: [f32; 4]| {
+            let x = *sample;
+            let y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+            *sample = y;
+            [x, x1, y, y1]
+        };
+        let (mut l, mut r) = (*left, *right);
+        for frame in sound.as_chunks_mut::<2>().0 {
+            l = step(&mut frame[0], l);
+            r = step(&mut frame[1], r);
+        }
+        (*left, *right) = (l, r);
+    }
+
     /// Каждый `stride`-й сэмпл: один канал порции.
     fn run(&self, sound: &mut [f32], stride: usize, state: &mut [f32; 4]) {
         let Biquad { b0, b1, b2, a1, a2 } = *self;
@@ -256,9 +273,15 @@ impl Eq {
                 let gain = self.preamp.at(self.frame + i as u64);
                 frame.iter_mut().for_each(|x| *x *= gain);
             }
-            for (channel, state) in self.state.iter_mut().enumerate() {
-                for (band, state) in self.bands.iter().zip(state) {
-                    band.filter.run(&mut part[channel..], channels, state);
+            if let [left, right] = &mut self.state[..] {
+                for (band, state) in self.bands.iter().zip(left.iter_mut().zip(right)) {
+                    band.filter.run_stereo(part, state.into());
+                }
+            } else {
+                for (channel, state) in self.state.iter_mut().enumerate() {
+                    for (band, state) in self.bands.iter().zip(state) {
+                        band.filter.run(&mut part[channel..], channels, state);
+                    }
                 }
             }
             part.iter_mut().for_each(|x| *x = hold(*x));
@@ -399,6 +422,20 @@ mod tests {
 
     fn peak_of(eq: &mut impl Iterator<Item = f32>, n: usize) -> f32 {
         (0..n).filter_map(|_| eq.next()).fold(0.0, |peak, sample| peak.max(sample.abs()))
+    }
+
+    /// До бита: своя дорога для стерео не должна менять звук.
+    #[test]
+    fn stereo_filters_give_exactly_what_each_channel_gives_alone() {
+        let filter = Biquad::peaking(600.0, 5.0, 48_000.0);
+        let mut both: Vec<f32> = (0..2000).map(|n| 0.4 * (n as f32 * 0.13).sin() + 0.1 * (n as f32 * 1.7).cos()).collect();
+        let mut alone = both.clone();
+        let (mut l, mut r) = ([0.1, -0.2, 0.3, 0.0], [0.0; 4]);
+        let (mut l_alone, mut r_alone) = (l, r);
+        filter.run_stereo(&mut both, [&mut l, &mut r]);
+        filter.run(&mut alone, 2, &mut l_alone);
+        filter.run(&mut alone[1..], 2, &mut r_alone);
+        assert_eq!((both, l, r), (alone, l_alone, r_alone));
     }
 
     #[test]
