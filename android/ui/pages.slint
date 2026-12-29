@@ -94,6 +94,7 @@ export global Pages {
     in property <string> viewer-artist;
     in property <string> viewer-year;
     in property <color> viewer-bg: #555;
+    callback close-viewer();
 
     in-out property <bool> menu-open;
     in-out property <bool> pick-open;
@@ -1972,7 +1973,7 @@ export component PageView inherits Rectangle {
                 commands: "M5 5l14 14 M19 5L5 19";
             }
             TouchArea {
-                clicked => { Pages.viewer-open = false; }
+                clicked => { Pages.close-viewer(); }
             }
         }
         Image {

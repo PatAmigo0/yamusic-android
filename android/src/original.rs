@@ -207,11 +207,25 @@ pub fn register_fonts(apk: &mut Apk) -> bool {
     ok
 }
 
+/// Убрать файлы шейдеров волны от прежних версий APK.
+fn sweep_wave_shaders(keep: &str) {
+    let Ok(entries) = std::fs::read_dir(crate::config::cache_dir()) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name.starts_with("wave-") && name.ends_with(".frag") && name != keep {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Фрагментный шейдер «Моей волны» из байткода приложения. Строки dex хранятся как есть,
 /// поэтому шейдер ищется по своему тексту. Найденный кладётся в кэш, чтобы не разжимать
 /// мегабайты dex при каждом запуске.
 pub fn wave_shader(apk: &mut Apk) -> Option<String> {
-    let cached = crate::config::cache_dir().join(format!("wave-{:x}.frag", apk.stamp()));
+    let file_name = format!("wave-{:x}.frag", apk.stamp());
+    sweep_wave_shaders(&file_name);
+    let cached = crate::config::cache_dir().join(&file_name);
     if let Ok(s) = std::fs::read_to_string(&cached) {
         return Some(s);
     }

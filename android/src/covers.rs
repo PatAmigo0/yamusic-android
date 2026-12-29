@@ -3,7 +3,7 @@
 //! Распакованная обложка живёт только в видеопамяти, здесь остаётся сжатый файл: он в десятки раз
 //! меньше. Потерянную текстуру распаковывают заново те же потоки, что и загружают.
 
-use i_slint_renderer_skia::{set_image_remaker, set_texture_budget, DiscardableImage, Maker, Pixels};
+use i_slint_renderer_skia::{clear_texture_cache, set_image_remaker, set_texture_budget, DiscardableImage, Maker, Pixels};
 use slint::Image;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -104,13 +104,7 @@ fn maker(image: &Image) -> Option<Maker> {
 pub fn take_ready(image: &Image) -> Option<(Option<Pixels>, Maker)> {
     let picture = DiscardableImage::of(image)?;
     let make = picture.maker();
-    let pixels = if picture.is_ready() {
-        let pixels = picture.pixels();
-        picture.discard();
-        pixels
-    } else {
-        None
-    };
+    let pixels = picture.take_cached_pixels();
     Some((pixels, make))
 }
 
@@ -210,6 +204,11 @@ impl Images {
         self.request(url, px, Ask::Never, f)
     }
 
+    /// Картинка текущего трека: снимается при быстром перелистывании на другой трек.
+    pub fn get_track(&self, url: &str, px: u32, f: impl FnOnce(&Image) + 'static) {
+        self.request(url, px, Ask::Track, f)
+    }
+
     /// То же, но запрос снимается `cancel_pending`, если до него не дошла очередь.
     pub fn get_cancellable(&self, url: &str, px: u32, f: impl FnOnce(&Image) + 'static) {
         self.request(url, px, Ask::Page, f)
@@ -260,25 +259,25 @@ impl Images {
         drop(waiters);
     }
 
-    /// Убрать из очереди отменяемые запросы, которые ещё не начали качать.
+    /// Убрать из очереди отменяемые запросы страницы, которые ещё не начали качать.
     pub fn cancel_pending(&self) {
         for key in self.loader.cancel_pending() {
             self.forget(&key);
         }
     }
 
-    /// Мало памяти: сбросить кэш сжатых файлов и все невыгруженные пиксели.
-    pub fn clear(&self) {
-        discard_unseen();
-        let mut inner = self.inner.borrow_mut();
-        inner.cache.clear();
-        inner.cache.shrink_to_fit();
-        inner.bytes = 0;
+    /// Убрать из очереди обложки прежнего трека.
+    pub fn cancel_track(&self) {
+        for key in self.loader.cancel_track() {
+            self.forget(&key);
+        }
     }
 
-    /// Выход из аккаунта: отменить очередь и забыть всех ждущих, чтобы чужие обложки не вернулись в кэш.
-    pub fn reset(&self) {
-        self.cancel_pending();
+    /// Мало памяти: отменить очередь, сбросить кэш сжатых файлов и все невыгруженные пиксели.
+    pub fn clear(&self) {
+        for key in self.loader.cancel_all() {
+            self.forget(&key);
+        }
         discard_unseen();
         let mut inner = self.inner.borrow_mut();
         inner.cache.clear();
@@ -286,6 +285,12 @@ impl Images {
         inner.bytes = 0;
         inner.waiting.clear();
         inner.remade.clear();
+    }
+
+    /// Выход из аккаунта: отменить очередь, забыть ждущих и очистить кэш текстур.
+    pub fn reset(&self) {
+        self.clear();
+        clear_texture_cache();
     }
 
     /// Окно свернули: ждать показа больше некому.

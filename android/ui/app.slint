@@ -857,7 +857,7 @@ export component App inherits EdgeSwipeGuard {
         } else if Pages.menu-open {
             Pages.menu-open = false;
         } else if Pages.viewer-open {
-            Pages.viewer-open = false;
+            Pages.close-viewer();
         } else if menu.open {
             menu.open = false;
         } else if quality.open {

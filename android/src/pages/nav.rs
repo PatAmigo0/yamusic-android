@@ -7,13 +7,30 @@ pub fn clear() {
     ST.with(|s| *s.borrow_mut() = None);
 }
 
-/// Урезать кэш страниц в памяти при уходе в фон или нехватке памяти.
+/// Урезать кэш страниц и скрытые уровни стека в памяти при уходе в фон или нехватке памяти.
 pub fn trim(keep: usize) {
     with(|s| {
         s.cache.trim(keep);
-        if keep == 0 {
+        let len = s.stack.len();
+        let drop_until = if keep == 0 {
             s.saved.clear();
             s.saved.shrink_to_fit();
+            len.saturating_sub(1)
+        } else {
+            len.saturating_sub(keep)
+        };
+        for (i, e) in s.stack.iter_mut().enumerate() {
+            if i + 1 < len {
+                e.saved = None;
+            }
+            if i < drop_until {
+                e.data = None;
+                e.is_preview = false;
+                e.is_live = false;
+                e.outdated = false;
+                e.parts.clear();
+                e.blocks = Rc::new(VecModel::default());
+            }
         }
     });
 }
@@ -65,6 +82,7 @@ pub fn start(ui: &App, api: Arc<Api>, player: Player) {
     p.on_chip(|b, i| chip(part(b).0, i as usize));
     p.on_sort_picked(sort_picked);
     p.on_action(|b, n| action(part(b).0, n));
+    p.on_close_viewer(close_viewer);
     p.on_search_edited(|t| search_edited(t.to_string(), Duration::from_millis(450)));
     p.on_search_submit(|t| search_edited(t.to_string(), Duration::ZERO));
     p.on_menu(|b, i| {
@@ -121,7 +139,9 @@ pub fn open_artists(artists: &[api::Named]) {
 pub(super) fn tab(t: i32) {
     with(|s| {
         let Some(ui) = s.ui.upgrade() else { return };
+        s.search_timer.stop();
         if t == 0 {
+            IMAGES.with(|images| images.cancel_pending());
             s.stack.clear();
             s.tab = 0;
             ui.set_tab(0);
@@ -129,8 +149,14 @@ pub(super) fn tab(t: i32) {
             return;
         }
         if s.tab == t && s.stack.len() > 1 {
+            IMAGES.with(|images| images.cancel_pending());
             s.stack.truncate(1);
             s.show();
+            if let Some(top) = s.stack.last().filter(|e| e.data.is_none() && e.error.is_empty()) {
+                let (id, key) = (top.id, top.key.clone());
+                s.request_saved(id, key.clone());
+                s.request(id, key, false);
+            }
             return;
         }
         s.tab = t;
@@ -159,11 +185,17 @@ fn push_from(key: Key, card: Option<&LCard>) {
 
 pub(super) fn back() {
     with(|s| {
+        s.search_timer.stop();
         IMAGES.with(|images| images.cancel_pending());
         if s.stack.len() > 1 {
             s.stack.pop();
             s.restore_query();
             s.show();
+            if let Some(top) = s.stack.last().filter(|e| e.data.is_none() && e.error.is_empty()) {
+                let (id, key) = (top.id, top.key.clone());
+                s.request_saved(id, key.clone());
+                s.request(id, key, false);
+            }
         } else {
             s.stack.clear();
             s.tab = 0;
@@ -202,7 +234,7 @@ pub fn marks_changed() {
             if let Some(data) = s.stack.last_mut().and_then(|e| e.data.as_mut()) {
                 data.mark_artist();
             }
-            s.rebuild_block(0);
+            s.rebuild_block(0, None);
         }
     });
 }

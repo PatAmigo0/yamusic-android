@@ -13,6 +13,7 @@ pub fn track_changed(track: Option<&Track>) {
         }
         s.track = track.cloned();
         PLAYING.with(|p| *p.borrow_mut() = track.map(|t| t.id.clone()).unwrap_or_default());
+        s.images.cancel_track();
         s.synced.clear();
         s.artists.clear();
         s.photos_wait = None;
@@ -73,8 +74,21 @@ pub fn online() {
     with(|s| {
         if let Some(ui) = s.ui.upgrade() {
             if let Some(t) = s.track.clone() {
-                if ui.global::<Now>().get_cover().size().width == 0 {
+                let now = ui.global::<Now>();
+                if now.get_cover().size().width == 0 {
                     s.track_image(&ui, &t, t.cover.as_ref(), 96.0, Pic::Cover);
+                }
+                if !s.details.running() {
+                    let first = t.artist_list.first();
+                    if now.get_cover_big().size().width == 0 {
+                        s.track_image(&ui, &t, t.cover.as_ref(), 355.0, Pic::CoverBig);
+                    }
+                    if now.get_avatar().size().width == 0 {
+                        s.track_image(&ui, &t, first.and_then(|a| a.cover.as_ref()), 52.0, Pic::Avatar);
+                    }
+                    if now.get_cutout().size().width == 0 {
+                        s.track_image(&ui, &t, first.and_then(|a| a.cutout.as_ref()), 355.0, Pic::Cutout);
+                    }
                 }
             }
             if s.covers_for > 0 {
@@ -111,7 +125,7 @@ impl State {
         let size = (dp * ui.window().scale_factor()).round() as u32;
         let (weak, id) = (self.ui.clone(), t.id.clone());
         let (url, images) = (api::pic(uri, size), self.images.clone());
-        self.images.get(&url.clone(), size, move |img| {
+        self.images.get_track(&url.clone(), size, move |img| {
             let Some(ui) = weak.upgrade().filter(|_| PLAYING.with(|p| *p.borrow() == id)) else { return };
             if let Pic::Cutout = pic {
                 fade_later(id, img);

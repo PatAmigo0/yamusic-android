@@ -139,12 +139,13 @@ pub fn start(player: Player) {
     });
 }
 
-/// Обложки, которых ещё нет на диске: одна загрузка за раз, у каждой картинки несколько попыток.
+/// Обложки, которых ещё нет на диске: одна загрузка на текущий трек, смена трека не ждёт старый таймаут.
 #[derive(Default)]
 struct Covers {
     url: String,
     tries: u32,
     busy: Arc<AtomicBool>,
+    epoch: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Covers {
@@ -154,25 +155,28 @@ impl Covers {
 
     /// Положить обложку на диск и разбудить шторку.
     fn fetch(&mut self, url: String) {
-        if self.busy.load(Ordering::Acquire) {
-            return;
-        }
-        if self.url != url {
+        if self.url == url {
+            if self.busy.load(Ordering::Acquire) || self.tries >= Self::TRIES {
+                return;
+            }
+        } else {
             (self.url, self.tries) = (url, 0);
         }
-        if self.tries >= Self::TRIES {
-            return;
-        }
         self.tries += 1;
+        let my_epoch = self.epoch.fetch_add(1, Ordering::AcqRel) + 1;
         self.busy.store(true, Ordering::Release);
-        let (url, busy) = (self.url.clone(), self.busy.clone());
+        let (url, busy, epoch) = (self.url.clone(), self.busy.clone(), self.epoch.clone());
         std::thread::spawn(move || {
             if let Err(e) = images::load(&url, Self::TIMEOUT) {
                 log(format!("обложка шторки: {e}"));
-                std::thread::sleep(Self::PAUSE);
+                if epoch.load(Ordering::Acquire) == my_epoch {
+                    std::thread::sleep(Self::PAUSE);
+                }
             }
-            busy.store(false, Ordering::Release);
-            changed();
+            if epoch.load(Ordering::Acquire) == my_epoch {
+                busy.store(false, Ordering::Release);
+                changed();
+            }
         });
     }
 }

@@ -28,6 +28,8 @@ pub struct Picture {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Ask {
     Never,
+    /// Обложки сменяющегося трека: снимаются при переключении на другой трек.
+    Track,
     /// При уходе со страницы.
     Page,
     /// И при прокрутке: строка спросит обложку снова, когда вернётся на экран.
@@ -366,11 +368,25 @@ impl Loader {
         }
     }
 
-    /// Снять из очереди отменяемые запросы и вернуть их ключи.
+    /// Снять из очереди отменяемые запросы страницы и вернуть их ключи.
     pub fn cancel_pending(&self) -> Vec<String> {
         let (lock, _) = &*self.queue;
         let mut q = lock.lock().unwrap();
-        q.list.extract_if(.., |job| job.ask != Ask::Never).map(|job| job.key).collect()
+        q.list.extract_if(.., |job| job.ask >= Ask::Page).map(|job| job.key).collect()
+    }
+
+    /// Снять из очереди устаревшие обложки прежнего трека и вернуть их ключи.
+    pub fn cancel_track(&self) -> Vec<String> {
+        let (lock, _) = &*self.queue;
+        let mut q = lock.lock().unwrap();
+        q.list.extract_if(.., |job| job.ask == Ask::Track).map(|job| job.key).collect()
+    }
+
+    /// Очистить всю очередь загрузок (при нехватке памяти или выходе из аккаунта).
+    pub fn cancel_all(&self) -> Vec<String> {
+        let (lock, _) = &*self.queue;
+        let mut q = lock.lock().unwrap();
+        q.list.drain(..).map(|job| job.key).collect()
     }
 }
 
@@ -404,6 +420,21 @@ mod tests {
         }
         let order: Vec<_> = std::iter::from_fn(|| jobs.drop_last()).map(|job| job.key).collect();
         assert_eq!(order, ["a2", "a1", "b1", "seen"]);
+    }
+
+    #[test]
+    fn cancel_scopes_separate_track_and_page_jobs() {
+        let queue: Queue = Default::default();
+        {
+            let mut q = queue.0.lock().unwrap();
+            for (key, ask) in [("never", Ask::Never), ("track", Ask::Track), ("page", Ask::Page), ("shown", Ask::Shown)] {
+                q.list.push(Job { key: key.into(), px: 1, ask, batch: 1 });
+            }
+        }
+        let loader = Loader { queue };
+        assert_eq!(loader.cancel_pending(), vec!["page", "shown"]);
+        assert_eq!(loader.cancel_track(), vec!["track"]);
+        assert_eq!(loader.cancel_all(), vec!["never"]);
     }
 
     #[test]

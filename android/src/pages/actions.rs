@@ -184,9 +184,21 @@ pub(super) fn chip(b: usize, i: usize) {
             s.show();
             return;
         }
+        let old_block = block.clone();
         block.chip = i;
         s.remember_top();
-        s.rebuild_block(b);
+        s.rebuild_block(b, Some(&old_block));
+    });
+}
+
+pub(super) fn close_viewer() {
+    VIEWED.with(|v| v.borrow_mut().clear());
+    with(|s| {
+        if let Some(ui) = s.ui.upgrade() {
+            let pages = ui.global::<Pages>();
+            pages.set_viewer_open(false);
+            pages.set_viewer(Image::default());
+        }
     });
 }
 
@@ -216,7 +228,9 @@ pub(super) fn action(b: usize, n: i32) {
                     let (weak, uri) = (s.ui.clone(), uri.clone());
                     IMAGES.with(|images| {
                         images.get(&api::pic(&uri, 1000), 1000, move |img| {
-                            if let Some(ui) = weak.upgrade().filter(|_| VIEWED.with(|v| *v.borrow() == uri)) {
+                            if let Some(ui) = weak.upgrade().filter(|ui| {
+                                ui.global::<Pages>().get_viewer_open() && VIEWED.with(|v| *v.borrow() == uri)
+                            }) {
                                 ui.global::<Pages>().set_viewer(img.clone());
                             }
                         })
@@ -264,7 +278,7 @@ pub(super) fn action(b: usize, n: i32) {
                         bl.disliked = disliked;
                     }
                 }
-                s.rebuild_block(b);
+                s.rebuild_block(b, None);
             }
             (1, Entity::Artist(id)) => {
                 let (api, p) = (s.api.clone(), s.player.clone());

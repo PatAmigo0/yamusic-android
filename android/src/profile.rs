@@ -112,8 +112,14 @@ pub fn bind(ui: &App, player: &Player) {
         let Some(ui) = weak.upgrade() else { return };
         let p = ui.global::<Prof>();
         let mut c = Config::load();
-        c.theme = ["system", "light", "dark"][p.get_theme().clamp(0, 2) as usize].into();
-        apply_theme(&ui);
+        let new_theme = ["system", "light", "dark"][p.get_theme().clamp(0, 2) as usize];
+        let new_wallpaper = p.get_wallpaper_colors();
+        let theme_changed = c.theme != new_theme || c.wallpaper_colors != new_wallpaper;
+        c.theme = new_theme.into();
+        c.wallpaper_colors = new_wallpaper;
+        if theme_changed {
+            apply_theme(&ui);
+        }
         let allow = !p.get_kids();
         if allow != c.allow_explicit {
             api::ALLOW_EXPLICIT.store(allow, Relaxed);
@@ -125,7 +131,6 @@ pub fn bind(ui: &App, player: &Player) {
         c.cover_memory = p.get_cover_memory().clamp(0, 2) as u8;
         c.whole_frames = p.get_whole_frames();
         tune(&c);
-        c.wallpaper_colors = p.get_wallpaper_colors();
         let crossfade = if p.get_crossfade() { c.crossfade_len() } else { 0 };
         if crossfade != c.crossfade_secs {
             c.crossfade_secs = crossfade;

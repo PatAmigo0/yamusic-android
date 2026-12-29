@@ -136,6 +136,7 @@ impl St {
             top.blocks = Rc::new(VecModel::default());
             top.parts.clear();
         }
+        self.search_timer.stop();
         IMAGES.with(|images| images.cancel_pending());
         if key == Key::Search {
             ui.global::<Pages>().set_query("".into());
@@ -175,7 +176,7 @@ impl St {
     }
 
     /// Страница с прошлого раза. Читается рядом с запросом, а не перед ним: свежая диск не ждёт.
-    fn request_saved(&self, id: u64, key: Key) {
+    pub(super) fn request_saved(&self, id: u64, key: Key) {
         if !key.is_kept() {
             return;
         }
@@ -229,16 +230,24 @@ impl St {
     }
 
     /// Страница с прошлого раза, пока свежая ещё едет. В `cache` не кладётся: она не свежая.
-    pub(super) fn show_saved(&mut self, id: u64, saved: PageData) {
-        let Some(e) = self.stack.iter_mut().find(|e| e.id == id && (e.data.is_none() || e.is_preview)) else { return };
+    pub(super) fn show_saved(&mut self, id: u64, mut saved: PageData) {
+        let Some(e) = self.stack.iter_mut().find(|e| {
+            e.id == id && (e.data.is_none() || e.is_preview || (e.outdated && !saved.unsure))
+        }) else { return };
         if e.is_live {
             e.saved = Some(saved);
             return;
         }
-        // Свежая уже не пришла: иначе здесь была бы она.
+        if let Some(old) = &e.data {
+            saved.keep_choices(old);
+        }
+        if let (Some(liked), Some(head)) = (e.liked, saved.head.first_mut()) {
+            head.liked = liked;
+        }
+        // Свежая уже не пришла или оказалась неполной: иначе здесь была бы она.
         e.is_preview = false;
-        // Запрос уже не удался: обновить, когда вернётся сеть.
-        e.outdated = !e.error.is_empty();
+        // Запрос уже не удался или был неполным: обновить, когда вернётся сеть.
+        e.outdated = e.outdated || !e.error.is_empty();
         e.error.clear();
         let has_tracks = !saved.tracks().is_empty();
         let pending = has_tracks.then(|| e.pending_action.take()).flatten();
@@ -276,6 +285,7 @@ impl St {
             }
             return;
         }
+        e.is_live = false;
         if let Some(mut saved) = e.saved.take().filter(|_| res.as_ref().map_or(true, |d| d.unsure)) {
             // Целая страница с прошлого раза лучше, чем начало свежей.
             if let Some(old) = &e.data {
@@ -393,6 +403,8 @@ impl St {
     fn set_page(&self, ui: &App) {
         let Some(e) = self.stack.last() else { return };
         let d = e.data.as_ref();
+        let empty_live_tab = e.is_live
+            && d.is_some_and(|d| d.tabs.get(d.tab).is_some_and(|(_, bs)| bs.is_empty()));
         ui.global::<Pages>().set_page(PPage {
             title: d.map(|d| d.title.clone()).unwrap_or_else(|| title_of(&e.key)).into(),
             overlay: d.is_some_and(|d| d.overlay),
@@ -400,7 +412,7 @@ impl St {
             has_search: d.is_some_and(|d| d.has_search),
             has_sort: d.is_some_and(|d| !d.playlists.is_empty()),
             root: self.stack.len() == 1 && self.tab != 0,
-            loading: e.data.is_none() && e.error.is_empty(),
+            loading: (e.data.is_none() || empty_live_tab) && e.error.is_empty(),
             error: e.error.clone().into(),
             blocks: ModelRc::from(e.blocks.clone()),
         });
@@ -446,6 +458,7 @@ impl St {
 
     /// Вернулись на страницу поиска: в строке снова её запрос.
     pub(super) fn restore_query(&mut self) {
+        self.search_timer.stop();
         self.search_seq += 1;
         let Some((ui, e)) = self.ui.upgrade().zip(self.stack.last()) else { return };
         if e.key != Key::Search {
@@ -520,7 +533,7 @@ impl St {
             self.cache.edited_ahead(key.clone(), self.serial);
         }
         if self.top().is_some_and(|e| e.key == *key) {
-            self.rebuild_block(block);
+            self.rebuild_block(block, None);
         }
     }
 
@@ -554,14 +567,19 @@ impl St {
         }
     }
 
-    pub(super) fn rebuild_block(&mut self, b: usize) {
+    pub(super) fn rebuild_block(&mut self, b: usize, prev_block: Option<&Block>) {
         let Some(ui) = self.ui.upgrade() else { return };
         let icons = ui.get_icons();
         let scale = ui.window().scale_factor();
         let Some(e) = self.stack.last() else { return };
         let Some(block) = e.data.as_ref().and_then(|d| d.visible().get(b).copied()) else { return };
+        let was = prev_block.unwrap_or(block);
         for (shown, p) in e.parts.iter().enumerate().filter(|(_, p)| p.block == b) {
-            e.blocks.set_row_data(shown, pblock(block, p.rows.clone(), &icons));
+            let mut next = pblock(block, p.rows.clone(), &icons);
+            if let Some(prev) = e.blocks.row_data(shown) {
+                keep_images((was, &p.rows, &prev), (block, &p.rows, &mut next));
+            }
+            e.blocks.set_row_data(shown, next);
             if p.loaded {
                 load_block_images(&e.blocks, shown, block, p.rows.clone(), scale);
             }

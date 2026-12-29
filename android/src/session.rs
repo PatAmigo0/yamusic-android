@@ -101,6 +101,7 @@ pub(super) fn logout(ui: &App, player: &Player) {
     ui.set_tab(0);
     let pages = ui.global::<Pages>();
     pages.set_shown(false);
+    pages.set_page(PPage::default());
     pages.set_viewer_open(false);
     pages.set_viewer(slint::Image::default());
     start_login(ui, player.clone());
