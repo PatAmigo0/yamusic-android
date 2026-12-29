@@ -338,11 +338,8 @@ diff -ruN a/i-slint-core/input.rs b/i-slint-core/input.rs
 diff -ruN a/i-slint-core/item_rendering.rs b/i-slint-core/item_rendering.rs
 --- i-slint-core/item_rendering.rs
 +++ i-slint-core/item_rendering.rs
-@@ -249,12 +249,16 @@
-     index: isize,
-     window_adapter: &WindowAdapterRc,
+@@ -251,34 +251,38 @@
  ) {
-+    let mut last = None;
      let mut actual_visitor =
          |component: &ItemTreeRc, index: u32, item: Pin<ItemRef>| -> VisitChildrenResult {
 +            if !renderer.draws_subtree(item) {
@@ -350,22 +347,63 @@ diff -ruN a/i-slint-core/item_rendering.rs b/i-slint-core/item_rendering.rs
 +            }
              renderer.save_state();
 -            let item_rc = ItemRc::new(component.clone(), index);
-+            let item_rc = ItemRc::reuse(&mut last, component, index);
- 
+-
 -            let (do_draw, item_origin, item_size) = renderer.filter_item(&item_rc, window_adapter);
-+            let (do_draw, item_origin, item_size) = renderer.filter_item(item_rc, window_adapter);
- 
-             renderer.translate(item_origin.to_vector());
- 
-@@ -275,7 +279,7 @@
-                 let size = item_size.unwrap_or_else(|| {
-                     crate::properties::evaluate_no_tracking(|| item_rc.geometry()).size
-                 });
+-
+-            renderer.translate(item_origin.to_vector());
+-
+-            // Don't render items that are clipped, with the exception of the Clip or Flickable since
+-            // they themselves clip their content.
+-            let render_result = if renderer.global_alpha_transparent() {
+-                // apply_opacity only multiplies, so the whole subtree stays transparent.
+-                RenderingResult::ContinueRenderingWithoutChildren
+-            } else if do_draw
+-               || item.as_ref().clips_children()
+-               // HACK, the geometry of the box shadow does not include the shadow, because when the shadow is the root for repeated elements it would translate the children
+-               || ItemRef::downcast_pin::<BoxShadow>(item).is_some()
+-               // Transform and Opacity should also be applied regardless if the item itself is clipped or not
+-               || ItemRef::downcast_pin::<Transform>(item).is_some()
+-               || ItemRef::downcast_pin::<Opacity>(item).is_some()
+-               || ItemRef::downcast_pin::<Layer>(item).is_some()
+-            {
+-                let size = item_size.unwrap_or_else(|| {
+-                    crate::properties::evaluate_no_tracking(|| item_rc.geometry()).size
+-                });
 -                item.as_ref().render(&mut (renderer as &mut dyn ItemRenderer), &item_rc, size)
-+                item.as_ref().render(&mut (renderer as &mut dyn ItemRenderer), item_rc, size)
-             } else {
-                 RenderingResult::ContinueRenderingChildren
-             };
+-            } else {
+-                RenderingResult::ContinueRenderingChildren
+-            };
++            let render_result = ItemRc::with_borrowed(component, index, |item_rc| {
++                let (do_draw, item_origin, item_size) =
++                    renderer.filter_item(item_rc, window_adapter);
++
++                renderer.translate(item_origin.to_vector());
++
++                // Don't render items that are clipped, with the exception of the Clip or Flickable since
++                // they themselves clip their content.
++                if renderer.global_alpha_transparent() {
++                    // apply_opacity only multiplies, so the whole subtree stays transparent.
++                    RenderingResult::ContinueRenderingWithoutChildren
++                } else if do_draw
++                   || item.as_ref().clips_children()
++                   // HACK, the geometry of the box shadow does not include the shadow, because when the shadow is the root for repeated elements it would translate the children
++                   || ItemRef::downcast_pin::<BoxShadow>(item).is_some()
++                   // Transform and Opacity should also be applied regardless if the item itself is clipped or not
++                   || ItemRef::downcast_pin::<Transform>(item).is_some()
++                   || ItemRef::downcast_pin::<Opacity>(item).is_some()
++                   || ItemRef::downcast_pin::<Layer>(item).is_some()
++                {
++                    let size = item_size.unwrap_or_else(|| {
++                        crate::properties::evaluate_no_tracking(|| item_rc.geometry()).size
++                    });
++                    item.as_ref().render(&mut (renderer as &mut dyn ItemRenderer), item_rc, size)
++                } else {
++                    RenderingResult::ContinueRenderingChildren
++                }
++            });
+ 
+             if matches!(render_result, RenderingResult::ContinueRenderingChildren) {
+                 render_item_children(renderer, component, index as isize, window_adapter);
 @@ -840,6 +844,11 @@
  
      fn draw_image_direct(&mut self, image: crate::graphics::Image);
@@ -1401,24 +1439,55 @@ diff -ruN a/i-slint-core/item_tree.rs b/i-slint-core/item_tree.rs
          items_to_deinit.for_each(|item| item.as_ref().deinit(window_adapter));
          window_adapter.renderer().free_graphics_resources(item_tree, items_to_free).expect(
              "Fatal error encountered when freeing graphics resources while destroying Slint component",
-@@ -384,6 +386,16 @@
+@@ -384,6 +386,25 @@
          self.is_root() && VRc::ptr_eq(&self.item_tree, item_tree)
      }
  
-+    /// The item `index` of `item_tree`, in place of the one that `last` holds. Siblings share the
-+    /// tree, and counting references to it is atomic.
-+    pub(crate) fn reuse<'a>(last: &'a mut Option<Self>, item_tree: &ItemTreeRc, index: u32) -> &'a Self {
-+        match last {
-+            Some(last) if vtable::VRc::ptr_eq(&last.item_tree, item_tree) => last.index = index,
-+            _ => *last = Some(Self::new(item_tree.clone(), index)),
-+        }
-+        last.as_ref().unwrap()
++    /// Views `(item_tree, index)` as `&ItemRc` for the duration of `f` without touching
++    /// `item_tree`'s atomic reference count.
++    #[inline]
++    pub(crate) fn with_borrowed<R>(
++        item_tree: &ItemTreeRc,
++        index: u32,
++        f: impl FnOnce(&Self) -> R,
++    ) -> R {
++        #![allow(unsafe_code)]
++        // SAFETY: `ItemTreeRc` (`VRc`) is a `NonNull` handle whose allocation stays alive while
++        // `item_tree` is borrowed; `ManuallyDrop` ensures this view never decrements the strong
++        // count, while any `clone()` inside `f` increments and decrements it normally.
++        let borrowed = core::mem::ManuallyDrop::new(Self {
++            item_tree: unsafe { core::ptr::read(item_tree) },
++            index,
++        });
++        f(&borrowed)
 +    }
 +
      /// Return a `Pin<ItemRef<'a>>`
      pub fn borrow<'a>(&'a self) -> Pin<ItemRef<'a>> {
          #![allow(unsafe_code)]
-@@ -1518,8 +1530,8 @@
+@@ -1139,15 +1160,16 @@
+     /// Returns the transform to apply to children to map them into the local coordinate space of this item.
+     /// Typically this is None, but rotation for example may return Some.
+     pub fn children_transform(&self) -> Option<ItemTransform> {
+-        self.downcast::<crate::items::Transform>().map(|transform_item| {
+-            let item = transform_item.as_pin_ref();
+-            let origin = item.transform_origin().to_euclid().to_vector().cast::<f32>();
++        let item = self.borrow();
++        let item = ItemRef::downcast_pin::<crate::items::Transform>(item)?;
++        let origin = item.transform_origin().to_euclid().to_vector().cast::<f32>();
++        Some(
+             ItemTransform::translation(-origin.x, -origin.y)
+                 .cast()
+                 .then_scale(item.transform_scale_x(), item.transform_scale_y())
+                 .then_rotate(euclid::Angle { radians: item.transform_rotation().to_radians() })
+-                .then_translate(origin)
+-        })
++                .then_translate(origin),
++        )
+     }
+ 
+     /// Returns the inverse of the children transform.
+@@ -1518,8 +1540,8 @@
  ) -> VisitChildrenResult {
      match &item_tree_array[idx as usize] {
          ItemTreeNode::Item { .. } => {
@@ -1695,10 +1764,10 @@ diff -ruN a/i-slint-core/partial_renderer.rs b/i-slint-core/partial_renderer.rs
 +        state: &ComputeDirtyRegionState,
 +    ) -> LogicalRect {
 +        let mut covered = LogicalRect::default();
-+        let mut last = None;
 +        let mut visitor = |component: &ItemTreeRc, index: u32, item: Pin<ItemRef>| {
-+            let item_rc = ItemRc::reuse(&mut last, component, index);
-+            covered = covered.union(&self.visit_item(pass, component, item, item_rc, state));
++            ItemRc::with_borrowed(component, index, |item_rc| {
++                covered = covered.union(&self.visit_item(pass, component, item, item_rc, state));
++            });
 +            VisitChildrenResult::CONTINUE
 +        };
 +        vtable::new_vref!(let mut visitor : VRefMut<ItemVisitorVTable> for ItemVisitor = &mut visitor);
@@ -2206,7 +2275,7 @@ diff -ruN a/i-slint-core/partial_renderer.rs b/i-slint-core/partial_renderer.rs
 diff -ruN a/i-slint-core/properties.rs b/i-slint-core/properties.rs
 --- i-slint-core/properties.rs
 +++ i-slint-core/properties.rs
-@@ -27,6 +27,92 @@
+@@ -27,6 +27,110 @@
          value: T,
      }
  
@@ -2219,14 +2288,32 @@ diff -ruN a/i-slint-core/properties.rs b/i-slint-core/properties.rs
 +        use core::ptr::null_mut;
 +
 +        /// Blocks of this layout are recycled, others go to the allocator.
-+        const BLOCK: Layout = Layout::new::<[usize; 4]>();
++        pub(super) const BLOCK: Layout = Layout::new::<[usize; 4]>();
 +        /// Free blocks kept at most, 512 KB on 64 bits.
 +        const KEEP: usize = 16 * 1024;
 +
 +        /// A stack of free blocks, linked through their first word.
-+        struct Free {
++        pub(super) struct Free {
 +            top: Cell<*mut *mut u8>,
 +            len: Cell<usize>,
++        }
++
++        impl Free {
++            /// # Safety
++            /// `block` must come from [`alloc`] with [`BLOCK`] layout, and nothing may use it anymore.
++            #[inline]
++            pub(super) unsafe fn push(&self, block: *mut u8) {
++                if self.len.get() < KEEP {
++                    let block = block.cast::<*mut u8>();
++                    // SAFETY: the block is unused, aligned to `BLOCK` and large enough for a pointer.
++                    unsafe { block.write(self.top.get().cast()) };
++                    self.top.set(block);
++                    self.len.set(self.len.get() + 1);
++                } else {
++                    // SAFETY: the block was allocated with `BLOCK` layout.
++                    unsafe { alloc::alloc::dealloc(block, BLOCK) };
++                }
++            }
 +        }
 +
 +        impl Drop for Free {
@@ -2245,6 +2332,12 @@ diff -ruN a/i-slint-core/properties.rs b/i-slint-core/properties.rs
 +
 +        std::thread_local! {
 +            static FREE: Free = const { Free { top: Cell::new(null_mut()), len: Cell::new(0) } };
++        }
++
++        /// Runs `f` with the thread-local free list if TLS is still available.
++        #[inline]
++        pub(super) fn with_free<R>(f: impl FnOnce(&Free) -> R) -> Option<R> {
++            FREE.try_with(f).ok()
 +        }
 +
 +        /// # Safety
@@ -2271,24 +2364,18 @@ diff -ruN a/i-slint-core/properties.rs b/i-slint-core/properties.rs
 +        /// # Safety
 +        /// `block` must come from [`alloc`] with the same `layout`, and nothing may use it anymore.
 +        pub unsafe fn free(block: *mut u8, layout: Layout) {
-+            let kept = layout == BLOCK
++            if layout == BLOCK
 +                && FREE
 +                    .try_with(|free| {
-+                        if free.len.get() >= KEEP {
-+                            return false;
-+                        }
-+                        let block = block.cast::<*mut u8>();
-+                        // Safety: the block is unused, aligned and large enough for a pointer.
-+                        unsafe { block.write(free.top.get().cast()) };
-+                        free.top.set(block);
-+                        free.len.set(free.len.get() + 1);
-+                        true
++                        // SAFETY: caller guarantees `block` was allocated with `BLOCK` and is unused.
++                        unsafe { free.push(block) };
 +                    })
-+                    .unwrap_or(false);
-+            if !kept {
-+                // Safety: see above, the block was allocated with this layout.
-+                unsafe { alloc::alloc::dealloc(block, layout) };
++                    .is_ok()
++            {
++                return;
 +            }
++            // Safety: see above, the block was allocated with this layout.
++            unsafe { alloc::alloc::dealloc(block, layout) };
 +        }
 +    }
 +    #[cfg(not(feature = "std"))]
@@ -2299,16 +2386,46 @@ diff -ruN a/i-slint-core/properties.rs b/i-slint-core/properties.rs
      pub struct SingleLinkedListPinHead<T>(NodePtr<T>);
      impl<T> Default for SingleLinkedListPinHead<T> {
          fn default() -> Self {
-@@ -44,7 +130,7 @@
+@@ -38,16 +142,34 @@
+         fn drop(&mut self) {
+             // Iterative drop to avoid stack overflow on long lists.
+             let mut cur = self.0.take();
++            if cur.is_none() {
++                return;
++            }
++            let layout = core::alloc::Layout::new::<SingleLinkedListPinNode<T>>();
++            #[cfg(feature = "std")]
++            if layout == pool::BLOCK {
++                let recycled = pool::with_free(|free| {
++                    while let Some(node) = cur {
++                        // SAFETY: we own this node; `drop_in_place` keeps the value at its pinned
++                        // address before returning the `BLOCK`-sized allocation to `free`.
++                        unsafe {
++                            cur = (*node.as_ptr()).next;
++                            core::ptr::drop_in_place(&raw mut (*node.as_ptr()).value);
++                            free.push(node.as_ptr().cast());
++                        }
++                    }
++                });
++                if recycled.is_some() {
++                    return;
++                }
++            }
+             while let Some(node) = cur {
+                 // Safety: we own this node.
+                 // drop_in_place keeps the value at its pinned address.
                  unsafe {
                      cur = (*node.as_ptr()).next;
                      core::ptr::drop_in_place(&raw mut (*node.as_ptr()).value);
 -                    alloc::alloc::dealloc(
-+                    pool::free(
-                         node.as_ptr().cast(),
-                         core::alloc::Layout::new::<SingleLinkedListPinNode<T>>(),
-                     );
-@@ -59,7 +145,7 @@
+-                        node.as_ptr().cast(),
+-                        core::alloc::Layout::new::<SingleLinkedListPinNode<T>>(),
+-                    );
++                    pool::free(node.as_ptr().cast(), layout);
+                 }
+             }
+         }
+@@ -59,7 +181,7 @@
              // Safety: raw allocation, written once and never moved
              let ptr = unsafe {
                  let layout = core::alloc::Layout::new::<SingleLinkedListPinNode<T>>();
@@ -2317,7 +2434,7 @@ diff -ruN a/i-slint-core/properties.rs b/i-slint-core/properties.rs
                  assert!(!mem.is_null(), "allocation failed");
                  core::ptr::write(mem, node);
                  NonNull::new_unchecked(mem)
-@@ -107,6 +193,24 @@
+@@ -107,6 +229,24 @@
          );
      }
      #[test]
@@ -2342,7 +2459,7 @@ diff -ruN a/i-slint-core/properties.rs b/i-slint-core/properties.rs
      fn big_list() {
          // should not stack overflow
          let mut head = SingleLinkedListPinHead::default();
-@@ -1383,6 +1487,21 @@
+@@ -1383,6 +1523,21 @@
          self.holder.debug_name = debug_name;
      }
  
@@ -2364,7 +2481,7 @@ diff -ruN a/i-slint-core/properties.rs b/i-slint-core/properties.rs
      /// Registers this property tracker as a dependency to the current binding being evaluated.
      pub fn register_as_dependency_to_current_binding(self: Pin<&Self>) {
          // Safety: only reading dep_nodes, not moving it
-@@ -1438,6 +1557,18 @@
+@@ -1438,6 +1593,18 @@
          r
      }
  
@@ -2710,17 +2827,45 @@ diff -ruN a/i-slint-renderer-skia/cached_image.rs b/i-slint-renderer-skia/cached
      // Report fully opaque images as such to Skia. This allows Skia to skip
      // reading destination pixels back when blending, which is particularly
      // important for the software renderer when it renders directly into
-@@ -146,7 +167,9 @@
+@@ -146,10 +167,34 @@
      // order of magnitude slower than writes. The scan happens once per image;
      // the resulting skia_safe::Image is cached.
      fn opaque_or(rgba_bytes: &[u8], alpha_type: skia_safe::AlphaType) -> skia_safe::AlphaType {
 -        if rgba_bytes.as_chunks::<4>().0.iter().all(|px| px[3] == 255) {
-+        // Row by row and without a way out inside of a row: that compiles to vectors.
-+        let is_opaque = |row: &[[u8; 4]]| row.iter().fold(255, |all, px| all & px[3]) == 255;
-+        if rgba_bytes.as_chunks::<4>().0.chunks(1024).all(is_opaque) {
-             skia_safe::AlphaType::Opaque
-         } else {
-             alpha_type
+-            skia_safe::AlphaType::Opaque
+-        } else {
+-            alpha_type
++        // Chunked bitwise AND over whole little-endian pixel pairs vectorizes cleanly to NEON
++        // without lane-gather shuffles while still exiting early on transparent images.
++        #[cfg(target_endian = "little")]
++        {
++            const ALPHA: u64 = 0xFF00_0000_FF00_0000;
++            let (pairs, tail) = rgba_bytes.as_chunks::<8>();
++            let is_opaque = |chunk: &[[u8; 8]]| {
++                let mut all = ALPHA;
++                for px in chunk {
++                    all &= u64::from_le_bytes(*px);
++                }
++                (all & ALPHA) == ALPHA
++            };
++            let tail_ok = tail.len() < 4 || tail[3] == 255;
++            if tail_ok && pairs.chunks(512).all(is_opaque) {
++                skia_safe::AlphaType::Opaque
++            } else {
++                alpha_type
++            }
++        }
++        #[cfg(not(target_endian = "little"))]
++        {
++            let is_opaque = |row: &[[u8; 4]]| row.iter().fold(255, |all, px| all & px[3]) == 255;
++            if rgba_bytes.as_chunks::<4>().0.chunks(1024).all(is_opaque) {
++                skia_safe::AlphaType::Opaque
++            } else {
++                alpha_type
++            }
+         }
+     }
+ 
 diff -ruN a/i-slint-renderer-skia/font_cache.rs b/i-slint-renderer-skia/font_cache.rs
 --- i-slint-renderer-skia/font_cache.rs
 +++ i-slint-renderer-skia/font_cache.rs

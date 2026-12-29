@@ -167,12 +167,34 @@ pub(crate) fn image_buffer_to_skia_image(buffer: &SharedImageBuffer) -> Option<s
     // order of magnitude slower than writes. The scan happens once per image;
     // the resulting skia_safe::Image is cached.
     fn opaque_or(rgba_bytes: &[u8], alpha_type: skia_safe::AlphaType) -> skia_safe::AlphaType {
-        // Row by row and without a way out inside of a row: that compiles to vectors.
-        let is_opaque = |row: &[[u8; 4]]| row.iter().fold(255, |all, px| all & px[3]) == 255;
-        if rgba_bytes.as_chunks::<4>().0.chunks(1024).all(is_opaque) {
-            skia_safe::AlphaType::Opaque
-        } else {
-            alpha_type
+        // Chunked bitwise AND over whole little-endian pixel pairs vectorizes cleanly to NEON
+        // without lane-gather shuffles while still exiting early on transparent images.
+        #[cfg(target_endian = "little")]
+        {
+            const ALPHA: u64 = 0xFF00_0000_FF00_0000;
+            let (pairs, tail) = rgba_bytes.as_chunks::<8>();
+            let is_opaque = |chunk: &[[u8; 8]]| {
+                let mut all = ALPHA;
+                for px in chunk {
+                    all &= u64::from_le_bytes(*px);
+                }
+                (all & ALPHA) == ALPHA
+            };
+            let tail_ok = tail.len() < 4 || tail[3] == 255;
+            if tail_ok && pairs.chunks(512).all(is_opaque) {
+                skia_safe::AlphaType::Opaque
+            } else {
+                alpha_type
+            }
+        }
+        #[cfg(not(target_endian = "little"))]
+        {
+            let is_opaque = |row: &[[u8; 4]]| row.iter().fold(255, |all, px| all & px[3]) == 255;
+            if rgba_bytes.as_chunks::<4>().0.chunks(1024).all(is_opaque) {
+                skia_safe::AlphaType::Opaque
+            } else {
+                alpha_type
+            }
         }
     }
 

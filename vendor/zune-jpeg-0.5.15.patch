@@ -1,3 +1,4 @@
+diff -ruN a/zune-jpeg/src/bitstream.rs b/zune-jpeg/src/bitstream.rs
 --- zune-jpeg/src/bitstream.rs
 +++ zune-jpeg/src/bitstream.rs
 @@ -99,7 +99,8 @@
@@ -46,3 +47,343 @@
      where
          T: ZByteReaderTrait
      {
+diff -ruN a/zune-jpeg/src/idct/neon.rs b/zune-jpeg/src/idct/neon.rs
+--- zune-jpeg/src/idct/neon.rs
++++ zune-jpeg/src/idct/neon.rs
+@@ -32,7 +32,7 @@
+ 
+ use core::arch::aarch64::*;
+ 
+-use crate::unsafe_utils::{transpose, YmmRegister};
++use crate::unsafe_utils::{transpose, transpose4, YmmRegister};
+ 
+ const SCALE_BITS: i32 = 512 + 65536 + (128 << 17);
+ 
+@@ -48,6 +48,52 @@
+     unsafe { int16x8x2_t(pack_16(a), pack_16(b)) }
+ }
+ 
++#[inline]
++#[target_feature(enable = "neon")]
++unsafe fn store_rows_neon(rows: [YmmRegister; 8], out_vector: &mut [i16], stride: usize) {
++    let fits = stride
++        .checked_mul(7)
++        .and_then(|s| s.checked_add(8))
++        .is_some_and(|need| out_vector.len() >= need);
++    let b01 = unsafe { clamp256_neon(condense_bottom_16(rows[0].mm256, rows[1].mm256)) };
++    let b23 = unsafe { clamp256_neon(condense_bottom_16(rows[2].mm256, rows[3].mm256)) };
++    let b45 = unsafe { clamp256_neon(condense_bottom_16(rows[4].mm256, rows[5].mm256)) };
++    let b67 = unsafe { clamp256_neon(condense_bottom_16(rows[6].mm256, rows[7].mm256)) };
++
++    if fits {
++        let out_ptr = out_vector.as_mut_ptr();
++        // SAFETY: `fits` checked `7 * stride + 8 <= out_vector.len()` without overflow,
++        // so each 8-element `i16` store stays inside `out_vector`.
++        unsafe {
++            vst1q_s16(out_ptr, b01.0);
++            vst1q_s16(out_ptr.add(stride), b01.1);
++            vst1q_s16(out_ptr.add(stride * 2), b23.0);
++            vst1q_s16(out_ptr.add(stride * 3), b23.1);
++            vst1q_s16(out_ptr.add(stride * 4), b45.0);
++            vst1q_s16(out_ptr.add(stride * 5), b45.1);
++            vst1q_s16(out_ptr.add(stride * 6), b67.0);
++            vst1q_s16(out_ptr.add(stride * 7), b67.1);
++        }
++        return;
++    }
++
++    let mut pos = 0;
++    for v in [b01.0, b01.1, b23.0, b23.1, b45.0, b45.1, b67.0, b67.1] {
++        let mut tmp = [0i16; 8];
++        // SAFETY: slice has length 8, matching `vst1q_s16`.
++        unsafe {
++            vst1q_s16(
++                out_vector
++                    .get_mut(pos..pos + 8)
++                    .unwrap_or(&mut tmp)
++                    .as_mut_ptr(),
++                v,
++            );
++        }
++        pos += stride;
++    }
++}
++
+ #[target_feature(enable = "neon")]
+ #[allow(
+     clippy::too_many_lines,
+@@ -59,8 +105,6 @@
+ )]
+ pub unsafe fn idct_neon(in_vector: &mut [i32; 64], out_vector: &mut [i16], stride: usize) {
+     unsafe {
+-        let mut pos = 0;
+-
+         // load into registers
+         //
+         // We sign extend i16's to i32's and calculate them with extended precision and
+@@ -98,35 +142,37 @@
+             // Round by adding 0.5 * (1 << 3) and offset by adding (128 << 3) before scaling
+             let coeff = ((in_vector[0] + 4 + 1024) >> 3).clamp(0, 255) as i16;
+             let idct_value = vdupq_n_s16(coeff);
+-            // to prevent some bad images from crashing
+-
+-
+-            macro_rules! store {
+-                ($pos:tt,$value:tt) => {
+-                    let mut tmp = [0; 8];
+-
+-                    // store
+-                    vst1q_s16(
+-                        out_vector
+-                            .get_mut($pos..$pos + 8)
+-                            .unwrap_or(&mut tmp)
+-                            .as_mut_ptr()
+-                            .cast(),
+-                        $value,
+-                    );
+-                    $pos += stride;
+-                };
++            let fits = stride
++                .checked_mul(7)
++                .and_then(|s| s.checked_add(8))
++                .is_some_and(|need| out_vector.len() >= need);
++
++            if fits {
++                let out_ptr = out_vector.as_mut_ptr();
++                // SAFETY: `fits` checked `7 * stride + 8 <= out_vector.len()`.
++                vst1q_s16(out_ptr, idct_value);
++                vst1q_s16(out_ptr.add(stride), idct_value);
++                vst1q_s16(out_ptr.add(stride * 2), idct_value);
++                vst1q_s16(out_ptr.add(stride * 3), idct_value);
++                vst1q_s16(out_ptr.add(stride * 4), idct_value);
++                vst1q_s16(out_ptr.add(stride * 5), idct_value);
++                vst1q_s16(out_ptr.add(stride * 6), idct_value);
++                vst1q_s16(out_ptr.add(stride * 7), idct_value);
++                return;
+             }
+-            store!(pos, idct_value);
+-            store!(pos, idct_value);
+-            store!(pos, idct_value);
+-            store!(pos, idct_value);
+-
+-            store!(pos, idct_value);
+-            store!(pos, idct_value);
+-            store!(pos, idct_value);
+-            store!(pos, idct_value);
+ 
++            let mut pos = 0;
++            for _ in 0..8 {
++                let mut tmp = [0i16; 8];
++                vst1q_s16(
++                    out_vector
++                        .get_mut(pos..pos + 8)
++                        .unwrap_or(&mut tmp)
++                        .as_mut_ptr(),
++                    idct_value,
++                );
++                pos += stride;
++            }
+             return;
+         }
+ 
+@@ -199,48 +245,93 @@
+             &mut row0, &mut row1, &mut row2, &mut row3, &mut row4, &mut row5, &mut row6, &mut row7,
+         );
+ 
+-        // Pack i32 to i16's,
+-        // clamp them to be between 0-255
+-        // Undo shuffling
+-        // Store back to array
+-
+-        // This could potentially be reorganized to take advantage of the multi-register stores
+-        macro_rules! permute_store {
+-            ($x:tt,$y:tt,$index:tt,$out:tt) => {
+-                let a = condense_bottom_16($x, $y);
++        store_rows_neon([row0, row1, row2, row3, row4, row5, row6, row7], out_vector, stride);
++    }
++}
++
++/// NEON IDCT assuming only the upper-left 4x4 of `in_vector` is non-zero.
++/// Leaves `in_vector` untouched, upholding the zeroed-tail contract.
++#[target_feature(enable = "neon")]
++#[allow(clippy::cast_possible_truncation, clippy::similar_names)]
++pub unsafe fn idct_neon_4x4(in_vector: &mut [i32; 64], out_vector: &mut [i16], stride: usize) {
++    unsafe {
++        // Vertical pass over columns 0..4 (columns 4..8 are zero).
++        let r0 = vld1q_s32(in_vector.as_ptr());
++        let r1 = vld1q_s32(in_vector.as_ptr().add(8));
++        let r2 = vld1q_s32(in_vector.as_ptr().add(16));
++        let r3 = vld1q_s32(in_vector.as_ptr().add(24));
++
++        let i0 = vaddq_s32(
++            vreinterpretq_s32_u32(vshlq_n_u32::<12>(vreinterpretq_u32_s32(r0))),
++            vdupq_n_s32(512),
++        );
++        let p1 = vmulq_n_s32(r2, 2217);
++        let p3 = vmulq_n_s32(r2, 5352);
+ 
+-                let mut tmp = [0;8];
++        let x0 = vaddq_s32(i0, p3);
++        let x1 = vaddq_s32(i0, p1);
++        let x2 = vsubq_s32(i0, p1);
++        let x3 = vsubq_s32(i0, p3);
++
++        let p5 = vmulq_n_s32(vaddq_s32(r3, r1), 4816);
++        let p1 = vaddq_s32(p5, vmulq_n_s32(r1, -3685));
++        let p2 = vaddq_s32(p5, vmulq_n_s32(r3, -10497));
++
++        let t3 = vaddq_s32(p5, vmulq_n_s32(r1, 867));
++        let t2 = vaddq_s32(p5, vmulq_n_s32(r3, -5945));
++        let t1 = vaddq_s32(p2, vmulq_n_s32(r1, -1597));
++        let t0 = vaddq_s32(p1, vmulq_n_s32(r3, -8034));
++
++        let mut v0 = vshrq_n_s32::<10>(vaddq_s32(x0, t3));
++        let mut v1 = vshrq_n_s32::<10>(vaddq_s32(x1, t2));
++        let mut v2 = vshrq_n_s32::<10>(vaddq_s32(x2, t1));
++        let mut v3 = vshrq_n_s32::<10>(vaddq_s32(x3, t0));
++        let mut v4 = vshrq_n_s32::<10>(vsubq_s32(x3, t0));
++        let mut v5 = vshrq_n_s32::<10>(vsubq_s32(x2, t1));
++        let mut v6 = vshrq_n_s32::<10>(vsubq_s32(x1, t2));
++        let mut v7 = vshrq_n_s32::<10>(vsubq_s32(x0, t3));
++
++        transpose4(&mut v0, &mut v1, &mut v2, &mut v3);
++        transpose4(&mut v4, &mut v5, &mut v6, &mut v7);
++
++        let col0 = YmmRegister { mm256: int32x4x2_t(v0, v4) };
++        let col1 = YmmRegister { mm256: int32x4x2_t(v1, v5) };
++        let col2 = YmmRegister { mm256: int32x4x2_t(v2, v6) };
++        let col3 = YmmRegister { mm256: int32x4x2_t(v3, v7) };
++
++        // Horizontal pass over all 8 rows in parallel.
++        let t0 = col0.const_shl::<12>() + SCALE_BITS;
++        let t2 = col2 * 2217;
++        let t3 = col2 * 5352;
++
++        let x0 = t0 + t3;
++        let x3 = t0 - t3;
++        let x1 = t0 + t2;
++        let x2 = t0 - t2;
++
++        let p5 = (col3 + col1) * 4816;
++        let p1 = p5 + col1 * -3685;
++        let p2 = p5 + col3 * -10497;
++
++        let t3 = p5 + col1 * 867;
++        let t2 = p5 + col3 * -5945;
++        let t1 = p2 + col1 * -1597;
++        let t0 = p1 + col3 * -8034;
++
++        let mut row0 = (x0 + t3).const_shra::<17>();
++        let mut row1 = (x1 + t2).const_shra::<17>();
++        let mut row2 = (x2 + t1).const_shra::<17>();
++        let mut row3 = (x3 + t0).const_shra::<17>();
++        let mut row4 = (x3 - t0).const_shra::<17>();
++        let mut row5 = (x2 - t1).const_shra::<17>();
++        let mut row6 = (x1 - t2).const_shra::<17>();
++        let mut row7 = (x0 - t3).const_shra::<17>();
+ 
+-                // Clamp the values after packing, we can clamp more values at once
+-                let b = clamp256_neon(a);
++        transpose(
++            &mut row0, &mut row1, &mut row2, &mut row3, &mut row4, &mut row5, &mut row6, &mut row7,
++        );
+ 
+-                // store first vector
+-                vst1q_s16(
+-                    ($out)
+-                        .get_mut($index..$index + 8)
+-                        .unwrap_or(&mut tmp)
+-                        .as_mut_ptr()
+-                        .cast(),
+-                    b.0,
+-                );
+-                $index += stride;
+-                // second vector
+-                vst1q_s16(
+-                    ($out)
+-                        .get_mut($index..$index + 8)
+-                        .unwrap_or(&mut tmp)
+-                        .as_mut_ptr()
+-                        .cast(),
+-                    b.1,
+-                );
+-                $index += stride;
+-            };
+-        }
+-        // Pack and write the values back to the array
+-        permute_store!((row0.mm256), (row1.mm256), pos, out_vector);
+-        permute_store!((row2.mm256), (row3.mm256), pos, out_vector);
+-        permute_store!((row4.mm256), (row5.mm256), pos, out_vector);
+-        permute_store!((row6.mm256), (row7.mm256), pos, out_vector);
++        store_rows_neon([row0, row1, row2, row3, row4, row5, row6, row7], out_vector, stride);
+     }
+ }
+ 
+@@ -281,4 +372,36 @@
+             )
+         }
+     }
++
++    #[test]
++    fn test_idct_neon_4x4_matches_scalar() {
++        let mut seed = 0x1234_5678_9abc_def0u64;
++        let mut next = || -> i32 {
++            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
++            ((seed >> 48) as i16) as i32
++        };
++        for case in 0..200 {
++            let mut coeff = [0i32; 64];
++            for r in 0..4 {
++                for c in 0..4 {
++                    coeff[r * 8 + c] = match case {
++                        0 => 0,
++                        1 => if r == 0 && c == 0 { 1024 } else { 0 },
++                        2 => if r == 0 && c == 1 { 2000 } else { 0 },
++                        3 => if r == 1 && c == 0 { -2000 } else { 0 },
++                        _ => next() / 8,
++                    };
++                }
++            }
++            let mut scalar_in = coeff;
++            let mut neon_in = coeff;
++            let mut scalar_out = [0i16; 96];
++            let mut neon_out = [0i16; 96];
++            crate::idct::scalar::idct4x4(&mut scalar_in, &mut scalar_out, 12);
++            // SAFETY: NEON is mandatory on AArch64.
++            unsafe { idct_neon_4x4(&mut neon_in, &mut neon_out, 12) };
++            assert_eq!(neon_out, scalar_out, "mismatch on case {case}");
++            assert_eq!(neon_in, coeff, "idct_neon_4x4 must not dirty zero tail");
++        }
++    }
+ }
+diff -ruN a/zune-jpeg/src/idct.rs b/zune-jpeg/src/idct.rs
+--- zune-jpeg/src/idct.rs
++++ zune-jpeg/src/idct.rs
+@@ -95,6 +95,15 @@
+         }
+     }
+ 
++    #[cfg(all(target_arch = "aarch64", feature = "neon"))]
++    {
++        return |a: &mut [i32; 64], b: &mut [i16], c: usize| {
++            // SAFETY: NEON is mandatory on AArch64.
++            unsafe { neon::idct_neon_4x4(a, b, c) }
++        };
++    }
++
++    #[cfg(not(all(target_arch = "aarch64", feature = "neon")))]
+     scalar::idct4x4
+ }
+ 
+diff -ruN a/zune-jpeg/src/unsafe_utils_neon.rs b/zune-jpeg/src/unsafe_utils_neon.rs
+--- zune-jpeg/src/unsafe_utils_neon.rs
++++ zune-jpeg/src/unsafe_utils_neon.rs
+@@ -187,7 +187,7 @@
+ 
+ #[allow(clippy::too_many_arguments)]
+ #[inline]
+-unsafe fn transpose4(
++pub(crate) unsafe fn transpose4(
+     v0: &mut int32x4_t, v1: &mut int32x4_t, v2: &mut int32x4_t, v3: &mut int32x4_t
+ ) {
+     unsafe {

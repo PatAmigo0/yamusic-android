@@ -187,7 +187,7 @@ impl From<VecType> for YmmRegister {
 
 #[allow(clippy::too_many_arguments)]
 #[inline]
-unsafe fn transpose4(
+pub(crate) unsafe fn transpose4(
     v0: &mut int32x4_t, v1: &mut int32x4_t, v2: &mut int32x4_t, v3: &mut int32x4_t
 ) {
     unsafe {

@@ -600,10 +600,10 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
         state: &ComputeDirtyRegionState,
     ) -> LogicalRect {
         let mut covered = LogicalRect::default();
-        let mut last = None;
         let mut visitor = |component: &ItemTreeRc, index: u32, item: Pin<ItemRef>| {
-            let item_rc = ItemRc::reuse(&mut last, component, index);
-            covered = covered.union(&self.visit_item(pass, component, item, item_rc, state));
+            ItemRc::with_borrowed(component, index, |item_rc| {
+                covered = covered.union(&self.visit_item(pass, component, item, item_rc, state));
+            });
             VisitChildrenResult::CONTINUE
         };
         vtable::new_vref!(let mut visitor : VRefMut<ItemVisitorVTable> for ItemVisitor = &mut visitor);

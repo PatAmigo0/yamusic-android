@@ -95,6 +95,15 @@ pub fn choose_idct_4x4_func(_options: &DecoderOptions) -> IDCTPtr {
         }
     }
 
+    #[cfg(all(target_arch = "aarch64", feature = "neon"))]
+    {
+        return |a: &mut [i32; 64], b: &mut [i16], c: usize| {
+            // SAFETY: NEON is mandatory on AArch64.
+            unsafe { neon::idct_neon_4x4(a, b, c) }
+        };
+    }
+
+    #[cfg(not(all(target_arch = "aarch64", feature = "neon")))]
     scalar::idct4x4
 }
 

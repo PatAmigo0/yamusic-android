@@ -249,40 +249,40 @@ pub fn render_item_children(
     index: isize,
     window_adapter: &WindowAdapterRc,
 ) {
-    let mut last = None;
     let mut actual_visitor =
         |component: &ItemTreeRc, index: u32, item: Pin<ItemRef>| -> VisitChildrenResult {
             if !renderer.draws_subtree(item) {
                 return VisitChildrenResult::CONTINUE;
             }
             renderer.save_state();
-            let item_rc = ItemRc::reuse(&mut last, component, index);
+            let render_result = ItemRc::with_borrowed(component, index, |item_rc| {
+                let (do_draw, item_origin, item_size) =
+                    renderer.filter_item(item_rc, window_adapter);
 
-            let (do_draw, item_origin, item_size) = renderer.filter_item(item_rc, window_adapter);
+                renderer.translate(item_origin.to_vector());
 
-            renderer.translate(item_origin.to_vector());
-
-            // Don't render items that are clipped, with the exception of the Clip or Flickable since
-            // they themselves clip their content.
-            let render_result = if renderer.global_alpha_transparent() {
-                // apply_opacity only multiplies, so the whole subtree stays transparent.
-                RenderingResult::ContinueRenderingWithoutChildren
-            } else if do_draw
-               || item.as_ref().clips_children()
-               // HACK, the geometry of the box shadow does not include the shadow, because when the shadow is the root for repeated elements it would translate the children
-               || ItemRef::downcast_pin::<BoxShadow>(item).is_some()
-               // Transform and Opacity should also be applied regardless if the item itself is clipped or not
-               || ItemRef::downcast_pin::<Transform>(item).is_some()
-               || ItemRef::downcast_pin::<Opacity>(item).is_some()
-               || ItemRef::downcast_pin::<Layer>(item).is_some()
-            {
-                let size = item_size.unwrap_or_else(|| {
-                    crate::properties::evaluate_no_tracking(|| item_rc.geometry()).size
-                });
-                item.as_ref().render(&mut (renderer as &mut dyn ItemRenderer), item_rc, size)
-            } else {
-                RenderingResult::ContinueRenderingChildren
-            };
+                // Don't render items that are clipped, with the exception of the Clip or Flickable since
+                // they themselves clip their content.
+                if renderer.global_alpha_transparent() {
+                    // apply_opacity only multiplies, so the whole subtree stays transparent.
+                    RenderingResult::ContinueRenderingWithoutChildren
+                } else if do_draw
+                   || item.as_ref().clips_children()
+                   // HACK, the geometry of the box shadow does not include the shadow, because when the shadow is the root for repeated elements it would translate the children
+                   || ItemRef::downcast_pin::<BoxShadow>(item).is_some()
+                   // Transform and Opacity should also be applied regardless if the item itself is clipped or not
+                   || ItemRef::downcast_pin::<Transform>(item).is_some()
+                   || ItemRef::downcast_pin::<Opacity>(item).is_some()
+                   || ItemRef::downcast_pin::<Layer>(item).is_some()
+                {
+                    let size = item_size.unwrap_or_else(|| {
+                        crate::properties::evaluate_no_tracking(|| item_rc.geometry()).size
+                    });
+                    item.as_ref().render(&mut (renderer as &mut dyn ItemRenderer), item_rc, size)
+                } else {
+                    RenderingResult::ContinueRenderingChildren
+                }
+            });
 
             if matches!(render_result, RenderingResult::ContinueRenderingChildren) {
                 render_item_children(renderer, component, index as isize, window_adapter);

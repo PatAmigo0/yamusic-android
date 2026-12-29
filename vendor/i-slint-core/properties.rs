@@ -36,14 +36,32 @@ mod single_linked_list_pin {
         use core::ptr::null_mut;
 
         /// Blocks of this layout are recycled, others go to the allocator.
-        const BLOCK: Layout = Layout::new::<[usize; 4]>();
+        pub(super) const BLOCK: Layout = Layout::new::<[usize; 4]>();
         /// Free blocks kept at most, 512 KB on 64 bits.
         const KEEP: usize = 16 * 1024;
 
         /// A stack of free blocks, linked through their first word.
-        struct Free {
+        pub(super) struct Free {
             top: Cell<*mut *mut u8>,
             len: Cell<usize>,
+        }
+
+        impl Free {
+            /// # Safety
+            /// `block` must come from [`alloc`] with [`BLOCK`] layout, and nothing may use it anymore.
+            #[inline]
+            pub(super) unsafe fn push(&self, block: *mut u8) {
+                if self.len.get() < KEEP {
+                    let block = block.cast::<*mut u8>();
+                    // SAFETY: the block is unused, aligned to `BLOCK` and large enough for a pointer.
+                    unsafe { block.write(self.top.get().cast()) };
+                    self.top.set(block);
+                    self.len.set(self.len.get() + 1);
+                } else {
+                    // SAFETY: the block was allocated with `BLOCK` layout.
+                    unsafe { alloc::alloc::dealloc(block, BLOCK) };
+                }
+            }
         }
 
         impl Drop for Free {
@@ -62,6 +80,12 @@ mod single_linked_list_pin {
 
         std::thread_local! {
             static FREE: Free = const { Free { top: Cell::new(null_mut()), len: Cell::new(0) } };
+        }
+
+        /// Runs `f` with the thread-local free list if TLS is still available.
+        #[inline]
+        pub(super) fn with_free<R>(f: impl FnOnce(&Free) -> R) -> Option<R> {
+            FREE.try_with(f).ok()
         }
 
         /// # Safety
@@ -88,24 +112,18 @@ mod single_linked_list_pin {
         /// # Safety
         /// `block` must come from [`alloc`] with the same `layout`, and nothing may use it anymore.
         pub unsafe fn free(block: *mut u8, layout: Layout) {
-            let kept = layout == BLOCK
+            if layout == BLOCK
                 && FREE
                     .try_with(|free| {
-                        if free.len.get() >= KEEP {
-                            return false;
-                        }
-                        let block = block.cast::<*mut u8>();
-                        // Safety: the block is unused, aligned and large enough for a pointer.
-                        unsafe { block.write(free.top.get().cast()) };
-                        free.top.set(block);
-                        free.len.set(free.len.get() + 1);
-                        true
+                        // SAFETY: caller guarantees `block` was allocated with `BLOCK` and is unused.
+                        unsafe { free.push(block) };
                     })
-                    .unwrap_or(false);
-            if !kept {
-                // Safety: see above, the block was allocated with this layout.
-                unsafe { alloc::alloc::dealloc(block, layout) };
+                    .is_ok()
+            {
+                return;
             }
+            // Safety: see above, the block was allocated with this layout.
+            unsafe { alloc::alloc::dealloc(block, layout) };
         }
     }
     #[cfg(not(feature = "std"))]
@@ -124,16 +142,34 @@ mod single_linked_list_pin {
         fn drop(&mut self) {
             // Iterative drop to avoid stack overflow on long lists.
             let mut cur = self.0.take();
+            if cur.is_none() {
+                return;
+            }
+            let layout = core::alloc::Layout::new::<SingleLinkedListPinNode<T>>();
+            #[cfg(feature = "std")]
+            if layout == pool::BLOCK {
+                let recycled = pool::with_free(|free| {
+                    while let Some(node) = cur {
+                        // SAFETY: we own this node; `drop_in_place` keeps the value at its pinned
+                        // address before returning the `BLOCK`-sized allocation to `free`.
+                        unsafe {
+                            cur = (*node.as_ptr()).next;
+                            core::ptr::drop_in_place(&raw mut (*node.as_ptr()).value);
+                            free.push(node.as_ptr().cast());
+                        }
+                    }
+                });
+                if recycled.is_some() {
+                    return;
+                }
+            }
             while let Some(node) = cur {
                 // Safety: we own this node.
                 // drop_in_place keeps the value at its pinned address.
                 unsafe {
                     cur = (*node.as_ptr()).next;
                     core::ptr::drop_in_place(&raw mut (*node.as_ptr()).value);
-                    pool::free(
-                        node.as_ptr().cast(),
-                        core::alloc::Layout::new::<SingleLinkedListPinNode<T>>(),
-                    );
+                    pool::free(node.as_ptr().cast(), layout);
                 }
             }
         }

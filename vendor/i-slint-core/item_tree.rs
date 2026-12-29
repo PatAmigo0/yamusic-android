@@ -386,14 +386,23 @@ impl ItemRc {
         self.is_root() && VRc::ptr_eq(&self.item_tree, item_tree)
     }
 
-    /// The item `index` of `item_tree`, in place of the one that `last` holds. Siblings share the
-    /// tree, and counting references to it is atomic.
-    pub(crate) fn reuse<'a>(last: &'a mut Option<Self>, item_tree: &ItemTreeRc, index: u32) -> &'a Self {
-        match last {
-            Some(last) if vtable::VRc::ptr_eq(&last.item_tree, item_tree) => last.index = index,
-            _ => *last = Some(Self::new(item_tree.clone(), index)),
-        }
-        last.as_ref().unwrap()
+    /// Views `(item_tree, index)` as `&ItemRc` for the duration of `f` without touching
+    /// `item_tree`'s atomic reference count.
+    #[inline]
+    pub(crate) fn with_borrowed<R>(
+        item_tree: &ItemTreeRc,
+        index: u32,
+        f: impl FnOnce(&Self) -> R,
+    ) -> R {
+        #![allow(unsafe_code)]
+        // SAFETY: `ItemTreeRc` (`VRc`) is a `NonNull` handle whose allocation stays alive while
+        // `item_tree` is borrowed; `ManuallyDrop` ensures this view never decrements the strong
+        // count, while any `clone()` inside `f` increments and decrements it normally.
+        let borrowed = core::mem::ManuallyDrop::new(Self {
+            item_tree: unsafe { core::ptr::read(item_tree) },
+            index,
+        });
+        f(&borrowed)
     }
 
     /// Return a `Pin<ItemRef<'a>>`
@@ -1151,15 +1160,16 @@ impl ItemRc {
     /// Returns the transform to apply to children to map them into the local coordinate space of this item.
     /// Typically this is None, but rotation for example may return Some.
     pub fn children_transform(&self) -> Option<ItemTransform> {
-        self.downcast::<crate::items::Transform>().map(|transform_item| {
-            let item = transform_item.as_pin_ref();
-            let origin = item.transform_origin().to_euclid().to_vector().cast::<f32>();
+        let item = self.borrow();
+        let item = ItemRef::downcast_pin::<crate::items::Transform>(item)?;
+        let origin = item.transform_origin().to_euclid().to_vector().cast::<f32>();
+        Some(
             ItemTransform::translation(-origin.x, -origin.y)
                 .cast()
                 .then_scale(item.transform_scale_x(), item.transform_scale_y())
                 .then_rotate(euclid::Angle { radians: item.transform_rotation().to_radians() })
-                .then_translate(origin)
-        })
+                .then_translate(origin),
+        )
     }
 
     /// Returns the inverse of the children transform.
