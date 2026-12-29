@@ -27,6 +27,92 @@ mod single_linked_list_pin {
         value: T,
     }
 
+    /// Recycles node allocations. Every property read registers a dependency node, and the next
+    /// evaluation frees them all: a frame costs thousands of round trips to the allocator.
+    #[cfg(feature = "std")]
+    mod pool {
+        use core::alloc::Layout;
+        use core::cell::Cell;
+        use core::ptr::null_mut;
+
+        /// Blocks of this layout are recycled, others go to the allocator.
+        const BLOCK: Layout = Layout::new::<[usize; 4]>();
+        /// Free blocks kept at most, 512 KB on 64 bits.
+        const KEEP: usize = 16 * 1024;
+
+        /// A stack of free blocks, linked through their first word.
+        struct Free {
+            top: Cell<*mut *mut u8>,
+            len: Cell<usize>,
+        }
+
+        impl Drop for Free {
+            fn drop(&mut self) {
+                let mut block = self.top.replace(null_mut());
+                while !block.is_null() {
+                    // Safety: only blocks allocated with `BLOCK` are linked here, each one once.
+                    unsafe {
+                        let next = (*block).cast();
+                        alloc::alloc::dealloc(block.cast(), BLOCK);
+                        block = next;
+                    }
+                }
+            }
+        }
+
+        std::thread_local! {
+            static FREE: Free = const { Free { top: Cell::new(null_mut()), len: Cell::new(0) } };
+        }
+
+        /// # Safety
+        /// `layout` must not be zero sized, and the block goes back through [`free`] only.
+        pub unsafe fn alloc(layout: Layout) -> *mut u8 {
+            let recycled = || {
+                FREE.try_with(|free| {
+                    let block = free.top.get();
+                    if block.is_null() {
+                        return None;
+                    }
+                    // Safety: a linked block holds the pointer to the next one.
+                    free.top.set(unsafe { (*block).cast() });
+                    free.len.set(free.len.get() - 1);
+                    Some(block.cast::<u8>())
+                })
+                .ok()
+                .flatten()
+            };
+            // Safety: the caller promised a layout that is not zero sized.
+            (layout == BLOCK).then(recycled).flatten().unwrap_or_else(|| unsafe { alloc::alloc::alloc(layout) })
+        }
+
+        /// # Safety
+        /// `block` must come from [`alloc`] with the same `layout`, and nothing may use it anymore.
+        pub unsafe fn free(block: *mut u8, layout: Layout) {
+            let kept = layout == BLOCK
+                && FREE
+                    .try_with(|free| {
+                        if free.len.get() >= KEEP {
+                            return false;
+                        }
+                        let block = block.cast::<*mut u8>();
+                        // Safety: the block is unused, aligned and large enough for a pointer.
+                        unsafe { block.write(free.top.get().cast()) };
+                        free.top.set(block);
+                        free.len.set(free.len.get() + 1);
+                        true
+                    })
+                    .unwrap_or(false);
+            if !kept {
+                // Safety: see above, the block was allocated with this layout.
+                unsafe { alloc::alloc::dealloc(block, layout) };
+            }
+        }
+    }
+    #[cfg(not(feature = "std"))]
+    mod pool {
+        pub use alloc::alloc::{alloc, dealloc as free};
+    }
+
     pub struct SingleLinkedListPinHead<T>(NodePtr<T>);
     impl<T> Default for SingleLinkedListPinHead<T> {
         fn default() -> Self {
@@ -44,7 +130,7 @@ mod single_linked_list_pin {
                 unsafe {
                     cur = (*node.as_ptr()).next;
                     core::ptr::drop_in_place(&raw mut (*node.as_ptr()).value);
-                    alloc::alloc::dealloc(
+                    pool::free(
                         node.as_ptr().cast(),
                         core::alloc::Layout::new::<SingleLinkedListPinNode<T>>(),
                     );
@@ -59,7 +145,7 @@ mod single_linked_list_pin {
             // Safety: raw allocation, written once and never moved
             let ptr = unsafe {
                 let layout = core::alloc::Layout::new::<SingleLinkedListPinNode<T>>();
-                let mem = alloc::alloc::alloc(layout) as *mut SingleLinkedListPinNode<T>;
+                let mem = pool::alloc(layout) as *mut SingleLinkedListPinNode<T>;
                 assert!(!mem.is_null(), "allocation failed");
                 core::ptr::write(mem, node);
                 NonNull::new_unchecked(mem)
@@ -105,6 +191,24 @@ mod single_linked_list_pin {
             head.iter().map(|x: Pin<&i32>| *x.get_ref()).collect::<std::vec::Vec<i32>>(),
             std::vec![3, 2, 1]
         );
+    }
+    #[test]
+    fn nodes_are_recycled() {
+        // As large as a dependency node.
+        let list = |first: usize| {
+            let mut head = SingleLinkedListPinHead::default();
+            (0..3).for_each(|i| drop(head.push_front([first + i, 0, 0])));
+            head
+        };
+        let addresses = |head: &SingleLinkedListPinHead<[usize; 3]>| {
+            head.iter().map(|x| x.get_ref() as *const _ as usize).collect::<std::collections::BTreeSet<_>>()
+        };
+        let before = list(1);
+        let used = addresses(&before);
+        drop(before);
+        let after = list(10);
+        assert_eq!(addresses(&after), used);
+        assert_eq!(after.iter().map(|x| x[0]).collect::<std::vec::Vec<_>>(), std::vec![12, 11, 10]);
     }
     #[test]
     fn big_list() {

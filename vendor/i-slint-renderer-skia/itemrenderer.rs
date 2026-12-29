@@ -1382,18 +1382,25 @@ impl GlyphRenderer for SkiaItemRenderer<'_> {
             font.set_skew_x(-skew_degrees.to_radians().tan());
         }
 
-        let (glyph_ids, glyph_positions): (Vec<_>, Vec<_>) = glyphs_it
-            .into_iter()
-            .map(|g| (g.id as skia_safe::GlyphId, skia_safe::Point::new(g.x, g.y + y_offset.get())))
-            .unzip();
-
-        self.canvas.draw_glyphs_at(
-            &glyph_ids,
-            skia_safe::canvas::GlyphPositions::Points(&glyph_positions),
-            skia_safe::Point::default(),
-            &font,
-            &brush,
-        );
+        std::thread_local! {
+            /// Every run of text needs both lists, dozens of times per frame.
+            static GLYPHS: std::cell::RefCell<(Vec<skia_safe::GlyphId>, Vec<skia_safe::Point>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+        }
+        GLYPHS.with_borrow_mut(|(ids, positions)| {
+            ids.clear();
+            positions.clear();
+            for g in glyphs_it {
+                ids.push(g.id as skia_safe::GlyphId);
+                positions.push(skia_safe::Point::new(g.x, g.y + y_offset.get()));
+            }
+            self.canvas.draw_glyphs_at(
+                ids,
+                skia_safe::canvas::GlyphPositions::Points(positions),
+                skia_safe::Point::default(),
+                &font,
+                &brush,
+            );
+        });
     }
 
     fn fill_rectangle(
