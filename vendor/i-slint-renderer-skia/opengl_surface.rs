@@ -59,6 +59,9 @@ pub struct OpenGLSurface {
     glutin_surface: glutin::surface::Surface<glutin::surface::WindowSurface>,
     #[cfg(not(target_vendor = "apple"))]
     set_damage_region: Option<SetDamageRegion>,
+    /// Only where the driver tells how old the back buffer is.
+    #[cfg(not(target_vendor = "apple"))]
+    query_age: Option<QuerySurface>,
     cleaned_up: Cell<Option<std::time::Instant>>,
 }
 
@@ -76,6 +79,19 @@ type SetDamageRegion = unsafe extern "system" fn(
     rects: *const i32,
     count: i32,
 ) -> u32;
+
+/// `eglQuerySurface`.
+#[cfg(not(target_vendor = "apple"))]
+type QuerySurface = unsafe extern "system" fn(
+    display: *const core::ffi::c_void,
+    surface: *const core::ffi::c_void,
+    attribute: i32,
+    value: *mut i32,
+) -> u32;
+
+/// `EGL_BUFFER_AGE_EXT` and `EGL_BUFFER_AGE_KHR`: the same attribute of two extensions.
+#[cfg(not(target_vendor = "apple"))]
+const BUFFER_AGE: i32 = 0x313D;
 
 /// The region in pixels from the bottom left corner. Empty when that's the whole window: EGL
 /// takes no rectangles for all of it.
@@ -100,6 +116,35 @@ fn damage_rects(
 fn egl_extension(surface: &glutin::surface::Surface<WindowSurface>, name: &str) -> bool {
     matches!(surface, glutin::surface::Surface::Egl(surface)
         if glutin::display::GetDisplayExtensions::extensions(&surface.display()).contains(name))
+}
+
+#[cfg(not(target_vendor = "apple"))]
+impl OpenGLSurface {
+    /// The display and the surface as EGL knows them.
+    fn egl_handles(&self) -> Option<(*const core::ffi::c_void, *const core::ffi::c_void)> {
+        use glutin::display::{AsRawDisplay, RawDisplay};
+        use glutin::surface::{AsRawSurface, RawSurface};
+        #[allow(irrefutable_let_patterns)]
+        let (RawDisplay::Egl(display), RawSurface::Egl(surface)) =
+            (self.glutin_context.display().raw_display(), self.glutin_surface.raw_surface())
+        else {
+            return None;
+        };
+        Some((display, surface))
+    }
+
+    /// How many frames ago the back buffer was shown, 0 when its content is unknown.
+    ///
+    /// glutin asks only drivers with `EGL_EXT_buffer_age`, and Mali has just `EGL_KHR_partial_update`.
+    fn buffer_age(&self) -> u8 {
+        let Some((query, (display, surface))) = self.query_age.zip(self.egl_handles()) else {
+            return 0;
+        };
+        let mut age = 0;
+        // SAFETY: both handles live as long as `self`, and `age` outlives the call.
+        let known = unsafe { query(display, surface, BUFFER_AGE, &mut age) } != 0;
+        if known { u8::try_from(age).unwrap_or_default() } else { 0 }
+    }
 }
 
 impl super::Surface for OpenGLSurface {
@@ -177,11 +222,11 @@ impl super::Surface for OpenGLSurface {
         let skia_canvas = surface.canvas();
 
         skia_canvas.save();
-        let result = callback(
-            skia_canvas,
-            Some(gr_context),
-            u8::try_from(self.glutin_surface.buffer_age()).unwrap_or_default(),
-        );
+        #[cfg(not(target_vendor = "apple"))]
+        let age = self.buffer_age();
+        #[cfg(target_vendor = "apple")]
+        let age = 0;
+        let result = callback(skia_canvas, Some(gr_context), age);
         skia_canvas.restore();
         let dirty_region = result?;
 
@@ -232,7 +277,7 @@ impl super::Surface for OpenGLSurface {
     // glutin has no EGL on Apple platforms, and reports no buffer age on WGL.
     #[cfg(not(target_vendor = "apple"))]
     fn use_partial_rendering(&self) -> bool {
-        egl_extension(&self.glutin_surface, "EGL_EXT_buffer_age")
+        self.query_age.is_some()
     }
 
     /// Without this a tiled GPU loads the whole buffer to repaint a corner of it.
@@ -243,23 +288,20 @@ impl super::Surface for OpenGLSurface {
         scale_factor: ScaleFactor,
         size: PhysicalWindowSize,
     ) {
-        use glutin::display::{AsRawDisplay, RawDisplay};
-        use glutin::surface::{AsRawSurface, RawSurface};
-        let Some(set_damage_region) = self.set_damage_region else { return };
+        let Some((set_damage_region, (display, surface))) =
+            self.set_damage_region.zip(self.egl_handles())
+        else {
+            return;
+        };
         let rects = damage_rects(region, scale_factor, size);
         if rects.is_empty() {
             return;
         }
         let rects: Vec<i32> =
             rects.iter().flat_map(|rect| [rect.x, rect.y, rect.width, rect.height]).collect();
-        #[allow(irrefutable_let_patterns)]
-        if let (RawDisplay::Egl(display), RawSurface::Egl(surface)) =
-            (self.glutin_context.display().raw_display(), self.glutin_surface.raw_surface())
-        {
-            // SAFETY: both handles live as long as `self`, and the list holds four numbers per
-            // rectangle, as the extension that provides the function asks for.
-            unsafe { set_damage_region(display, surface, rects.as_ptr(), rects.len() as i32 / 4) };
-        }
+        // SAFETY: both handles live as long as `self`, and the list holds four numbers per
+        // rectangle, as the extension that provides the function asks for.
+        unsafe { set_damage_region(display, surface, rects.as_ptr(), rects.len() as i32 / 4) };
     }
 
     fn bits_per_pixel(&self) -> Result<u8, PlatformError> {
@@ -427,6 +469,16 @@ impl OpenGLSurface {
             .map(|address| unsafe {
                 core::mem::transmute::<*const core::ffi::c_void, SetDamageRegion>(address)
             });
+        #[cfg(not(target_vendor = "apple"))]
+        let query_age = ["EGL_EXT_buffer_age", "EGL_KHR_partial_update"]
+            .iter()
+            .any(|name| egl_extension(&glutin_surface, name))
+            .then(|| current_glutin_context.display().get_proc_address(c"eglQuerySurface"))
+            .filter(|address| !address.is_null())
+            // SAFETY: a function of EGL itself, with the signature it always had.
+            .map(|address| unsafe {
+                core::mem::transmute::<*const core::ffi::c_void, QuerySurface>(address)
+            });
 
         Ok(Self {
             fb_info,
@@ -436,6 +488,8 @@ impl OpenGLSurface {
             glutin_surface,
             #[cfg(not(target_vendor = "apple"))]
             set_damage_region,
+            #[cfg(not(target_vendor = "apple"))]
+            query_age,
             cleaned_up: Cell::new(None),
         })
     }
