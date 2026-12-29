@@ -583,6 +583,8 @@ export component App inherits EdgeSwipeGuard {
                         height: parent.height;
                         source: card-box.card.cover;
                         image-fit: cover;
+                        opacity: card-box.card.cover.width > 0 ? 1 : 0;
+                        animate opacity { duration: T.quick; }
                     }
                 }
                 Rectangle {
