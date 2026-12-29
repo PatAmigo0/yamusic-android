@@ -114,22 +114,14 @@ pub struct WebCache {
     dir: PathBuf,
     /// Только с диска: в UI-потоке сеть ждать нельзя.
     offline: bool,
-    http: Option<reqwest::blocking::Client>,
 }
 
 const WEB_ORIGIN: &str = "https://music.yandex.ru";
-
-fn web_client() -> reqwest::blocking::Client {
-    reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .connect_timeout(std::time::Duration::from_secs(5))
-        .build()
-        .expect("http client")
-}
+const WEB_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 impl WebCache {
     fn new() -> WebCache {
-        WebCache { dir: crate::config::cache_dir().join("assets"), offline: false, http: None }
+        WebCache { dir: crate::config::cache_dir().join("assets"), offline: false }
     }
 
     fn file(&self, rel: &str) -> PathBuf {
@@ -148,8 +140,7 @@ impl WebCache {
         if self.offline {
             return None;
         }
-        let http = self.http.get_or_insert_with(web_client);
-        let resp = match http.get(format!("{WEB_ORIGIN}/{rel}")).send() {
+        let resp = match crate::api::client::http().get(format!("{WEB_ORIGIN}/{rel}")).timeout(WEB_TIMEOUT).send() {
             Ok(r) => r,
             Err(e) => {
                 log(format!("ассет {rel}: {e}"));
@@ -203,11 +194,9 @@ pub fn web_ready() -> bool {
 
 /// Скачать недостающее, все файлы сразу. Возвращает, всё ли теперь на месте.
 pub fn download_web() -> bool {
-    let http = web_client();
     std::thread::scope(|sc| {
         for path in web_files() {
-            let http = Some(http.clone());
-            sc.spawn(move || WebCache { http, ..WebCache::new() }.read(&path));
+            sc.spawn(move || WebCache::new().read(&path));
         }
     });
     web_ready()

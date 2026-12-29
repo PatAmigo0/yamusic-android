@@ -150,6 +150,7 @@ struct Covers {
 impl Covers {
     const TRIES: u32 = 3;
     const PAUSE: Duration = Duration::from_secs(5);
+    const TIMEOUT: Duration = Duration::from_secs(15);
 
     /// Положить обложку на диск и разбудить шторку.
     fn fetch(&mut self, url: String) {
@@ -166,7 +167,7 @@ impl Covers {
         self.busy.store(true, Ordering::Release);
         let (url, busy) = (self.url.clone(), self.busy.clone());
         std::thread::spawn(move || {
-            if let Err(e) = images::load(http(), &url) {
+            if let Err(e) = images::load(&url, Self::TIMEOUT) {
                 log(format!("обложка шторки: {e}"));
                 std::thread::sleep(Self::PAUSE);
             }
@@ -174,16 +175,6 @@ impl Covers {
             changed();
         });
     }
-}
-
-fn http() -> &'static reqwest::blocking::Client {
-    static HTTP: OnceLock<reqwest::blocking::Client> = OnceLock::new();
-    HTTP.get_or_init(|| {
-        reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(15))
-            .build()
-            .unwrap_or_else(|_| reqwest::blocking::Client::new())
-    })
 }
 
 fn register() -> bool {

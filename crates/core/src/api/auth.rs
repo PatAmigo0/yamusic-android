@@ -34,20 +34,15 @@ pub enum Poll {
     Failed(String),
 }
 
-/// Один на все запросы: пока ждём код, соединение остаётся открытым.
-fn client() -> &'static reqwest::blocking::Client {
-    static CLIENT: std::sync::OnceLock<reqwest::blocking::Client> = std::sync::OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(20))
-            .connect_timeout(Duration::from_secs(10))
-            .build()
-            .expect("http client")
-    })
-}
+const TIMEOUT: Duration = Duration::from_secs(20);
 
 fn post(form: &[(&str, &str)], path: &str) -> Result<Value, String> {
-    let resp = client().post(format!("{OAUTH_BASE}{path}")).form(form).send().map_err(|e| format!("сеть: {}", crate::config::chain(&e)))?;
+    let resp = super::client::http()
+        .post(format!("{OAUTH_BASE}{path}"))
+        .timeout(TIMEOUT)
+        .form(form)
+        .send()
+        .map_err(|e| format!("сеть: {}", crate::config::chain(&e)))?;
     let text = resp.text().map_err(|e| format!("сеть: {}", crate::config::chain(&e)))?;
     serde_json::from_str(&text).map_err(|_| format!("ответ OAuth: {}", text.chars().take(200).collect::<String>()))
 }

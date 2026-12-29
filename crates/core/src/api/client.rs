@@ -35,9 +35,12 @@ const DESKTOP_VERSION_FALLBACK: &str = "5.126.1";
 
 /// Ошибка `download_to`, когда загрузку остановили.
 pub const STOPPED: &str = "остановлено";
+const API_TIMEOUT: Duration = Duration::from_secs(120);
 const STREAM_TIMEOUT: Duration = Duration::from_secs(30);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_EVERY: Duration = Duration::from_secs(10);
 const PING_TIMEOUT: Duration = Duration::from_secs(5);
+const USER_AGENT: &str = "Yandex-Music-API";
 
 /// Качество звука из настроек: 0 превосходное, 1 оптимальное, 2 экономичное, 3 автоматическое.
 pub static QUALITY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -343,44 +346,49 @@ pub struct Api {
     #[cfg(test)]
     test_base: Option<String>,
     pub(super) http: Client,
-    stream_http: Client,
+    stream_http: Option<Client>,
+    timeout: Duration,
     token: String,
     pub(super) replies: Replies,
 }
 
-/// Для запросов и для звука. Общие у плеера и страниц: соединение и рукопожатие на всех одни.
-fn clients() -> (Client, Client) {
-    static CLIENTS: std::sync::OnceLock<(Client, Client)> = std::sync::OnceLock::new();
-    let build = || {
+/// Общий клиент для API, обложек, входа, обновлений и файлов веб-версии. Срок задаёт запрос.
+pub fn http() -> &'static Client {
+    static HTTP: OnceLock<Client> = OnceLock::new();
+    HTTP.get_or_init(|| {
         // Блоки страницы едут вместе по одному соединению. Пинг замечает, что оно умерло при смене сети.
-        let http = reqwest::blocking::ClientBuilder::from(
+        reqwest::blocking::ClientBuilder::from(
             reqwest::Client::builder().http2_keep_alive_interval(PING_EVERY).http2_keep_alive_timeout(PING_TIMEOUT),
         )
-        .timeout(Duration::from_secs(120))
-        .connect_timeout(Duration::from_secs(10))
-        .user_agent("Yandex-Music-API")
+        .timeout(None)
+        .connect_timeout(CONNECT_TIMEOUT)
         .gzip(true)
         .build()
-        .expect("http client");
-        let stream_http = Client::builder()
+        .expect("http client")
+    })
+}
+
+/// Отдельный клиент для звука: `http1_only` и таймаут простоя чтения на самом клиенте.
+fn stream_http() -> &'static Client {
+    static STREAM: OnceLock<Client> = OnceLock::new();
+    STREAM.get_or_init(|| {
+        Client::builder()
             .timeout(STREAM_TIMEOUT)
-            .connect_timeout(Duration::from_secs(10))
-            .user_agent("Yandex-Music-API")
+            .connect_timeout(CONNECT_TIMEOUT)
+            .user_agent(USER_AGENT)
             // Придержанный трек не должен занимать окно соединения у того, который играет.
             .http1_only()
             .build()
-            .expect("stream http client");
-        (http, stream_http)
-    };
-    CLIENTS.get_or_init(build).clone()
+            .expect("stream http client")
+    })
 }
 
 impl Api {
     pub fn new(token: &str) -> Self {
-        let (http, stream_http) = clients();
         Api {
-            http,
-            stream_http,
+            http: http().clone(),
+            stream_http: None,
+            timeout: API_TIMEOUT,
             token: token.trim().to_string(),
             replies: Replies::Network,
             #[cfg(test)]
@@ -420,8 +428,9 @@ impl Api {
     fn local_server_with_stream_timeout(base: String, timeout: Duration) -> Self {
         Self {
             test_base: Some(base),
-            http: Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap(),
-            stream_http: Client::builder().no_proxy().timeout(timeout).build().unwrap(),
+            http: Client::builder().no_proxy().timeout(None).build().unwrap(),
+            stream_http: Some(Client::builder().no_proxy().timeout(timeout).build().unwrap()),
+            timeout: Duration::from_secs(5),
             token: String::new(),
             replies: Replies::Network,
         }
@@ -456,6 +465,8 @@ impl Api {
         let mut rb = self
             .http
             .request(method, url)
+            .timeout(self.timeout)
+            .header(reqwest::header::USER_AGENT, USER_AGENT)
             .header("X-Yandex-Music-Client", client)
             .header("Accept-Language", lang());
         if trusted && !self.token.is_empty() {
@@ -468,7 +479,14 @@ impl Api {
         self.execute(rb.build().map_err(|e| network_error(&e))?)
     }
 
-    fn execute(&self, request: reqwest::blocking::Request) -> Res<(reqwest::StatusCode, String)> {
+    fn execute(&self, mut request: reqwest::blocking::Request) -> Res<(reqwest::StatusCode, String)> {
+        if request.timeout().is_none() {
+            *request.timeout_mut() = Some(self.timeout);
+        }
+        request
+            .headers_mut()
+            .entry(reqwest::header::USER_AGENT)
+            .or_insert(reqwest::header::HeaderValue::from_static(USER_AGENT));
         let resp = self.http.execute(request).map_err(|e| network_error(&e))?;
         let status = resp.status();
         let bytes = resp.bytes().map_err(|e| network_error(&e))?;
@@ -752,7 +770,8 @@ impl Api {
 
     /// Открыть аудио с байта `from` с таймаутом простоя чтения `STREAM_TIMEOUT`.
     pub fn open_from(&self, url: &str, from: u64) -> Res<reqwest::blocking::Response> {
-        let mut req = self.stream_http.get(url).header(reqwest::header::ACCEPT_ENCODING, "identity");
+        let client = self.stream_http.as_ref().unwrap_or_else(|| stream_http());
+        let mut req = client.get(url).header(reqwest::header::ACCEPT_ENCODING, "identity");
         if from > 0 {
             req = req.header(reqwest::header::RANGE, format!("bytes={from}-"));
         }
@@ -767,7 +786,13 @@ impl Api {
     }
 
     pub fn fetch_bytes(&self, url: &str) -> Res<Vec<u8>> {
-        let resp = self.http.get(url).send().map_err(|e| format!("сеть: {}", crate::config::chain(&e)))?;
+        let resp = self
+            .http
+            .get(url)
+            .timeout(self.timeout)
+            .header(reqwest::header::USER_AGENT, USER_AGENT)
+            .send()
+            .map_err(|e| format!("сеть: {}", crate::config::chain(&e)))?;
         if !resp.status().is_success() {
             return Err(format!("HTTP {}", resp.status()));
         }
@@ -988,5 +1013,33 @@ mod tests {
         assert!(!page.is_unsure(), "404 не пройдёт и через минуту");
         assert!(page.part(Err("HTTP 502 Bad Gateway: ".into())).is_ok_and(|v| v.root().is_null()));
         assert!(page.is_unsure());
+    }
+
+    #[test]
+    fn request_timeout_and_user_agent_apply_without_client_timeout() {
+        use std::io::{BufRead, BufReader, Write};
+        let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = server.local_addr().unwrap();
+        let h = std::thread::spawn(move || {
+            let (mut s1, _) = server.accept().unwrap();
+            let ua = BufReader::new(&s1)
+                .lines()
+                .map(Result::unwrap)
+                .take_while(|l| !l.is_empty())
+                .find_map(|l| l.to_lowercase().strip_prefix("user-agent: ").map(str::to_owned));
+            s1.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+            // Второй запрос подвисает: должен оборваться по таймауту запроса.
+            let (_s2, _) = server.accept().unwrap();
+            std::thread::sleep(Duration::from_millis(400));
+            ua
+        });
+        let mut api = Api::local_server(format!("http://{addr}"));
+        api.timeout = Duration::from_millis(120);
+        let (status, body) = api.send_text(api.http.get(format!("http://{addr}/ok"))).unwrap();
+        assert_eq!((status, body.as_str()), (reqwest::StatusCode::OK, "ok"));
+        let started = std::time::Instant::now();
+        assert!(api.send_text(api.http.get(format!("http://{addr}/slow"))).is_err());
+        assert!(started.elapsed() < Duration::from_millis(350));
+        assert_eq!(h.join().unwrap().as_deref(), Some("yandex-music-api"));
     }
 }

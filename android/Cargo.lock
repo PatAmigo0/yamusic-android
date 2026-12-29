@@ -4633,7 +4633,6 @@ dependencies = [
  "image",
  "jni 0.21.1",
  "miniz_oxide 0.8.9",
- "reqwest",
  "serde_json",
  "slint",
  "slint-build",

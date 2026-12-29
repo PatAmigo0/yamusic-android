@@ -3,11 +3,11 @@
 
 use super::disk::{file_name, DiskCache};
 use crate::config::log;
-use reqwest::blocking::Client;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 const WORKERS: usize = 4;
+const TIMEOUT: Duration = Duration::from_secs(30);
 /// Сколько запросов `Ask::Shown` ждёт в очереди: при быстрой прокрутке старые снимаются.
 const QUEUED: usize = 128;
 
@@ -202,13 +202,18 @@ pub fn saved(url: &str) -> Option<Vec<u8>> {
 }
 
 /// Файл картинки: с диска, а если его там нет, из сети.
-pub fn load(http: &Client, url: &str) -> Result<Vec<u8>, String> {
+pub fn load(url: &str, timeout: Duration) -> Result<Vec<u8>, String> {
     if let Some(bytes) = saved(url) {
         return Ok(bytes);
     }
     let name = file_name(&[url.as_bytes()]);
     let epoch = disk().epoch();
-    let resp = http.get(url).send().and_then(|r| r.error_for_status()).map_err(|e| crate::config::chain(&e))?;
+    let resp = crate::api::client::http()
+        .get(url)
+        .timeout(timeout)
+        .send()
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| crate::config::chain(&e))?;
     let mut bytes = Vec::with_capacity(resp.content_length().unwrap_or(0).min(MAX_BYTES) as usize);
     std::io::Read::read_to_end(&mut std::io::Read::take(resp, MAX_BYTES + 1), &mut bytes).map_err(|e| e.to_string())?;
     if bytes.len() as u64 > MAX_BYTES {
@@ -224,7 +229,7 @@ pub fn load(http: &Client, url: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn worker(http: Client, queue: Queue, on_done: OnDone) {
+fn worker(queue: Queue, on_done: OnDone) {
     loop {
         let work = {
             let (lock, cv) = &*queue;
@@ -244,7 +249,7 @@ fn worker(http: Client, queue: Queue, on_done: OnDone) {
             }
         };
         let src = key.rsplit_once('#').map_or(key.as_str(), |(u, _)| u);
-        let file = load(&http, src).map_err(|e| log(format!("обложка {key}: {e}"))).ok();
+        let file = load(src, TIMEOUT).map_err(|e| log(format!("обложка {key}: {e}"))).ok();
         let picture = file.and_then(|file| Some(Picture { image: decode(&file, px)?, file: file.into() }));
         on_done(key, picture);
     }
@@ -259,14 +264,13 @@ pub struct Loader {
 impl Loader {
     /// Запустить пул воркеров; `on_done` вызывается из рабочего потока.
     pub fn new(on_done: impl Fn(String, Option<Picture>) + Send + Sync + 'static) -> Loader {
-        let http = Client::builder().timeout(Duration::from_secs(30)).build().expect("http client");
         let queue: Queue = Default::default();
         let on_done: OnDone = Arc::new(on_done);
         for i in 0..WORKERS {
-            let (http, queue, on_done) = (http.clone(), queue.clone(), on_done.clone());
+            let (queue, on_done) = (queue.clone(), on_done.clone());
             std::thread::Builder::new()
                 .name(format!("img{i}"))
-                .spawn(move || worker(http, queue, on_done))
+                .spawn(move || worker(queue, on_done))
                 .expect("img thread");
         }
         Loader { queue }
