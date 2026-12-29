@@ -66,7 +66,9 @@ pub use wgpu_renderer::SkiaWGPURendererGeneric;
 pub use wgpu_renderer::{SkiaWGPU30Renderer, SkiaWGPU30RendererExt};
 
 use itemrenderer::to_skia_rect;
+pub use i_slint_core::graphics::{DiscardableImage, Maker, Pixels, set_image_remaker};
 pub use skia_safe;
+pub use texture_cache::set_texture_budget;
 
 /// Returns the color space for Slint colors, decoded image pixels and raster buffers.
 ///
@@ -1111,6 +1113,7 @@ impl SkiaRenderer {
             }
 
             post_render(item_renderer);
+            self.texture_cache.frame_is_drawn();
 
             if let Some(path) = dirty_region_to_visualize {
                 let mut paint = skia_safe::Paint::new(

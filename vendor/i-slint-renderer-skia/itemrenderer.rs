@@ -496,6 +496,18 @@ impl<'a> SkiaItemRenderer<'a> {
             item_rc,
             || {
                 let image = item.source();
+                if let Some(picture) = i_slint_core::graphics::DiscardableImage::of(&image)
+                    && let Some(texture_cache) = self.texture_cache
+                    && self.canvas.direct_context().is_some()
+                    && item.colorize().is_transparent()
+                {
+                    return texture_cache.get_or_take(&image, &picture, |pixels| {
+                        super::cached_image::image_buffer_to_skia_image(
+                            &i_slint_core::graphics::SharedImageBuffer::RGBA8(pixels),
+                        )
+                        .map(|image| self.upload(image))
+                    });
+                }
                 // Pictures made from pixels have no key in Slint's own image cache.
                 if let i_slint_core::ImageInner::EmbeddedImage {
                     buffer,

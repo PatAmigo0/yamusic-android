@@ -72,6 +72,160 @@ diff -ruN a/i-slint-compiler/passes/apply_default_properties_from_style.rs b/i-s
                      elem.set_binding_if_not_set("default-color".into(), || Expression::Cast {
                          from: Expression::PropertyReference(NamedReference::new(
                              &palette.root_element,
+diff -ruN a/i-slint-core/graphics/image/discardable.rs b/i-slint-core/graphics/image/discardable.rs
+--- i-slint-core/graphics/image/discardable.rs
++++ i-slint-core/graphics/image/discardable.rs
+@@ -0,0 +1,126 @@
++// Copyright © SixtyFPS GmbH <info@slint.dev>
++// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
++
++//! Pictures that live in the memory of the GPU. Their pixels go away once uploaded, and are made
++//! again when the GPU has lost them.
++
++use super::{
++    Image, ImageCacheKey, ImageInner, IntSize, OpaqueImage, OpaqueImageVTable, Rgba8Pixel,
++    SharedPixelBuffer,
++};
++use crate::properties::Property;
++use alloc::boxed::Box;
++use alloc::rc::Rc;
++use alloc::sync::Arc;
++use core::cell::{Cell, RefCell};
++use core::pin::Pin;
++
++/// Pixels as the application makes them.
++pub type Pixels = SharedPixelBuffer<Rgba8Pixel>;
++/// Makes the same pixels every time, on any thread.
++pub type Maker = Arc<dyn Fn() -> Option<Pixels> + Send + Sync>;
++
++/// See the module.
++pub struct DiscardableImage {
++    size: IntSize,
++    make: Maker,
++    pixels: RefCell<Option<Pixels>>,
++    /// The renderer holds a texture of it.
++    is_uploaded: Cell<bool>,
++    is_asked_for: Cell<bool>,
++    /// Changes when pixels arrive: who drew nothing for the lack of them draws again.
++    arrivals: Pin<Box<Property<u32>>>,
++}
++
++impl OpaqueImage for DiscardableImage {
++    fn size(&self) -> IntSize {
++        self.size
++    }
++
++    fn cache_key(&self) -> ImageCacheKey {
++        ImageCacheKey::Invalid
++    }
++}
++
++crate::thread_local! {
++    static REMAKER: RefCell<Option<Rc<dyn Fn(Image)>>> = const { RefCell::new(None) }
++}
++
++/// Who runs [`DiscardableImage::maker`] on another thread and hands the result to
++/// [`DiscardableImage::put`]. Called while a frame is drawn, once per picture.
++pub fn set_image_remaker(remaker: impl Fn(Image) + 'static) {
++    REMAKER.with(|r| *r.borrow_mut() = Some(Rc::new(remaker)));
++}
++
++impl DiscardableImage {
++    /// An image that shows `pixels`, and what `make` returns once those are gone.
++    pub fn image(pixels: Pixels, make: Maker) -> Image {
++        let picture = Self {
++            size: pixels.size(),
++            make,
++            pixels: RefCell::new(Some(pixels)),
++            is_uploaded: Cell::new(false),
++            is_asked_for: Cell::new(false),
++            arrivals: Box::pin(Property::new(0)),
++        };
++        Image(ImageInner::BackendStorage(vtable::VRc::into_dyn(vtable::VRc::new(picture))))
++    }
++
++    /// The picture inside of `image`, if it is of this kind.
++    pub fn of(image: &Image) -> Option<vtable::VRc<OpaqueImageVTable, Self>> {
++        let ImageInner::BackendStorage(storage) = &image.0 else { return None };
++        vtable::VRc::downcast::<Self>(storage)
++    }
++
++    /// What makes the pixels again.
++    pub fn maker(&self) -> Maker {
++        self.make.clone()
++    }
++
++    /// The pixels, made anew on this thread if they are gone.
++    pub fn pixels(&self) -> Option<Pixels> {
++        self.pixels.borrow().clone().or_else(|| (self.make)())
++    }
++
++    /// For the renderer that uploads them. Without them it draws nothing, and draws again once
++    /// they are made.
++    pub fn take_pixels(&self, image: &Image) -> Option<Pixels> {
++        self.arrivals.as_ref().get();
++        let pixels = self.pixels.borrow_mut().take();
++        if pixels.is_none() && !self.is_asked_for.replace(true) {
++            let remaker = REMAKER.with(|r| r.borrow().clone());
++            match remaker {
++                Some(remaker) => remaker(image.clone()),
++                None => {
++                    self.is_asked_for.set(false);
++                    return (self.make)();
++                }
++            }
++        }
++        pixels
++    }
++
++    /// Pixels asked for by [`Self::take_pixels`]; `None` when they could not be made.
++    pub fn put(&self, pixels: Option<Pixels>) {
++        self.is_asked_for.set(false);
++        if pixels.is_some() {
++            *self.pixels.borrow_mut() = pixels;
++            self.arrivals.as_ref().set(self.arrivals.as_ref().get().wrapping_add(1));
++        }
++    }
++
++    /// Nobody looks at the picture now: the pixels that were not uploaded may go as well.
++    pub fn discard(&self) {
++        self.pixels.borrow_mut().take();
++    }
++
++    /// For the renderer: whether it holds a texture of the picture.
++    pub fn set_uploaded(&self, is_uploaded: bool) {
++        self.is_uploaded.set(is_uploaded);
++    }
++
++    /// Whether it can be drawn at once.
++    pub fn is_ready(&self) -> bool {
++        self.is_uploaded.get() || self.pixels.borrow().is_some()
++    }
++}
+diff -ruN a/i-slint-core/graphics/image.rs b/i-slint-core/graphics/image.rs
+--- i-slint-core/graphics/image.rs
++++ i-slint-core/graphics/image.rs
+@@ -20,6 +20,8 @@
+ use num_traits::Float;
+ 
+ mod animated;
++mod discardable;
++pub use discardable::{DiscardableImage, Maker, Pixels, set_image_remaker};
+ #[cfg(any(
+     feature = "image-decoders",
+     all(target_arch = "wasm32", not(target_os = "emscripten"), feature = "std")
+@@ -71,6 +73,11 @@
+     pub static ANIMATED_IMAGE_VT for AnimatedImage
+ }
+ 
++OpaqueImageVTable_static! {
++    /// VTable for RC wrapped pictures that live in the memory of the GPU.
++    pub static DISCARDABLE_IMAGE_VT for DiscardableImage
++}
++
+ #[cfg(any(feature = "unstable-wgpu-29", feature = "unstable-wgpu-30"))]
+ OpaqueImageVTable_static! {
+     /// VTable for RC wrapped WGPU textures.
 diff -ruN a/i-slint-core/input.rs b/i-slint-core/input.rs
 --- i-slint-core/input.rs
 +++ i-slint-core/input.rs
@@ -2238,7 +2392,19 @@ diff -ruN a/i-slint-core/window.rs b/i-slint-core/window.rs
 diff -ruN a/i-slint-renderer-skia/cached_image.rs b/i-slint-renderer-skia/cached_image.rs
 --- i-slint-renderer-skia/cached_image.rs
 +++ i-slint-renderer-skia/cached_image.rs
-@@ -138,7 +138,7 @@
+@@ -102,7 +102,10 @@
+                 pixels.width() as usize * 4,
+             )
+         }
+-        ImageInner::BackendStorage(x) => skia_cached_image(x),
++        ImageInner::BackendStorage(x) => skia_cached_image(x).or_else(|| {
++            let pixels = i_slint_core::graphics::DiscardableImage::of(&image)?.pixels()?;
++            image_buffer_to_skia_image(&SharedImageBuffer::RGBA8(pixels))
++        }),
+         ImageInner::BorrowedOpenGLTexture(texture) => {
+             surface.and_then(|surface| surface.import_opengl_texture(canvas, texture))
+         }
+@@ -138,7 +141,7 @@
      vtable::VRc::borrow(storage).downcast::<SkiaCachedImage>().map(|x| x.image.clone())
  }
  
@@ -2363,10 +2529,22 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          }
      }
  
-@@ -421,6 +496,20 @@
+@@ -421,6 +496,32 @@
              item_rc,
              || {
                  let image = item.source();
++                if let Some(picture) = i_slint_core::graphics::DiscardableImage::of(&image)
++                    && let Some(texture_cache) = self.texture_cache
++                    && self.canvas.direct_context().is_some()
++                    && item.colorize().is_transparent()
++                {
++                    return texture_cache.get_or_take(&image, &picture, |pixels| {
++                        super::cached_image::image_buffer_to_skia_image(
++                            &i_slint_core::graphics::SharedImageBuffer::RGBA8(pixels),
++                        )
++                        .map(|image| self.upload(image))
++                    });
++                }
 +                // Pictures made from pixels have no key in Slint's own image cache.
 +                if let i_slint_core::ImageInner::EmbeddedImage {
 +                    buffer,
@@ -2384,7 +2562,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
                  super::cached_image::as_skia_image(
                      image,
                      &|| item.target_size(),
-@@ -435,7 +524,7 @@
+@@ -435,7 +536,7 @@
                      if !brush.is_transparent() {
                          self.colorize_image(skia_image, brush)
                      } else {
@@ -2393,7 +2571,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
                      }
                  })
              },
-@@ -494,10 +583,7 @@
+@@ -494,10 +595,7 @@
  
          let _saved_canvas = self.pixel_align_origin_auto_restore();
          for fit in fits {
@@ -2404,7 +2582,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
              let src = skia_safe::IRect::from_xywh(
                  skia_image.width() * fit.clip_rect.origin.x / source_size.width as i32,
                  skia_image.height() * fit.clip_rect.origin.y / source_size.height as i32,
-@@ -513,6 +599,8 @@
+@@ -513,6 +611,8 @@
                  .into();
  
              if let Some(tiled_offset) = fit.tiled {
@@ -2413,7 +2591,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
                  let matrix = Matrix::translate(((fit.offset.x as i32), (fit.offset.y as i32)))
                      * Matrix::scale((
                          fit.source_to_target_x * source_size.width as f32
-@@ -557,19 +645,16 @@
+@@ -557,19 +657,16 @@
                      paint.set_shader(shader);
                      self.canvas.draw_paint(&paint);
                  }
@@ -2440,7 +2618,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          }
      }
  
-@@ -589,6 +674,48 @@
+@@ -589,6 +686,48 @@
          RenderingResult::ContinueRenderingWithoutChildren
      }
  
@@ -2489,7 +2667,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
      // Snap the alignment anchor; the caller restores the canvas when this returns true.
      fn save_canvas_and_pixel_align_origin(&self, anchor: PhysicalPoint) -> bool {
          let local_to_device = self.canvas.local_to_device_as_3x3();
-@@ -956,7 +1083,12 @@
+@@ -956,7 +1095,12 @@
              return;
          };
          self.canvas.save();
@@ -2503,7 +2681,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          let paint = Self::backdrop_layer_paint(self.current_state.alpha);
          let layer = skia_safe::canvas::SaveLayerRec::default()
              .bounds(&bounds)
-@@ -968,18 +1100,37 @@
+@@ -968,18 +1112,37 @@
      }
  
      fn combine_clip(&mut self, rect: LogicalRect, radius: LogicalBorderRadius) -> bool {
@@ -2543,7 +2721,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          let distance = distance * self.scale_factor;
          self.canvas.translate(skia_safe::Vector::from((distance.x, distance.y)));
      }
-@@ -991,11 +1142,13 @@
+@@ -991,11 +1154,13 @@
      fn rotate(&mut self, angle_in_degrees: f32) {
          self.current_state.transform =
              self.current_state.transform.pre_rotate(euclid::Angle::degrees(angle_in_degrees));
@@ -2557,7 +2735,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          self.canvas.scale((x_factor, y_factor));
      }
  
-@@ -1004,13 +1157,27 @@
+@@ -1004,13 +1169,27 @@
      }
  
      fn save_state(&mut self) {
@@ -2589,7 +2767,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
      }
  
      fn scale_factor(&self) -> ScaleFactor {
-@@ -1105,26 +1272,13 @@
+@@ -1105,26 +1284,13 @@
                  paint.set_alpha_f(opacity);
                  paint
              };
@@ -2618,7 +2796,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
      }
  
      fn visit_layer(
-@@ -1183,6 +1337,8 @@
+@@ -1183,6 +1349,8 @@
              self.text_layout_cache,
              self.box_shadow_cache,
          );
@@ -2627,7 +2805,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          sub_renderer.translate(-bounding_rect.origin.to_vector());
  
          i_slint_core::item_rendering::render_item_children(
-@@ -1273,6 +1429,12 @@
+@@ -1273,6 +1441,12 @@
          else {
              return;
          };
@@ -2640,7 +2818,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          let mut font = skia_safe::Font::from_typeface(type_face, font_size.get());
          font.set_subpixel(true);
          // The typeface itself is cached (keyed on blob + variation settings, not synthesis), so
-@@ -1284,21 +1446,35 @@
+@@ -1284,21 +1458,35 @@
          if let Some(skew_degrees) = synthesis.skew() {
              // Skia skews text left/right relative to the y-axis; a negative skew leans glyphs
              // to the right, matching the forward lean of real italic/oblique faces.
@@ -2710,7 +2888,17 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
  
  #[cfg(skia_backend_software)]
  pub mod software_surface;
-@@ -400,15 +402,91 @@
+@@ -64,7 +66,9 @@
+ pub use wgpu_renderer::{SkiaWGPU30Renderer, SkiaWGPU30RendererExt};
+ 
+ use itemrenderer::to_skia_rect;
++pub use i_slint_core::graphics::{DiscardableImage, Maker, Pixels, set_image_remaker};
+ pub use skia_safe;
++pub use texture_cache::set_texture_budget;
+ 
+ /// Returns the color space for Slint colors, decoded image pixels and raster buffers.
+ ///
+@@ -400,15 +404,91 @@
      }
  }
  
@@ -2811,7 +2999,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
  }
  
  #[derive(Default)]
-@@ -444,10 +522,19 @@
+@@ -444,10 +524,19 @@
      surface: RefCell<Option<Box<dyn Surface>>>,
      surface_factory: SurfaceFactoryFn,
      pre_present_callback: RefCell<Option<Box<dyn FnMut()>>>,
@@ -2834,7 +3022,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
      shared_context: SkiaSharedContext,
  }
  
-@@ -478,7 +565,6 @@
+@@ -478,7 +567,6 @@
      fn new_with_surface_factory(
          context: &SkiaSharedContext,
          surface_factory: SurfaceFactoryFn,
@@ -2842,7 +3030,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
      ) -> Self {
          Self {
              maybe_window_adapter: Default::default(),
-@@ -494,7 +580,14 @@
+@@ -494,7 +582,14 @@
              surface: Default::default(),
              surface_factory,
              pre_present_callback: Default::default(),
@@ -2858,7 +3046,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
              dirty_region_debug_mode: Default::default(),
              dirty_region_history: Default::default(),
              shared_context: context.clone(),
-@@ -506,7 +599,6 @@
+@@ -506,7 +601,6 @@
          Self::new_with_surface_factory(
              context,
              create_default_surface,
@@ -2866,7 +3054,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          )
      }
  
-@@ -516,7 +608,6 @@
+@@ -516,7 +610,6 @@
          Self::new_with_surface_factory(
              context,
              surface_factory::<software_surface::SoftwareSurface>,
@@ -2874,7 +3062,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          )
      }
  
-@@ -526,7 +617,6 @@
+@@ -526,7 +619,6 @@
          Self::new_with_surface_factory(
              context,
              surface_factory::<opengl_surface::OpenGLSurface>,
@@ -2882,7 +3070,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          )
      }
  
-@@ -536,7 +626,6 @@
+@@ -536,7 +628,6 @@
          Self::new_with_surface_factory(
              context,
              metal_wgpu_surface_factory,
@@ -2890,7 +3078,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          )
      }
  
-@@ -546,7 +635,6 @@
+@@ -546,7 +637,6 @@
          Self::new_with_surface_factory(
              context,
              vulkan_wgpu_surface_factory,
@@ -2898,7 +3086,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          )
      }
  
-@@ -556,7 +644,6 @@
+@@ -556,7 +646,6 @@
          Self::new_with_surface_factory(
              context,
              direct3d_wgpu_surface_factory,
@@ -2906,7 +3094,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          )
      }
  
-@@ -566,7 +653,6 @@
+@@ -566,7 +655,6 @@
          Self::new_with_surface_factory(
              context,
              surface_factory::<wgpu_30_surface::WGPUSurface>,
@@ -2914,7 +3102,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          )
      }
  
-@@ -576,7 +662,6 @@
+@@ -576,7 +664,6 @@
          Self::new_with_surface_factory(
              context,
              surface_factory::<wgpu_29_surface::WGPUSurface>,
@@ -2922,7 +3110,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          )
      }
  
-@@ -604,10 +689,8 @@
+@@ -604,10 +691,8 @@
              |_, _, _, _, _, _| {
                  Err("Skia renderer constructed with surface does not support dynamic surface re-creation".into())
              },
@@ -2934,7 +3122,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          renderer
      }
  
-@@ -626,13 +709,18 @@
+@@ -626,13 +711,18 @@
          self.layer_cache.clear_all();
          self.path_cache.clear_all();
          self.box_shadow_cache.clear();
@@ -2954,7 +3142,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          *self.surface.borrow_mut() = Some(surface);
      }
  
-@@ -705,6 +793,8 @@
+@@ -705,6 +795,8 @@
  
      /// Drops the GPU resources Skia caches, so that the next frame uploads glyphs and images again.
      pub fn free_gpu_resources(&self) {
@@ -2963,7 +3151,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          if let Some(surface) = self.surface.borrow().as_ref() {
              surface.free_gpu_resources();
          }
-@@ -840,6 +930,20 @@
+@@ -840,6 +932,20 @@
              &self.text_layout_cache,
              &self.box_shadow_cache,
          );
@@ -2984,7 +3172,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
  
          let scale_factor = ScaleFactor::new(window_inner.scale_factor());
          let logical_window_size = i_slint_core::lengths::logical_size_from_api(
-@@ -853,7 +957,20 @@
+@@ -853,7 +959,20 @@
              let mut partial_renderer;
              let mut dirty_region_to_visualize = None;
  
@@ -3006,7 +3194,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
                  partial_renderer =
                      partial_rendering_state.create_partial_renderer(skia_item_renderer);
  
-@@ -890,6 +1007,13 @@
+@@ -890,6 +1009,13 @@
  
                  dirty_region = partial_renderer.dirty_region.clone().into();
  
@@ -3020,7 +3208,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
                  dirty_region_history.rotate_right(1);
                  dirty_region_history[0] = dirty_region_for_this_frame;
  
-@@ -912,14 +1036,29 @@
+@@ -912,14 +1038,29 @@
                      }
                  }
  
@@ -3051,7 +3239,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
                      skia_canvas.clear(itemrenderer::to_skia_color(&clear_color));
                  } else {
                      // The gradient blends over what the target holds, which may be undefined.
-@@ -938,14 +1077,19 @@
+@@ -938,14 +1079,19 @@
                  }
              }
  
@@ -3073,7 +3261,15 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
                  if let Some(surface) = surface {
                      self.with_rendering_notifier(|callback| {
                          surface.with_graphics_api(&mut |api| {
-@@ -991,6 +1135,8 @@
+@@ -967,6 +1113,7 @@
+             }
+ 
+             post_render(item_renderer);
++            self.texture_cache.frame_is_drawn();
+ 
+             if let Some(path) = dirty_region_to_visualize {
+                 let mut paint = skia_safe::Paint::new(
+@@ -991,6 +1138,8 @@
          if let Some(ctx) = gr_context.as_mut() {
              ctx.flush(None).map_err(|err| format!("Skia renderer: {err}"))?;
          }
@@ -3082,7 +3278,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
  
          Ok(dirty_region)
      }
-@@ -1016,7 +1162,17 @@
+@@ -1016,7 +1165,17 @@
  
      fn partial_rendering_state(&self) -> Option<&PartialRenderingState> {
          // We don't know where the application might render to, so disable partial rendering.
@@ -3101,7 +3297,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
      }
  }
  
-@@ -1191,10 +1347,21 @@
+@@ -1191,10 +1350,21 @@
      ) -> Result<(), i_slint_core::platform::PlatformError>;
      fn bits_per_pixel(&self) -> Result<u8, PlatformError>;
  
@@ -3543,26 +3739,50 @@ diff -ruN a/i-slint-renderer-skia/text_blobs.rs b/i-slint-renderer-skia/text_blo
 diff -ruN a/i-slint-renderer-skia/texture_cache.rs b/i-slint-renderer-skia/texture_cache.rs
 --- i-slint-renderer-skia/texture_cache.rs
 +++ i-slint-renderer-skia/texture_cache.rs
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,140 @@
 +// Copyright © SixtyFPS GmbH <info@slint.dev>
 +// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
 +
-+//! Textures of pixel buffers, shared by all the items that show the same picture. The item cache
-+//! keeps one image per item: a row that comes back to the screen would upload its cover again.
++//! Textures of pictures, shared by all the items that show the same one. The item cache keeps one
++//! image per item: a row that comes back to the screen would upload its cover again.
 +
-+use i_slint_core::graphics::SharedImageBuffer;
-+use std::cell::RefCell;
++use i_slint_core::graphics::{DiscardableImage, Image, Pixels, SharedImageBuffer};
++use std::cell::{Cell, RefCell};
 +use std::collections::HashMap;
 +
-+/// Pictures nobody shows are kept up to this many bytes.
++/// Pictures nobody shows are kept up to this many bytes, unless the application says otherwise.
 +const BUDGET: usize = 24 << 20;
 +
++std::thread_local! {
++    static CURRENT_BUDGET: Cell<usize> = const { Cell::new(BUDGET) };
++}
++
++/// How many bytes of textures to keep for pictures that nobody shows now.
++pub fn set_texture_budget(bytes: usize) {
++    CURRENT_BUDGET.set(bytes);
++}
++
++/// Keeps the address in the key from being given to another picture.
++enum Owner {
++    Buffer { _buffer: SharedImageBuffer },
++    Discardable(Image),
++}
++
 +struct Entry {
-+    /// Keeps the address in the key from being given to another picture.
-+    _buffer: SharedImageBuffer,
++    owner: Owner,
 +    image: skia_safe::Image,
 +    bytes: usize,
 +    used: u64,
++}
++
++impl Drop for Entry {
++    fn drop(&mut self) {
++        if let Owner::Discardable(image) = &self.owner
++            && let Some(picture) = DiscardableImage::of(image)
++        {
++            picture.set_uploaded(false);
++        }
++    }
 +}
 +
 +#[derive(Default)]
@@ -3572,8 +3792,30 @@ diff -ruN a/i-slint-renderer-skia/texture_cache.rs b/i-slint-renderer-skia/textu
 +    clock: u64,
 +}
 +
++impl Inner {
++    fn get(&mut self, key: (usize, usize)) -> Option<skia_safe::Image> {
++        self.clock += 1;
++        let entry = self.entries.get_mut(&key)?;
++        entry.used = self.clock;
++        Some(entry.image.clone())
++    }
++
++    fn insert(&mut self, key: (usize, usize), owner: Owner, image: skia_safe::Image, bytes: usize) {
++        self.bytes += bytes;
++        self.entries.insert(key, Entry { owner, image, bytes, used: self.clock });
++        while self.bytes > CURRENT_BUDGET.get() && self.entries.len() > 1 {
++            let oldest = *self.entries.iter().min_by_key(|(_, entry)| entry.used).unwrap().0;
++            self.bytes -= self.entries.remove(&oldest).unwrap().bytes;
++        }
++    }
++}
++
 +#[derive(Default)]
-+pub struct TextureCache(RefCell<Inner>);
++pub struct TextureCache {
++    inner: RefCell<Inner>,
++    /// All textures are gone, and the frame that shows the window again was not drawn yet.
++    was_lost: Cell<bool>,
++}
 +
 +fn pixels(buffer: &SharedImageBuffer) -> Option<&[u8]> {
 +    match buffer {
@@ -3594,27 +3836,47 @@ diff -ruN a/i-slint-renderer-skia/texture_cache.rs b/i-slint-renderer-skia/textu
 +    ) -> Option<skia_safe::Image> {
 +        let Some(pixels) = pixels(buffer) else { return upload() };
 +        let (key, bytes) = ((pixels.as_ptr() as usize, pixels.len()), pixels.len());
-+        let mut inner = self.0.borrow_mut();
-+        inner.clock += 1;
-+        let clock = inner.clock;
-+        if let Some(entry) = inner.entries.get_mut(&key) {
-+            entry.used = clock;
-+            return Some(entry.image.clone());
++        let mut inner = self.inner.borrow_mut();
++        if let Some(image) = inner.get(key) {
++            return Some(image);
 +        }
 +        let image = upload()?;
-+        inner.bytes += bytes;
-+        inner.entries.insert(
-+            key,
-+            Entry { _buffer: buffer.clone(), image: image.clone(), bytes, used: clock },
-+        );
-+        while inner.bytes > BUDGET && inner.entries.len() > 1 {
-+            let oldest = *inner.entries.iter().min_by_key(|(_, entry)| entry.used).unwrap().0;
-+            inner.bytes -= inner.entries.remove(&oldest).unwrap().bytes;
-+        }
++        inner.insert(key, Owner::Buffer { _buffer: buffer.clone() }, image.clone(), bytes);
 +        Some(image)
 +    }
 +
++    /// The same for a picture that keeps no pixels once they are uploaded.
++    pub fn get_or_take(
++        &self,
++        image: &Image,
++        picture: &DiscardableImage,
++        upload: impl FnOnce(Pixels) -> Option<skia_safe::Image>,
++    ) -> Option<skia_safe::Image> {
++        // No buffer has a length of zero.
++        let key = (picture as *const DiscardableImage as usize, 0);
++        if let Some(texture) = self.inner.borrow_mut().get(key) {
++            return Some(texture);
++        }
++        // The system shows the last picture of the window until the first frame: better a little
++        // later than with holes in it.
++        let pixels = if self.was_lost.get() { picture.pixels() } else { picture.take_pixels(image) };
++        let pixels = pixels?;
++        let bytes = pixels.as_bytes().len();
++        let texture = upload(pixels)?;
++        picture.discard();
++        picture.set_uploaded(true);
++        let owner = Owner::Discardable(image.clone());
++        self.inner.borrow_mut().insert(key, owner, texture.clone(), bytes);
++        Some(texture)
++    }
++
++    /// The textures are gone together with the surface.
 +    pub fn clear(&self) {
-+        *self.0.borrow_mut() = Default::default();
++        *self.inner.borrow_mut() = Default::default();
++        self.was_lost.set(true);
++    }
++
++    pub fn frame_is_drawn(&self) {
++        self.was_lost.set(false);
 +    }
 +}

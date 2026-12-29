@@ -1,22 +1,46 @@
 // Copyright © SixtyFPS GmbH <info@slint.dev>
 // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
 
-//! Textures of pixel buffers, shared by all the items that show the same picture. The item cache
-//! keeps one image per item: a row that comes back to the screen would upload its cover again.
+//! Textures of pictures, shared by all the items that show the same one. The item cache keeps one
+//! image per item: a row that comes back to the screen would upload its cover again.
 
-use i_slint_core::graphics::SharedImageBuffer;
-use std::cell::RefCell;
+use i_slint_core::graphics::{DiscardableImage, Image, Pixels, SharedImageBuffer};
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
-/// Pictures nobody shows are kept up to this many bytes.
+/// Pictures nobody shows are kept up to this many bytes, unless the application says otherwise.
 const BUDGET: usize = 24 << 20;
 
+std::thread_local! {
+    static CURRENT_BUDGET: Cell<usize> = const { Cell::new(BUDGET) };
+}
+
+/// How many bytes of textures to keep for pictures that nobody shows now.
+pub fn set_texture_budget(bytes: usize) {
+    CURRENT_BUDGET.set(bytes);
+}
+
+/// Keeps the address in the key from being given to another picture.
+enum Owner {
+    Buffer { _buffer: SharedImageBuffer },
+    Discardable(Image),
+}
+
 struct Entry {
-    /// Keeps the address in the key from being given to another picture.
-    _buffer: SharedImageBuffer,
+    owner: Owner,
     image: skia_safe::Image,
     bytes: usize,
     used: u64,
+}
+
+impl Drop for Entry {
+    fn drop(&mut self) {
+        if let Owner::Discardable(image) = &self.owner
+            && let Some(picture) = DiscardableImage::of(image)
+        {
+            picture.set_uploaded(false);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -26,8 +50,30 @@ struct Inner {
     clock: u64,
 }
 
+impl Inner {
+    fn get(&mut self, key: (usize, usize)) -> Option<skia_safe::Image> {
+        self.clock += 1;
+        let entry = self.entries.get_mut(&key)?;
+        entry.used = self.clock;
+        Some(entry.image.clone())
+    }
+
+    fn insert(&mut self, key: (usize, usize), owner: Owner, image: skia_safe::Image, bytes: usize) {
+        self.bytes += bytes;
+        self.entries.insert(key, Entry { owner, image, bytes, used: self.clock });
+        while self.bytes > CURRENT_BUDGET.get() && self.entries.len() > 1 {
+            let oldest = *self.entries.iter().min_by_key(|(_, entry)| entry.used).unwrap().0;
+            self.bytes -= self.entries.remove(&oldest).unwrap().bytes;
+        }
+    }
+}
+
 #[derive(Default)]
-pub struct TextureCache(RefCell<Inner>);
+pub struct TextureCache {
+    inner: RefCell<Inner>,
+    /// All textures are gone, and the frame that shows the window again was not drawn yet.
+    was_lost: Cell<bool>,
+}
 
 fn pixels(buffer: &SharedImageBuffer) -> Option<&[u8]> {
     match buffer {
@@ -48,27 +94,47 @@ impl TextureCache {
     ) -> Option<skia_safe::Image> {
         let Some(pixels) = pixels(buffer) else { return upload() };
         let (key, bytes) = ((pixels.as_ptr() as usize, pixels.len()), pixels.len());
-        let mut inner = self.0.borrow_mut();
-        inner.clock += 1;
-        let clock = inner.clock;
-        if let Some(entry) = inner.entries.get_mut(&key) {
-            entry.used = clock;
-            return Some(entry.image.clone());
+        let mut inner = self.inner.borrow_mut();
+        if let Some(image) = inner.get(key) {
+            return Some(image);
         }
         let image = upload()?;
-        inner.bytes += bytes;
-        inner.entries.insert(
-            key,
-            Entry { _buffer: buffer.clone(), image: image.clone(), bytes, used: clock },
-        );
-        while inner.bytes > BUDGET && inner.entries.len() > 1 {
-            let oldest = *inner.entries.iter().min_by_key(|(_, entry)| entry.used).unwrap().0;
-            inner.bytes -= inner.entries.remove(&oldest).unwrap().bytes;
-        }
+        inner.insert(key, Owner::Buffer { _buffer: buffer.clone() }, image.clone(), bytes);
         Some(image)
     }
 
+    /// The same for a picture that keeps no pixels once they are uploaded.
+    pub fn get_or_take(
+        &self,
+        image: &Image,
+        picture: &DiscardableImage,
+        upload: impl FnOnce(Pixels) -> Option<skia_safe::Image>,
+    ) -> Option<skia_safe::Image> {
+        // No buffer has a length of zero.
+        let key = (picture as *const DiscardableImage as usize, 0);
+        if let Some(texture) = self.inner.borrow_mut().get(key) {
+            return Some(texture);
+        }
+        // The system shows the last picture of the window until the first frame: better a little
+        // later than with holes in it.
+        let pixels = if self.was_lost.get() { picture.pixels() } else { picture.take_pixels(image) };
+        let pixels = pixels?;
+        let bytes = pixels.as_bytes().len();
+        let texture = upload(pixels)?;
+        picture.discard();
+        picture.set_uploaded(true);
+        let owner = Owner::Discardable(image.clone());
+        self.inner.borrow_mut().insert(key, owner, texture.clone(), bytes);
+        Some(texture)
+    }
+
+    /// The textures are gone together with the surface.
     pub fn clear(&self) {
-        *self.0.borrow_mut() = Default::default();
+        *self.inner.borrow_mut() = Default::default();
+        self.was_lost.set(true);
+    }
+
+    pub fn frame_is_drawn(&self) {
+        self.was_lost.set(false);
     }
 }

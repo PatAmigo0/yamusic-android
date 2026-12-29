@@ -102,7 +102,10 @@ pub(crate) fn as_skia_image(
                 pixels.width() as usize * 4,
             )
         }
-        ImageInner::BackendStorage(x) => skia_cached_image(x),
+        ImageInner::BackendStorage(x) => skia_cached_image(x).or_else(|| {
+            let pixels = i_slint_core::graphics::DiscardableImage::of(&image)?.pixels()?;
+            image_buffer_to_skia_image(&SharedImageBuffer::RGBA8(pixels))
+        }),
         ImageInner::BorrowedOpenGLTexture(texture) => {
             surface.and_then(|surface| surface.import_opengl_texture(canvas, texture))
         }

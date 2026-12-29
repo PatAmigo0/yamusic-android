@@ -20,6 +20,8 @@ use crate::items::{ImageFit, ImageHorizontalAlignment, ImageTiling, ImageVertica
 use num_traits::Float;
 
 mod animated;
+mod discardable;
+pub use discardable::{DiscardableImage, Maker, Pixels, set_image_remaker};
 #[cfg(any(
     feature = "image-decoders",
     all(target_arch = "wasm32", not(target_os = "emscripten"), feature = "std")
@@ -69,6 +71,11 @@ OpaqueImageVTable_static! {
 OpaqueImageVTable_static! {
     /// VTable for RC wrapped animated images.
     pub static ANIMATED_IMAGE_VT for AnimatedImage
+}
+
+OpaqueImageVTable_static! {
+    /// VTable for RC wrapped pictures that live in the memory of the GPU.
+    pub static DISCARDABLE_IMAGE_VT for DiscardableImage
 }
 
 #[cfg(any(feature = "unstable-wgpu-29", feature = "unstable-wgpu-30"))]
