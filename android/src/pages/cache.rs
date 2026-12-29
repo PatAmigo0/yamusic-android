@@ -18,18 +18,23 @@ struct Kept {
 
 /// Последняя открытая лежит в конце.
 #[derive(Default)]
-pub(super) struct Cache(Vec<Kept>);
+pub(super) struct Cache {
+    pages: Vec<Kept>,
+    /// Последняя правка страницы, которая ещё не пришла целиком: ответ на прежний запрос о ней не знает.
+    ahead: Option<(Key, u64)>,
+}
 
 impl Cache {
     pub(super) fn get(&mut self, key: &Key) -> Option<Rc<PageData>> {
-        let kept = self.0.remove(self.0.iter().position(|k| k.key == *key)?);
+        let kept = self.pages.remove(self.pages.iter().position(|k| k.key == *key)?);
         let data = kept.data.clone();
-        self.0.push(kept);
+        self.pages.push(kept);
         Some(data)
     }
 
     pub(super) fn insert(&mut self, key: Key, data: Rc<PageData>, rev: u64) {
-        if self.0.iter().any(|k| k.key == key && (k.rev > rev || data.unsure)) {
+        let is_late = self.ahead.as_ref().is_some_and(|(edited, at)| *edited == key && *at > rev);
+        if is_late || self.pages.iter().any(|k| k.key == key && (k.rev > rev || data.unsure)) {
             return;
         }
         let at = (!data.unsure).then(Instant::now);
@@ -37,25 +42,30 @@ impl Cache {
     }
 
     fn put(&mut self, page: Kept) {
-        self.0.retain(|k| k.key != page.key);
-        if self.0.len() >= PAGES {
-            self.0.remove(0);
+        self.pages.retain(|k| k.key != page.key);
+        if self.pages.len() >= PAGES {
+            self.pages.remove(0);
         }
-        self.0.push(page);
+        self.pages.push(page);
     }
 
     /// Слушатель что-то выбрал на странице: содержимое то же, свежее оно не стало.
     pub(super) fn update(&mut self, key: Key, data: Rc<PageData>, rev: u64) {
-        let at = self.0.iter().find(|k| k.key == key).and_then(|k| k.at);
+        let at = self.pages.iter().find(|k| k.key == key).and_then(|k| k.at);
         self.put(Kept { key, data, at, rev });
     }
 
+    /// Правка страницы, которой здесь ещё нет.
+    pub(super) fn edited_ahead(&mut self, key: Key, rev: u64) {
+        self.ahead = Some((key, rev));
+    }
+
     pub(super) fn contains(&self, key: &Key) -> bool {
-        self.0.iter().any(|k| k.key == *key)
+        self.pages.iter().any(|k| k.key == *key)
     }
 
     pub(super) fn is_fresh(&self, key: &Key) -> bool {
-        !key.is_edited_here() && self.0.iter().any(|k| k.key == *key && k.at.is_some_and(|at| at.elapsed() < FRESH))
+        !key.is_edited_here() && self.pages.iter().any(|k| k.key == *key && k.at.is_some_and(|at| at.elapsed() < FRESH))
     }
 }
 
@@ -84,5 +94,15 @@ mod tests {
         cache.update(key.clone(), page(true, false), 5);
         cache.insert(key.clone(), page(false, false), 3);
         assert!(cache.get(&key).unwrap().head[0].liked && !cache.is_fresh(&key));
+    }
+
+    #[test]
+    fn a_like_on_a_page_still_on_its_way_is_not_undone_by_it() {
+        let (mut cache, key) = (Cache::default(), Key::Album("1".into()));
+        cache.edited_ahead(key.clone(), 5);
+        cache.insert(key.clone(), page(false, false), 3);
+        assert!(!cache.contains(&key), "страницу спросят заново");
+        cache.insert(key.clone(), page(true, false), 6);
+        assert!(cache.is_fresh(&key));
     }
 }

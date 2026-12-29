@@ -8,6 +8,9 @@ pub(super) struct Entry {
     pub(super) data: Option<Rc<PageData>>,
     /// В `data` только шапка из нажатой карточки: сама страница ещё едет.
     pub(super) is_preview: bool,
+    /// Первые блоки уже из сети. Страница с прошлого раза ждёт в `saved` на случай, если остальные не придут.
+    pub(super) is_live: bool,
+    pub(super) saved: Option<PageData>,
     pub(super) error: String,
     /// На экране старое, а обновление не удалось: повторить, когда вернётся сеть.
     pub(super) outdated: bool,
@@ -147,7 +150,7 @@ impl St {
         let is_shown = shown.is_some();
         let preview = card.filter(|_| !is_shown).and_then(|card| preview(&key, card)).map(Rc::new);
         let is_preview = preview.is_some();
-        self.stack.push(Entry { id, key: key.clone(), data: shown.or(preview), is_preview, error: String::new(), outdated: false, scroll: 0.0, query: SharedString::default(), found: String::new(), liked: self.likes.shown(&key), edited: id, blocks: Rc::new(VecModel::default()), parts: Vec::new() });
+        self.stack.push(Entry { id, key: key.clone(), data: shown.or(preview), is_preview, is_live: false, saved: None, error: String::new(), outdated: false, scroll: 0.0, query: SharedString::default(), found: String::new(), liked: self.likes.shown(&key), edited: id, blocks: Rc::new(VecModel::default()), parts: Vec::new() });
         self.show();
         if !is_shown {
             self.request_saved(id, key.clone());
@@ -214,7 +217,7 @@ impl St {
         if let Some(old) = &e.data {
             part.keep_choices(old);
         }
-        e.is_preview = true;
+        (e.is_preview, e.is_live) = (true, true);
         let old = e.data.replace(Rc::new(part));
         match old {
             _ if !is_top => {}
@@ -226,6 +229,10 @@ impl St {
     /// Страница с прошлого раза, пока свежая ещё едет. В `cache` не кладётся: она не свежая.
     pub(super) fn show_saved(&mut self, id: u64, saved: PageData) {
         let Some(e) = self.stack.iter_mut().find(|e| e.id == id && (e.data.is_none() || e.is_preview)) else { return };
+        if e.is_live {
+            e.saved = Some(saved);
+            return;
+        }
         // Свежая уже не пришла: иначе здесь была бы она.
         e.is_preview = false;
         // Запрос уже не удался: обновить, когда вернётся сеть.
@@ -258,6 +265,21 @@ impl St {
         if is_searching {
             if let Ok(d) = res {
                 self.cache.insert(key, Rc::new(d), id);
+            }
+            return;
+        }
+        if let Some(mut saved) = e.saved.take().filter(|_| res.as_ref().map_or(true, |d| d.unsure)) {
+            // Целая страница с прошлого раза лучше, чем начало свежей.
+            if let Some(old) = &e.data {
+                saved.keep_choices(old);
+            }
+            if let (Some(liked), Some(head)) = (e.liked, saved.head.first_mut()) {
+                head.liked = liked;
+            }
+            (e.is_preview, e.outdated) = (false, true);
+            let old = e.data.replace(Rc::new(saved));
+            if let Some(old) = old.filter(|_| is_top) {
+                self.refresh(&old);
             }
             return;
         }
@@ -332,10 +354,10 @@ impl St {
                 }
                 e.blocks.set_row_data(i, fresh);
             }
-            // Обложки могли не прийти, пока не было сети.
-            if p.loaded {
-                load_block_images(&e.blocks, i, block, p.rows.clone(), scale);
-            }
+        }
+        // Обложки могли не прийти, пока не было сети. Последними просим верхние: они придут первыми.
+        for (i, p) in e.parts.iter().enumerate().rev().filter(|(_, p)| p.loaded) {
+            load_block_images(&e.blocks, i, after[p.block], p.rows.clone(), scale);
         }
         while e.blocks.row_count() > e.parts.len() {
             e.blocks.remove(e.blocks.row_count() - 1);
@@ -385,7 +407,7 @@ impl St {
     pub(super) fn reload_images(&self) {
         let Some((ui, e)) = self.ui.upgrade().zip(self.stack.last()) else { return };
         let visible = e.data.as_ref().map(|d| d.visible()).unwrap_or_default();
-        for (shown, p) in e.parts.iter().enumerate().filter(|(_, p)| p.loaded) {
+        for (shown, p) in e.parts.iter().enumerate().rev().filter(|(_, p)| p.loaded) {
             if let Some(block) = visible.get(p.block) {
                 load_block_images(&e.blocks, shown, block, p.rows.clone(), ui.window().scale_factor());
             }
@@ -471,6 +493,8 @@ impl St {
         if let Some(mut data) = self.cache.get(key).or(shown) {
             mark(&mut data);
             self.cache.update(key.clone(), data, self.serial);
+        } else {
+            self.cache.edited_ahead(key.clone(), self.serial);
         }
         if self.top().is_some_and(|e| e.key == *key) {
             self.rebuild_block(block);

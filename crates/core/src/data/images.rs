@@ -50,6 +50,14 @@ impl Jobs {
         let at = self.list.iter().position(|job| job.batch == newest)?;
         Some(self.list.remove(at))
     }
+
+    /// Очередь переполнена: убрать то, что нужно позже всего.
+    fn drop_last(&mut self) -> Option<Job> {
+        let shown = || self.list.iter().enumerate().filter(|(_, job)| job.ask == Ask::Shown);
+        let oldest = shown().map(|(_, job)| job.batch).min()?;
+        let at = shown().filter(|(_, job)| job.batch == oldest).last()?.0;
+        Some(self.list.remove(at))
+    }
 }
 
 type Queue = Arc<(Mutex<Jobs>, Condvar)>;
@@ -252,7 +260,7 @@ impl Loader {
         let batch = q.batch;
         q.list.push(Job { key, px, ask, batch });
         let full = q.list.iter().filter(|job| job.ask == Ask::Shown).count() > QUEUED;
-        let old = if full { q.list.iter().position(|job| job.ask == Ask::Shown).map(|i| q.list.remove(i).key) } else { None };
+        let old = if full { q.drop_last().map(|job| job.key) } else { None };
         drop(q);
         cv.notify_one();
         old
@@ -295,6 +303,17 @@ mod tests {
         }
         let order: Vec<_> = std::iter::from_fn(|| jobs.next()).map(|job| job.key).collect();
         assert_eq!(order, ["b1", "b2", "a1", "a2", "a3"]);
+    }
+
+    #[test]
+    fn a_full_queue_gives_up_the_farthest_cover() {
+        let mut jobs = Jobs::default();
+        // Первую попросили раньше всех, но она снова на экране.
+        for (batch, key, ask) in [(3, "seen", Ask::Shown), (1, "a1", Ask::Shown), (1, "a2", Ask::Shown), (1, "head", Ask::Page), (2, "b1", Ask::Shown)] {
+            jobs.list.push(Job { key: key.into(), px: 1, ask, batch });
+        }
+        let order: Vec<_> = std::iter::from_fn(|| jobs.drop_last()).map(|job| job.key).collect();
+        assert_eq!(order, ["a2", "a1", "b1", "seen"]);
     }
 
     #[test]

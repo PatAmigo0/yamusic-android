@@ -127,7 +127,8 @@ impl PageData {
         if !self.playlists.is_empty() {
             self.tabs = sorted_playlists(&self.playlists, PLAYLIST_SORT.load(Ordering::Relaxed));
         }
-        for (new, old) in self.head.iter_mut().zip(&old.head) {
+        let in_tabs = self.tabs.iter_mut().zip(&old.tabs).flat_map(|((_, new), (_, old))| new.iter_mut().zip(old));
+        for (new, old) in self.head.iter_mut().zip(&old.head).chain(in_tabs) {
             if new.kind == old.kind && new.tabs.len() == old.tabs.len() {
                 new.chip = old.chip;
             }
@@ -240,4 +241,14 @@ fn empty_places_say_so() {
     tabs.tabs = vec![("Мои".into(), vec![Block::cards(GRID, "", vec![])])];
     assert_eq!(tabs.settled().tabs[0].1[0].kind, EMPTY);
     assert_eq!(PageData::new("Полка", vec![Block::new(CHIPS, "")]).settled().head[0].kind, EMPTY);
+}
+
+#[cfg(test)]
+#[test]
+fn a_choice_inside_a_tab_outlives_the_fresh_page() {
+    let styles = |chip| Block { chip, tabs: vec![("Рок".into(), vec![]), ("Джаз".into(), vec![])], ..Block::new(CARDS, "В стиле") };
+    let page = |chip| PageData { tabs: vec![("Обзор".into(), vec![styles(chip)])], ..Default::default() };
+    let mut fresh = page(0);
+    fresh.keep_choices(&page(1));
+    assert_eq!(fresh.tabs[0].1[0].chip, 1);
 }
