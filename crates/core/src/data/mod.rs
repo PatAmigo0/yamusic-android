@@ -7,4 +7,5 @@ pub mod images;
 pub mod palette;
 pub mod replies;
 pub mod save;
+pub(crate) mod shelf;
 pub mod tags;

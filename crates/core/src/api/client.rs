@@ -337,7 +337,7 @@ pub struct Partial {
 
 /// Откуда берутся ответы.
 #[derive(Clone)]
-enum Replies {
+pub(super) enum Replies {
     Network,
     /// Из сети, а удачные ложатся на диск.
     Record(ReplyStore),
@@ -352,7 +352,7 @@ pub struct Api {
     pub(super) http: Client,
     stream_http: Client,
     token: String,
-    replies: Replies,
+    pub(super) replies: Replies,
 }
 
 /// Для запросов и для звука. Общие у плеера и страниц: соединение и рукопожатие на всех одни.
@@ -403,6 +403,11 @@ impl Api {
     /// Тот же клиент без сети: отвечает тем, что запомнил [`Api::recording`].
     pub fn replaying(&self) -> Self {
         self.replaying_from(ReplyStore::open())
+    }
+
+    /// Тот же клиент, который ничего не запоминает.
+    pub(super) fn forgetting(&self) -> Self {
+        Self { replies: Replies::Network, ..self.clone() }
     }
 
     pub(super) fn recording_to(&self, store: ReplyStore) -> Self {

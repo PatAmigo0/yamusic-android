@@ -28,6 +28,11 @@ impl ReplyKey {
         let body = request.body().and_then(|b| b.as_bytes()).unwrap_or_default();
         Self(file_name(&[token.as_bytes(), request.method().as_str().as_bytes(), request.url().as_str().as_bytes(), body]))
     }
+
+    /// Имя того, что собрано не из одного ответа.
+    pub(crate) fn named(token: &str, name: &str) -> Self {
+        Self(file_name(&[token.as_bytes(), name.as_bytes()]))
+    }
 }
 
 /// Ответы, которые запоминает и отдаёт один клиент API.

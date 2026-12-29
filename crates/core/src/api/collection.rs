@@ -244,11 +244,7 @@ impl Api {
     }
 
     pub fn liked_tracks(&self, uid: &str) -> Res<Vec<Track>> {
-        let ids = self.liked_ids(uid)?;
-        let mut tracks = self.tracks(&ids)?;
-        let pos: std::collections::HashMap<&str, usize> = ids.iter().enumerate().map(|(i, id)| (id.as_str(), i)).collect();
-        tracks.sort_by_key(|t| pos.get(t.id.as_str()).copied().unwrap_or(usize::MAX));
-        Ok(tracks)
+        self.tracks(&self.liked_ids(uid)?)
     }
 
     pub fn like(&self, uid: &str, track_full_id: &str, remove: bool) -> Res<()> {
@@ -622,6 +618,38 @@ fn liked_tracks_come_in_parallel_batches_and_keep_their_order() {
     assert_eq!(ids, (0..1100).collect::<Vec<_>>());
     assert_eq!(server.paths().len(), 6);
     assert_eq!(server.most_active(), 4);
+}
+
+#[cfg(test)]
+#[test]
+fn a_new_like_brings_one_track_and_the_rest_stay_on_the_disk() {
+    use crate::data::{disk, replies::ReplyStore};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static LIKED: AtomicUsize = AtomicUsize::new(600);
+    static ASKED: AtomicUsize = AtomicUsize::new(0);
+    let dir = disk::TempDir::new("shelf-likes");
+    let store = ReplyStore::of(disk::DiskCache::new(dir.0.clone(), 4 << 20));
+    let server = SlowServer::start(std::time::Duration::ZERO, |path, body| {
+        if path.contains("/likes/tracks") {
+            // Новые лайки встают в начало списка.
+            let ids = (0..LIKED.load(Ordering::Relaxed)).rev();
+            return json!({"result": {"library": {"tracks": ids.map(|id| json!({"id": id.to_string()})).collect::<Vec<_>>()}}});
+        }
+        let ids: Vec<&str> = body.trim_start_matches("track-ids=").split("%2C").collect();
+        ASKED.fetch_add(ids.len(), Ordering::Relaxed);
+        json!({"result": ids.iter().map(|id| json!({"id": id, "title": "t"})).collect::<Vec<_>>()})
+    });
+    let recording = server.api.recording_to(store.clone());
+    assert_eq!(recording.liked_tracks("7").unwrap().len(), 600);
+    assert_eq!(ASKED.swap(0, Ordering::Relaxed), 600);
+
+    LIKED.store(601, Ordering::Relaxed);
+    let tracks = recording.liked_tracks("7").unwrap();
+    assert_eq!((tracks.len(), tracks[0].id.as_str(), tracks[600].id.as_str()), (601, "600", "0"));
+    assert_eq!(ASKED.swap(0, Ordering::Relaxed), 1);
+
+    assert_eq!(server.api.replaying_from(store).liked_tracks("7").unwrap(), tracks);
+    assert_eq!(ASKED.load(Ordering::Relaxed), 0);
 }
 
 #[cfg(test)]

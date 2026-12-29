@@ -2,15 +2,16 @@
 
 use reqwest::Method;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
-use super::client::{is_auth_error, is_network_error, joined, now, Optional, sign, Api};
+use super::client::{is_auth_error, is_network_error, joined, now, Optional, sign, Api, Replies};
 use super::types::{
     album_card, album_tracks, artist_card, cards, parse_album, parse_artist, parse_credits, parse_lrc, parse_playlist, parse_track,
     plain_text, playlist_card, release_card, results, s, search_history, str_of, Album, Artist, ArtistFull, Card, ChartTrack, Lyrics, Res,
     Search, SearchLanding, Track, TrackInfo,
 };
+use crate::data::shelf::TrackShelf;
 
 /// Сколько треков сервер отдаёт за запрос.
 const TRACKS_IN_BATCH: usize = 250;
@@ -297,7 +298,34 @@ impl Api {
         self.artist_brief(id).ok().map(|(a, _)| a.name).filter(|n| !n.is_empty())
     }
 
+    /// Треки в порядке `ids`. Описания, которые уже есть на диске, из сети не едут.
     pub fn tracks(&self, ids: &[String]) -> Res<Vec<Track>> {
+        let mut tracks = match &self.replies {
+            Replies::Network => self.ask_tracks(ids, |_| {})?,
+            Replies::Record(store) => {
+                let shelf = TrackShelf::new(store, self.token());
+                let mut tracks = shelf.fresh(ids);
+                let have: HashSet<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
+                let missing: Vec<String> = ids.iter().filter(|id| !have.contains(id.as_str())).cloned().collect();
+                // Что успело прийти до обрыва, второй раз не понадобится.
+                tracks.extend(self.forgetting().ask_tracks(&missing, |arrived| shelf.add(arrived))?);
+                tracks
+            }
+            Replies::Replay(store) => {
+                let tracks = TrackShelf::new(store, self.token()).known(ids);
+                if tracks.is_empty() && !ids.is_empty() {
+                    return Err("треков нет на диске".into());
+                }
+                tracks
+            }
+        };
+        let place: HashMap<&str, usize> = ids.iter().enumerate().map(|(i, id)| (id.as_str(), i)).collect();
+        tracks.sort_by_key(|t| place.get(t.id.as_str()).copied().unwrap_or(usize::MAX));
+        Ok(tracks)
+    }
+
+    /// `on_arrived` получает треки по мере прихода.
+    fn ask_tracks(&self, ids: &[String], on_arrived: impl Fn(&[Track])) -> Res<Vec<Track>> {
         let batches: Vec<&[String]> = ids.chunks(TRACKS_IN_BATCH).collect();
         let mut out = Vec::with_capacity(ids.len());
         for together in batches.chunks(BATCHES_AT_ONCE) {
@@ -306,8 +334,12 @@ impl Api {
                 let rest: Vec<_> = rest.iter().map(|ids| sc.spawn(|| self.track_batch(ids))).collect();
                 std::iter::once(self.track_batch(first)).chain(rest.into_iter().map(joined)).collect()
             });
-            for batch in loaded {
-                out.extend(batch?);
+            let (arrived, failed): (Vec<_>, Vec<_>) = loaded.into_iter().partition(Result::is_ok);
+            let before = out.len();
+            out.extend(arrived.into_iter().flatten().flatten());
+            on_arrived(&out[before..]);
+            if let Some(Err(e)) = failed.into_iter().next() {
+                return Err(e);
             }
         }
         Ok(out)
