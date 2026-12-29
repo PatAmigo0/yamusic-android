@@ -4,7 +4,7 @@ use super::*;
 
 /// Сколько треков в одной части списка: ListView создаёт только видимые части.
 pub(super) const PART_ROWS: usize = 12;
-/// Сколько карточек в одной части сетки.
+/// Сколько карточек в одной части сетки. Делится на любое число столбцов из pages.slint.
 pub(super) const PART_CARDS: usize = 12;
 
 /// Блок на экране: блок страницы `block` и его треки или карточки сетки `rows`. Длинный список
@@ -18,7 +18,7 @@ pub(super) struct Part {
 pub(super) fn parts_of(block: usize, b: &Block) -> Vec<Part> {
     let (n, step) = match b.kind {
         TRACKS | NUMBERED => (b.tracks.len(), PART_ROWS),
-        GRID => (b.shown_cards().len(), PART_CARDS),
+        GRID | CONCERTS => (b.shown_cards().len(), PART_CARDS),
         ROWS => (b.shown_cards().len(), PART_ROWS),
         _ => (b.tracks.len(), usize::MAX),
     };
@@ -30,7 +30,36 @@ pub(super) fn parts_of(block: usize, b: &Block) -> Vec<Part> {
 
 /// На сколько частей от показанной остаются картинки. Часть сетки занимает почти весь экран.
 pub(super) fn keep_parts(kind: i32) -> usize {
-    if kind == GRID { 4 } else { 6 }
+    match kind {
+        // Обложка концерта весит полтора мегабайта.
+        CONCERTS => 1,
+        GRID => 4,
+        _ => 6,
+    }
+}
+
+/// Режется ли блок на части по карточкам: тогда `rows` части считает их, а не треки.
+fn is_split_by_cards(kind: i32) -> bool {
+    matches!(kind, GRID | ROWS | CONCERTS)
+}
+
+/// Карточки и треки, которые показывает часть.
+fn shown_in<'a>(b: &'a Block, rows: &Range<usize>) -> (&'a [LCard], &'a [Track]) {
+    if is_split_by_cards(b.kind) { (&b.shown_cards()[rows.clone()], &[]) } else { (b.shown_cards(), &b.tracks[rows.clone()]) }
+}
+
+/// Нарисует ли часть `rows` свежего блока ровно то же, что прежнего.
+pub(super) fn is_same_part(old: &Block, new: &Block, rows: &Range<usize>) -> bool {
+    if old == new {
+        return true;
+    }
+    let list = if is_split_by_cards(new.kind) { new.shown_cards().len() } else { new.tracks.len() };
+    let was = if is_split_by_cards(old.kind) { old.shown_cards().len() } else { old.tracks.len() };
+    if old.kind != new.kind || rows.end > list || rows.end > was || shown_in(old, rows) != shown_in(new, rows) {
+        return false;
+    }
+    let frame = |b: &Block| Block { cards: Vec::new(), tracks: Vec::new(), pos: b.pos.get(rows.clone()).unwrap_or_default().to_vec(), ..b.clone() };
+    frame(old) == frame(new)
 }
 
 pub(super) fn color(c: Option<[u8; 3]>, fallback: Color) -> Color {
@@ -86,7 +115,7 @@ pub(super) fn prow(t: &Track, pos: Option<&String>, best: bool) -> PRow {
 /// Блок на экране с треками или карточками `rows`; у продолжения длинного списка нет заголовка.
 pub(super) fn pblock(b: &Block, rows: Range<usize>, icons: &Icons) -> PBlock {
     let first = rows.start;
-    let (cards, rows) = if matches!(b.kind, GRID | ROWS) { (&b.shown_cards()[rows], 0..0) } else { (b.shown_cards(), rows) };
+    let (cards, rows) = if is_split_by_cards(b.kind) { (&b.shown_cards()[rows], 0..0) } else { (b.shown_cards(), rows) };
     let mut cards: Vec<PCard> = cards.iter().map(|c| pcard(c, icons)).collect();
     // На карточках новинок текст всегда белый.
     if b.kind == RELEASES {
@@ -148,9 +177,35 @@ fn is_loaded(img: &Image) -> bool {
     img.size().width > 0
 }
 
+/// Перенести картинки прежнего блока на свежий: на экране они не мигнут.
+pub(super) fn keep_images(old: (&Block, &Range<usize>, &PBlock), new: (&Block, &Range<usize>, &mut PBlock)) {
+    let ((was, was_rows, from), (b, rows, to)) = (old, new);
+    if was.kind != b.kind {
+        return;
+    }
+    if was.image == b.image {
+        to.image = from.image.clone();
+    }
+    let ((old_cards, old_tracks), (cards, tracks)) = (shown_in(was, was_rows), shown_in(b, rows));
+    let known: HashMap<&[String], PCard> = old_cards.iter().map(|c| c.covers.as_slice()).zip(from.cards.iter()).collect();
+    for (i, c) in cards.iter().enumerate().filter(|(_, c)| !c.covers.is_empty()) {
+        if let (Some(k), Some(mut row)) = (known.get(c.covers.as_slice()), to.cards.row_data(i)) {
+            (row.cover, row.cover2) = (k.cover.clone(), k.cover2.clone());
+            to.cards.set_row_data(i, row);
+        }
+    }
+    let known: HashMap<&str, Image> = old_tracks.iter().zip(from.rows.iter()).filter_map(|(t, r)| Some((t.cover.as_deref()?, r.cover))).collect();
+    for (i, t) in tracks.iter().enumerate() {
+        if let (Some(k), Some(mut row)) = (t.cover.as_deref().and_then(|c| known.get(c)), to.rows.row_data(i)) {
+            row.cover = k.clone();
+            to.rows.set_row_data(i, row);
+        }
+    }
+}
+
 /// Запрашивает только картинки, которых ещё нет: часть попадает на экран не один раз.
 pub(super) fn load_block_images(blocks: &Rc<VecModel<PBlock>>, bi: usize, b: &Block, shown_rows: Range<usize>, scale: f32) {
-    let (shown_cards, shown_rows) = if matches!(b.kind, GRID | ROWS) { (&b.shown_cards()[shown_rows], 0..0) } else { (b.shown_cards(), shown_rows) };
+    let (shown_cards, shown_tracks) = shown_in(b, &shown_rows);
     let Some(pb) = blocks.row_data(bi) else { return };
     let px = |dp: f32| ((dp * scale).round() as u32).clamp(1, 1000);
     IMAGES.with(|images| {
@@ -170,7 +225,8 @@ pub(super) fn load_block_images(blocks: &Rc<VecModel<PBlock>>, bi: usize, b: &Bl
             });
         }
         let cards = pb.cards.clone();
-        for (i, c) in shown_cards.iter().enumerate() {
+        // Очередь отдаёт последний запрос первым: просим с конца, чтобы верхние пришли раньше.
+        for (i, c) in shown_cards.iter().enumerate().rev() {
             if c.extra.starts_with("icon:") {
                 continue;
             }
@@ -196,7 +252,7 @@ pub(super) fn load_block_images(blocks: &Rc<VecModel<PBlock>>, bi: usize, b: &Bl
         }
         let rows = pb.rows.clone();
         let size = px(52.0);
-        for (i, t) in b.tracks[shown_rows].iter().enumerate() {
+        for (i, t) in shown_tracks.iter().enumerate().rev() {
             let Some(uri) = &t.cover else { continue };
             if rows.row_data(i).is_some_and(|r| is_loaded(&r.cover)) {
                 continue;
@@ -210,4 +266,58 @@ pub(super) fn load_block_images(blocks: &Rc<VecModel<PBlock>>, bi: usize, b: &Bl
             });
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn card(title: &str, cover: &str) -> LCard {
+        LCard { title: title.into(), covers: vec![cover.into()], ..Default::default() }
+    }
+
+    fn picture() -> Image {
+        Image::from_rgba8(slint::SharedPixelBuffer::new(2, 2))
+    }
+
+    fn concerts(n: usize) -> Block {
+        Block::cards(CONCERTS, "Концерты", (0..n).map(|i| card(&i.to_string(), &format!("u{i}"))).collect())
+    }
+
+    #[test]
+    fn concerts_are_split_and_every_card_is_shown_once() {
+        let parts = parts_of(0, &concerts(PART_CARDS * 2 + 1));
+        assert_eq!(parts.iter().map(|p| p.rows.clone()).collect::<Vec<_>>(), [0..12, 12..24, 24..25]);
+    }
+
+    #[test]
+    fn only_the_part_with_a_change_is_drawn_again() {
+        let old = concerts(24);
+        let mut new = old.clone();
+        new.cards[20].title = "другой".into();
+        assert!(is_same_part(&old, &new, &(0..12)));
+        assert!(!is_same_part(&old, &new, &(12..24)));
+        new = old.clone();
+        new.title = "Рядом".into();
+        assert!(!is_same_part(&old, &new, &(0..12)), "заголовок блока тоже виден");
+        new = concerts(12);
+        assert!(!is_same_part(&old, &new, &(12..24)), "части больше нет");
+    }
+
+    #[test]
+    fn covers_follow_their_cards_to_the_fresh_page() {
+        let icons = Icons::default();
+        let old = concerts(2);
+        let shown = pblock(&old, 0..2, &icons);
+        for i in 0..2 {
+            let mut row = shown.cards.row_data(i).unwrap();
+            row.cover = picture();
+            shown.cards.set_row_data(i, row);
+        }
+        // Сервер поставил вперёд новый концерт.
+        let new = Block { cards: vec![card("новый", "n"), old.cards[0].clone(), old.cards[1].clone()], ..old.clone() };
+        let mut fresh = pblock(&new, 0..3, &icons);
+        keep_images((&old, &(0..2), &shown), (&new, &(0..3), &mut fresh));
+        assert_eq!(fresh.cards.iter().map(|c| is_loaded(&c.cover)).collect::<Vec<_>>(), [false, true, true]);
+    }
 }

@@ -232,6 +232,9 @@ export component Cover inherits Rectangle {
         height: parent.height;
         source: root.source;
         image-fit: cover;
+        // Обложка из кэша стоит сразу, пришедшая позже проявляется.
+        opacity: root.source.width > 0 ? 1 : 0;
+        animate opacity { duration: T.quick; }
     }
     @children
 }

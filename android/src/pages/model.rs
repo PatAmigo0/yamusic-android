@@ -176,6 +176,30 @@ impl PageData {
     }
 }
 
+/// Шапка страницы из карточки, по которой её открывают: остальное ещё едет.
+pub(super) fn preview(key: &Key, card: &LCard) -> Option<PageData> {
+    let (kind, overlay, entity) = match key {
+        Key::Album(id) => (ALBUM_HEAD, true, Entity::Album(id.clone())),
+        Key::Artist(id) => (ARTIST_HEAD, true, Entity::Artist(id.clone())),
+        Key::Playlist(owner, playlist) => (LIST_HEAD, false, Entity::Playlist(owner.clone(), playlist.clone())),
+        _ => return None,
+    };
+    // Под названием плейлиста и исполнителя страница пишет не то, что карточка.
+    let subtitle = if kind == ALBUM_HEAD { card.subtitle.clone() } else { String::new() };
+    let head = Block { subtitle, image: card.covers.first().cloned(), bg: card.bg, ..Block::new(kind, &card.title) };
+    (!card.title.is_empty()).then(|| PageData { overlay, entity, unsure: true, ..PageData::new(&card.title, vec![head]) })
+}
+
+#[cfg(test)]
+#[test]
+fn a_tapped_card_becomes_the_head_of_its_page() {
+    let card = LCard { title: "Альбом".into(), subtitle: "Группа".into(), covers: vec!["u/%%".into()], ..Default::default() };
+    let page = preview(&Key::Album("5".into()), &card).unwrap();
+    assert_eq!((page.head[0].kind, page.head[0].image.as_deref(), page.overlay), (ALBUM_HEAD, Some("u/%%"), true));
+    assert!(page.unsure, "шапка не сойдёт за целую страницу");
+    assert!(preview(&Key::Likes, &card).is_none() && preview(&Key::Album("5".into()), &LCard::default()).is_none());
+}
+
 #[cfg(test)]
 #[test]
 pub(super) fn playlist_header_toggles_only_its_own_queue() {

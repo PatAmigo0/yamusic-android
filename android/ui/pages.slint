@@ -502,6 +502,8 @@ component AlbumHead inherits Rectangle {
     callback action(int);
     height: 532px;
     background: root.block.bg;
+    // Шапка из карточки серая, цвет альбома приходит со страницей.
+    animate background { duration: T.smooth; }
     TouchArea {
         x: (root.width - 238px) / 2;
         y: 96px;
@@ -813,7 +815,9 @@ component BlockView inherits Rectangle {
     property <length> head-h: root.has-heading ? 56px : 0;
     // У волн вкладки в одной строке с заголовком.
     property <length> top: root.kind == K.vibes ? 56px : root.head-h + (root.block.chips.length > 0 && root.kind != K.chips ? 52px : 0);
-    property <int> columns: clamp(floor((root.width - 20px) / 160px), 2, 6);
+    property <int> fits: clamp(floor((root.width - 20px) / 160px), 2, 6);
+    // Часть сетки - 12 карточек (PART_CARDS): в пять столбцов последний ряд каждой остался бы неполным.
+    property <int> columns: root.fits == 5 ? 4 : root.fits;
     property <length> cell: (root.width - 32px - (root.columns - 1) * 12px) / root.columns;
     property <length> release-w: root.width > 560px ? 320px : root.width - 24px;
     property <length> about-w: root.width > 560px ? 320px : root.width - 32px;

@@ -130,9 +130,14 @@ pub(super) fn tab(t: i32) {
 }
 
 pub(super) fn push(key: Key) {
+    push_from(key, None);
+}
+
+/// Открыть страницу карточки `card`.
+fn push_from(key: Key, card: Option<&LCard>) {
     with(|s| {
         s.leave_profile();
-        s.open(key);
+        s.open_from(key, card);
     });
 }
 
@@ -224,10 +229,10 @@ pub fn source_changed(now: &Shared) {
 
 /// Открыть страницу поверх волны или плеера: album:ID, artist:ID, playlists.
 pub fn open(target: &str) {
-    open_target(target, "");
+    open_target(target, "", None);
 }
 
-pub(super) fn open_target(target: &str, title: &str) {
+pub(super) fn open_target(target: &str, title: &str, card: Option<&LCard>) {
     let (kind, arg) = target.split_once(':').unwrap_or((target, ""));
     let key = match kind {
         "album" => Key::Album(arg.into()),
@@ -274,5 +279,5 @@ pub(super) fn open_target(target: &str, title: &str) {
         "concert" => return sys::open_url(&format!("https://music.yandex.ru/concert/{arg}")),
         _ => return,
     };
-    push(key);
+    push_from(key, card);
 }

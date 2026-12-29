@@ -6,6 +6,8 @@ pub(super) struct Entry {
     pub(super) id: u64,
     pub(super) key: Key,
     pub(super) data: Option<Rc<PageData>>,
+    /// В `data` только шапка из нажатой карточки: сама страница ещё едет.
+    pub(super) is_preview: bool,
     pub(super) error: String,
     /// На экране старое, а обновление не удалось: повторить, когда вернётся сеть.
     pub(super) outdated: bool,
@@ -99,6 +101,11 @@ impl St {
     }
 
     pub(super) fn open(&mut self, key: Key) {
+        self.open_from(key, None);
+    }
+
+    /// `card`: карточка, по которой открыли. Её название и обложка видны, пока страница едет.
+    pub(super) fn open_from(&mut self, key: Key, card: Option<&LCard>) {
         // Двойной тап по карточке или подсказка поиска: эта страница уже открыта.
         if self.top().is_some_and(|e| e.key == key) {
             return;
@@ -122,7 +129,9 @@ impl St {
         let is_fresh = self.cache.is_fresh(&key);
         let shown = self.cache.get(&key).or_else(|| self.saved.remove(&key).map(Rc::new));
         let is_shown = shown.is_some();
-        self.stack.push(Entry { id, key: key.clone(), data: shown, error: String::new(), outdated: false, scroll: 0.0, query: SharedString::default(), found: String::new(), liked: self.likes.shown(&key), edited: id, blocks: Rc::new(VecModel::default()), parts: Vec::new() });
+        let preview = card.filter(|_| !is_shown).and_then(|card| preview(&key, card)).map(Rc::new);
+        let is_preview = preview.is_some();
+        self.stack.push(Entry { id, key: key.clone(), data: shown.or(preview), is_preview, error: String::new(), outdated: false, scroll: 0.0, query: SharedString::default(), found: String::new(), liked: self.likes.shown(&key), edited: id, blocks: Rc::new(VecModel::default()), parts: Vec::new() });
         self.show();
         if !is_fresh {
             self.request(id, key, is_shown);
@@ -139,9 +148,13 @@ impl St {
                 uid = wait_uid(&player);
             }
             if !is_shown && key.is_kept() {
-                if let Ok(saved) = fetch(&api.replaying(), &uid, &key) {
-                    let _ = slint::invoke_from_event_loop(move || with_session(session, |s| s.show_saved(id, saved)));
-                }
+                // Рядом с запросом, а не перед ним: свежая страница диск не ждёт.
+                let (api, uid, key) = (api.replaying(), uid.clone(), key.clone());
+                std::thread::spawn(move || {
+                    if let Ok(saved) = fetch(&api, &uid, &key) {
+                        let _ = slint::invoke_from_event_loop(move || with_session(session, |s| s.show_saved(id, saved)));
+                    }
+                });
             }
             let res = fetch(&network, &uid, &key);
             let _ = slint::invoke_from_event_loop(move || with_session(session, |s| s.loaded(id, key, res)));
@@ -150,10 +163,18 @@ impl St {
 
     /// Страница с прошлого раза, пока свежая ещё едет. В `cache` не кладётся: она не свежая.
     pub(super) fn show_saved(&mut self, id: u64, saved: PageData) {
-        let Some(e) = self.stack.iter_mut().find(|e| e.id == id && e.data.is_none()) else { return };
-        e.data = Some(Rc::new(saved));
+        let Some(e) = self.stack.iter_mut().find(|e| e.id == id && (e.data.is_none() || e.is_preview)) else { return };
+        // Свежая уже не пришла: иначе здесь была бы она.
+        e.is_preview = false;
+        // Запрос уже не удался: обновить, когда вернётся сеть.
+        e.outdated = !e.error.is_empty();
+        e.error.clear();
+        let old = e.data.replace(Rc::new(saved));
         if self.stack.last().is_some_and(|e| e.id == id) {
-            self.show();
+            match old {
+                Some(old) => self.refresh(&old),
+                None => self.show(),
+            }
         }
     }
 
@@ -177,7 +198,7 @@ impl St {
             return;
         }
         match res {
-            Ok(d) if d.unsure && e.data.is_some() => {
+            Ok(d) if d.unsure && e.data.is_some() && !e.is_preview => {
                 e.outdated = true;
                 return;
             }
@@ -195,6 +216,7 @@ impl St {
                 d.mark_artist();
                 self.cache.insert(key, d.clone(), id.max(e.edited));
                 e.error.clear();
+                e.is_preview = false;
                 e.outdated = d.unsure;
                 if e.data.as_ref() == Some(&d) {
                     if is_top {
@@ -202,14 +224,19 @@ impl St {
                     }
                     return;
                 }
-                e.data = Some(d);
+                let old = e.data.replace(d);
+                if let Some(old) = old.filter(|_| is_top) {
+                    self.refresh(&old);
+                    return;
+                }
             }
             Err(err) => {
                 log(format!("страница {key:?}: {err}"));
-                if e.data.is_some() {
+                if e.data.is_some() && !e.is_preview {
                     e.outdated = true;
                     return;
                 }
+                (e.data, e.is_preview) = (None, false);
                 e.error = format!("Не удалось загрузить: {}", api::for_screen(&err));
             }
         }
@@ -218,11 +245,62 @@ impl St {
         }
     }
 
+    /// Свежая страница поверх прежней `old`: меняются только блоки, которые стали другими.
+    fn refresh(&mut self, old: &PageData) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let (icons, scale) = (ui.get_icons(), ui.window().scale_factor());
+        let Some(e) = self.stack.last_mut() else { return };
+        let Some(data) = e.data.clone() else { return };
+        let (before, after) = (old.visible(), data.visible());
+        let was = std::mem::take(&mut e.parts);
+        e.parts = after.iter().enumerate().flat_map(|(i, b)| parts_of(i, b)).collect();
+        for (i, p) in e.parts.iter_mut().enumerate() {
+            let block = after[p.block];
+            let Some((was, old_block)) = was.get(i).and_then(|w| Some((w, *before.get(w.block)?))) else {
+                e.blocks.push(pblock(block, p.rows.clone(), &icons));
+                continue;
+            };
+            p.loaded = was.loaded;
+            if was.rows != p.rows || !is_same_part(old_block, block, &p.rows) {
+                let mut fresh = pblock(block, p.rows.clone(), &icons);
+                if let Some(shown) = e.blocks.row_data(i) {
+                    keep_images((old_block, &was.rows, &shown), (block, &p.rows, &mut fresh));
+                }
+                e.blocks.set_row_data(i, fresh);
+            }
+            // Обложки могли не прийти, пока не было сети.
+            if p.loaded {
+                load_block_images(&e.blocks, i, block, p.rows.clone(), scale);
+            }
+        }
+        while e.blocks.row_count() > e.parts.len() {
+            e.blocks.remove(e.blocks.row_count() - 1);
+        }
+        self.set_page(&ui);
+        self.sync_here(&self.player.state());
+    }
+
+    /// Шапка страницы и её блоки. Те же значения Slint заново не рисует.
+    fn set_page(&self, ui: &App) {
+        let Some(e) = self.stack.last() else { return };
+        let d = e.data.as_ref();
+        ui.global::<Pages>().set_page(PPage {
+            title: d.map(|d| d.title.clone()).unwrap_or_else(|| title_of(&e.key)).into(),
+            overlay: d.is_some_and(|d| d.overlay),
+            search: matches!(e.key, Key::Search),
+            has_search: d.is_some_and(|d| d.has_search),
+            has_sort: d.is_some_and(|d| !d.playlists.is_empty()),
+            root: self.stack.len() == 1 && self.tab != 0,
+            loading: e.data.is_none() && e.error.is_empty(),
+            error: e.error.clone().into(),
+            blocks: ModelRc::from(e.blocks.clone()),
+        });
+    }
+
     /// Показать верх стека: собрать модели и докачать картинки.
     pub(super) fn show(&mut self) {
         let Some(ui) = self.ui.upgrade() else { return };
         let pages = ui.global::<Pages>();
-        let is_root = self.stack.len() == 1 && self.tab != 0;
         let Some(e) = self.stack.last_mut() else {
             pages.set_shown(false);
             return;
@@ -235,19 +313,9 @@ impl St {
         e.parts = visible.iter().enumerate().flat_map(|(i, b)| parts_of(i, b)).collect();
         let blocks: Vec<PBlock> = e.parts.iter().map(|p| pblock(visible[p.block], p.rows.clone(), &icons)).collect();
         e.blocks = Rc::new(VecModel::from(blocks));
-        let d = e.data.as_ref();
-        pages.set_page(PPage {
-            title: d.map(|d| d.title.clone()).unwrap_or_else(|| title_of(&e.key)).into(),
-            overlay: d.is_some_and(|d| d.overlay),
-            search: matches!(e.key, Key::Search),
-            has_search: d.is_some_and(|d| d.has_search),
-            has_sort: d.is_some_and(|d| !d.playlists.is_empty()),
-            root: is_root,
-            loading: e.data.is_none() && e.error.is_empty(),
-            error: e.error.clone().into(),
-            blocks: ModelRc::from(e.blocks.clone()),
-        });
-        pages.set_scroll(e.scroll);
+        let scroll = e.scroll;
+        self.set_page(&ui);
+        pages.set_scroll(scroll);
         pages.set_shown(true);
         self.sync_here(&self.player.state());
     }
@@ -320,7 +388,7 @@ impl St {
         self.serial += 1;
         let Some(e) = self.stack.last_mut() else { return };
         e.edited = self.serial;
-        if let Some(data) = &e.data {
+        if let Some(data) = e.data.as_ref().filter(|_| !e.is_preview) {
             self.cache.update(e.key.clone(), data.clone(), self.serial);
         }
     }
@@ -338,7 +406,7 @@ impl St {
             e.data.as_mut().map(mark);
         }
         // Страницы с диска в памяти нет: без записи опоздавший ответ принёс бы туда старую отметку.
-        let shown = self.stack.iter().find(|e| e.key == *key).and_then(|e| e.data.clone());
+        let shown = self.stack.iter().find(|e| e.key == *key && !e.is_preview).and_then(|e| e.data.clone());
         if let Some(mut data) = self.cache.get(key).or(shown) {
             mark(&mut data);
             self.cache.update(key.clone(), data, self.serial);
@@ -356,9 +424,13 @@ impl St {
         if tracks.is_empty() {
             return;
         }
+        // Список из одних треков 18+ плеер не возьмёт: «играть» досталось бы прежнему треку.
+        let is_refused = !api::allow_explicit() && tracks.iter().all(|t| t.explicit);
         self.player.send(Cmd::PlayList { source: Source::List { kind, id, title }, tracks, start, after: After::Wave(Source::Wave) });
         // На паузе трек иначе только встаёт текущим и ждёт второго нажатия (#124).
-        self.player.send(Cmd::Resume);
+        if !is_refused {
+            self.player.send(Cmd::Resume);
+        }
     }
 
     /// Источник для плеера по открытой странице.

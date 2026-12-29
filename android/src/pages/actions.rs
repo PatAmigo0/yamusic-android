@@ -3,14 +3,8 @@
 use super::*;
 
 pub(super) fn card(b: usize, i: usize) {
-    let target = with(|s| {
-        let block = s.block(b)?;
-        let c = block.shown_cards().get(i)?;
-        Some((c.target.clone(), c.title.clone()))
-    })
-    .flatten();
-    if let Some((target, title)) = target {
-        open_target(&target, &title);
+    if let Some(card) = with(|s| s.block(b)?.shown_cards().get(i).cloned()).flatten() {
+        open_target(&card.target, &card.title, Some(&card));
     }
 }
 

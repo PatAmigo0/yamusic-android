@@ -112,8 +112,8 @@ fn android_main(app: slint::android::AndroidApp) {
     }
 }
 
-/// Приложение скрыто или системе не хватает памяти: обложки скачаются заново, когда понадобятся,
-/// а освобождённое аллокатор сразу отдаёт системе.
+/// Приложение скрыто или системе не хватает памяти: лишние обложки прочитаются с диска, когда
+/// понадобятся, а освобождённое аллокатор сразу отдаёт системе.
 fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
     use slint::android::android_activity::{MainEvent, PollEvent};
     match event {
@@ -127,8 +127,8 @@ fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
         }
         _ => {}
     }
-    if let PollEvent::Main(MainEvent::Stop | MainEvent::LowMemory) = event {
-        IMAGES.with(|i| i.clear());
+    if let PollEvent::Main(stopped @ (MainEvent::Stop | MainEvent::LowMemory)) = event {
+        IMAGES.with(|i| if matches!(stopped, MainEvent::Stop) { i.shrink() } else { i.clear() });
         // M_PURGE_ALL у scudo, Android 12+. На старых версиях вызов просто ничего не делает.
         const M_PURGE_ALL: i32 = -104;
         unsafe extern "C" {

@@ -6,8 +6,20 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use yamusic_core::data::images::{Ask, Loader};
 
-/// Бюджет кэша обложек на телефоне. При Stop/LowMemory кэш сбрасывается целиком.
-const BUDGET: usize = 24 << 20;
+/// Меньше нельзя: экран крупных обложек вытеснял бы сам себя.
+const MIN_BUDGET: usize = 24 << 20;
+const MAX_BUDGET: usize = 96 << 20;
+
+/// Сколько памяти занимают обложки: на телефоне с 12 ГБ и больше весь [`MAX_BUDGET`].
+fn budget() -> usize {
+    static BUDGET: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *BUDGET.get_or_init(|| budget_for(&std::fs::read_to_string("/proc/meminfo").unwrap_or_default()))
+}
+
+fn budget_for(meminfo: &str) -> usize {
+    let total = meminfo.lines().find_map(|l| l.strip_prefix("MemTotal:")?.split_whitespace().next()?.parse::<usize>().ok());
+    (total.unwrap_or(0) * 1024 / 120).clamp(MIN_BUDGET, MAX_BUDGET)
+}
 
 type Waiter = Box<dyn FnOnce(&Image)>;
 
@@ -114,6 +126,11 @@ impl Images {
         inner.bytes = 0;
     }
 
+    /// Окно свернули: остаются только обложки, которые видели последними.
+    pub fn shrink(&self) {
+        Self::evict(&mut self.inner.borrow_mut(), budget() / 4);
+    }
+
     fn evict(inner: &mut Inner, limit: usize) {
         while inner.bytes > limit && inner.cache.len() > 1 {
             let Some(oldest) = inner.cache.iter().min_by_key(|(_, e)| e.tick).map(|(k, _)| k.clone()) else { break };
@@ -133,10 +150,18 @@ impl Images {
         let tick = inner.tick;
         inner.bytes += bytes;
         inner.cache.insert(key, Entry { image: image.clone(), bytes, tick });
-        Self::evict(&mut inner, BUDGET);
+        Self::evict(&mut inner, budget());
         drop(inner);
         for w in waiters {
             w(&image);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn budget_follows_the_memory_of_the_phone() {
+    assert_eq!(budget_for("MemTotal:        2000000 kB\nMemFree: 1 kB"), MIN_BUDGET);
+    assert_eq!(budget_for("MemTotal:       15800000 kB"), MAX_BUDGET);
+    assert_eq!(budget_for(""), MIN_BUDGET);
 }

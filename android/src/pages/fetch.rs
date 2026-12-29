@@ -164,11 +164,9 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String>
             PageData { has_search: true, ..PageData::new("Что послушать", head) }
         }
         Key::Landing(skel, tab, title) => {
-            let (head_defs, tabs) = skeleton(api, skel)?;
-            let mut head = load_blocks(api, &head_defs, &gaps);
-            let defs = tabs.get(*tab).or(tabs.first()).map(|t| t.1.clone()).unwrap_or_default();
-            head.extend(load_blocks(api, &defs, &gaps));
-            PageData { has_search: true, ..PageData::new(title, head) }
+            let (mut defs, tabs) = skeleton(api, skel)?;
+            defs.extend(tabs.get(*tab).or(tabs.first()).map(|t| t.1.clone()).unwrap_or_default());
+            PageData { has_search: true, ..PageData::new(title, load_blocks(api, &defs, &gaps)) }
         }
         Key::Tag(id) => {
             let (title, cards) = api.tag_playlists(id)?;
