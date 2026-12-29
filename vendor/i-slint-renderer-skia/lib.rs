@@ -146,6 +146,14 @@ pub(crate) fn solid_paint(color: &i_slint_core::Color) -> skia_safe::Paint {
     paint
 }
 
+/// Gives a paint a color, times the opacity it has. A shader of one color draws the same, but
+/// Skia runs its program on the processor for every drawing, only to learn that it is one color.
+pub(crate) fn set_solid_color(paint: &mut skia_safe::Paint, color: &i_slint_core::Color) {
+    let opacity = paint.alpha_f();
+    paint.set_color(itemrenderer::to_skia_color(color));
+    paint.set_alpha_f(paint.alpha_f() * opacity);
+}
+
 /// Builds a shader of a single Slint color, see [`solid_paint`] for the color space.
 pub(crate) fn color_shader(color: &i_slint_core::Color) -> skia_safe::Shader {
     skia_safe::shaders::color(itemrenderer::to_skia_color(color))

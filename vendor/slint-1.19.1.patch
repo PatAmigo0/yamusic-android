@@ -1383,6 +1383,33 @@ diff -ruN a/i-slint-core/item_tree.rs b/i-slint-core/item_tree.rs
          items_to_deinit.for_each(|item| item.as_ref().deinit(window_adapter));
          window_adapter.renderer().free_graphics_resources(item_tree, items_to_free).expect(
              "Fatal error encountered when freeing graphics resources while destroying Slint component",
+diff -ruN a/i-slint-core/model/repeater.rs b/i-slint-core/model/repeater.rs
+--- i-slint-core/model/repeater.rs
++++ i-slint-core/model/repeater.rs
+@@ -1060,6 +1060,9 @@
+         listview_height: LogicalLength,
+     ) -> bool {
+         self.data().project_ref().is_dirty.set(false);
++        // The caller may track what this depends on, and not all of it is read below.
++        self.data().project_ref().is_dirty.register_as_dependency();
++        props.register_as_dependencies();
+ 
+         let model = self.model();
+         let row_count = model.row_count();
+@@ -1297,11 +1300,11 @@
+         let changed = if !model {
+             self.instance.take().is_some()
+         } else if self.instance.borrow().is_none() {
+-            let i = create();
++            let i = crate::properties::evaluate_no_tracking(create);
+             self.instance.replace(Some(i.clone()));
+             // #13723
+             self.instance_generation.mark_dirty();
+-            init(&i);
++            crate::properties::evaluate_no_tracking(|| init(&i));
+             true
+         } else {
+             false
 diff -ruN a/i-slint-core/partial_renderer.rs b/i-slint-core/partial_renderer.rs
 --- i-slint-core/partial_renderer.rs
 +++ i-slint-core/partial_renderer.rs
@@ -2288,6 +2315,25 @@ diff -ruN a/i-slint-core/properties.rs b/i-slint-core/properties.rs
      /// Registers this property tracker as a dependency to the current binding being evaluated.
      pub fn register_as_dependency_to_current_binding(self: Pin<&Self>) {
          // Safety: only reading dep_nodes, not moving it
+@@ -1438,6 +1557,18 @@
+         r
+     }
+ 
++    /// Like [`Self::evaluate_as_dependency_root`] and only if it is dirty, but when the function
++    /// itself changes what it has read before, the tracker stays dirty.
++    pub(crate) fn evaluate_until_stable<R>(self: Pin<&Self>, f: impl FnOnce() -> R) -> Option<R> {
++        if !self.is_dirty() {
++            return None;
++        }
++        unsafe { *self.holder.dep_nodes.get() = Default::default() };
++        self.holder.dirty.set(false);
++        let holder_ptr = &raw const self.holder as *const BindingHolder;
++        Some(current_binding_storage::set(Some(holder_ptr), f))
++    }
++
+     /// Sets the specified callback handler function, which will be called if any
+     /// properties that this tracker depends on becomes dirty.
+     ///
 diff -ruN a/i-slint-core/textlayout/sharedparley/cache.rs b/i-slint-core/textlayout/sharedparley/cache.rs
 --- i-slint-core/textlayout/sharedparley/cache.rs
 +++ i-slint-core/textlayout/sharedparley/cache.rs
@@ -2311,7 +2357,17 @@ diff -ruN a/i-slint-core/textlayout/sharedparley/cache.rs b/i-slint-core/textlay
 diff -ruN a/i-slint-core/window.rs b/i-slint-core/window.rs
 --- i-slint-core/window.rs
 +++ i-slint-core/window.rs
-@@ -646,6 +646,11 @@
+@@ -596,6 +596,9 @@
+     menubar_shortcuts: Property<SharedVector<MenuEntry>>,
+     #[pin]
+     popups_generation: Property<u32>,
++    /// What the last look for new elements has read, see [`WindowInner::ensure_tree_instantiated`].
++    #[pin]
++    instantiation_tracker: PropertyTracker<true>,
+ }
+ 
+ /// The outcome of dispatching a [`MouseEvent`] through [`WindowInner::process_mouse_input`].
+@@ -646,6 +649,11 @@
      static DEFAULT_WINDOW_TITLE: core::cell::RefCell<Option<SharedString>> = Default::default();
  }
  
@@ -2323,7 +2379,90 @@ diff -ruN a/i-slint-core/window.rs b/i-slint-core/window.rs
  /// Override what [`default_window_title`] returns, for this thread.
  ///
  /// A tool that hosts someone else's component, like the Slint viewer, says here what its windows
-@@ -919,7 +924,49 @@
+@@ -714,6 +722,7 @@
+     cursor_blinker: RefCell<pin_weak::rc::PinWeak<crate::input::TextCursorBlinker>>,
+ 
+     pinned_fields: Pin<Box<WindowPinnedFields>>,
++    is_instantiating: Cell<bool>,
+ 
+     menubar: RefCell<Option<vtable::VWeak<MenuVTable>>>,
+ 
+@@ -791,7 +800,9 @@
+                     0,
+                     "i_slint_core::Window::popups_generation",
+                 ),
++                instantiation_tracker: Default::default(),
+             }),
++            is_instantiating: Default::default(),
+             focus_item: Default::default(),
+             focus_item_visibility_tracker: Default::default(),
+             focus_item_position_tracker: Default::default(),
+@@ -823,6 +834,7 @@
+         self.buttons_blocked_by_menu.set(0);
+         self.touch_state.replace(Default::default());
+         self.component.replace(ItemTreeRc::downgrade(component));
++        self.pinned_fields.instantiation_tracker.set_dirty();
+         self.pinned_fields.window_properties_tracker.set_dirty(); // component changed, layout constraints for sure must be re-calculated
+         let window_adapter = self.window_adapter();
+         window_adapter.renderer().set_window_adapter(&window_adapter);
+@@ -862,22 +874,51 @@
+         // Instantiation runs first so that ListView's ensure_updated_listview
+         // sees the model property before any change handler can reset it.
+         for _ in 0..10 {
++            let mut changed = self.instantiate_if_dirty();
++            changed |= crate::properties::ChangeTracker::run_change_handlers_once();
++            if !changed {
++                return;
++            }
++        }
++        crate::debug_log!("Slint: long callback/instantiation chain detected");
++    }
++
++    /// The walk itself. While nothing that the last walk has read is changed, there can't be
++    /// anything to create or remove, and the tree is left alone.
++    fn instantiate_if_dirty(&self) -> bool {
++        let walk = || {
+             let mut changed = false;
+             if let Some(component) = self.try_component() {
+                 changed |= crate::item_tree::ensure_item_tree_instantiated(&component);
+             }
++            self.popups_generation();
+             for popup in self.active_popups.borrow().iter() {
+                 changed |= crate::item_tree::ensure_item_tree_instantiated(&popup.component);
+             }
+             for overlay in self.overlays.borrow().iter() {
+                 changed |= crate::item_tree::ensure_item_tree_instantiated(overlay);
+             }
+-            changed |= crate::properties::ChangeTracker::run_change_handlers_once();
+-            if !changed {
+-                return;
+-            }
++            changed
++        };
++        // Called back by an element that is being created: the outer walk goes on tracking.
++        if self.is_instantiating.replace(true) {
++            return walk();
++        }
++        let tracker = self.pinned_fields.as_ref().project_ref().instantiation_tracker;
++        let changed = tracker.evaluate_until_stable(walk);
++        if changed == Some(true) {
++            // The new elements may want more of them.
++            tracker.set_dirty();
++        }
++        #[cfg(debug_assertions)]
++        if changed.is_none() {
++            assert!(
++                !crate::properties::evaluate_no_tracking(walk),
++                "an element was missed: something the walk depends on is not tracked"
++            );
+         }
+-        crate::debug_log!("Slint: long callback/instantiation chain detected");
++        self.is_instantiating.set(false);
++        changed.unwrap_or(false)
+     }
+ 
+     /// When this window is a native popup, the window that lists it in its active popups.
+@@ -919,7 +960,49 @@
      /// `Drop` (if a `DropArea` had previously accepted the matching `DragMove`) or an
      /// `Exit` (if not). The reported `accepted` reflects the rewritten event, so a
      /// `Released` that completes a drop on a non-accepting target reports `accepted = false`.
@@ -2374,7 +2513,7 @@ diff -ruN a/i-slint-core/window.rs b/i-slint-core/window.rs
          crate::animations::update_animations(crate::animations::Instant::now(self.context()));
  
          let item_tree = self.try_component()?;
-@@ -941,7 +988,9 @@
+@@ -941,7 +1024,9 @@
          }
  
          // handle multiple press release
@@ -2385,7 +2524,7 @@ diff -ruN a/i-slint-core/window.rs b/i-slint-core/window.rs
  
          let window_adapter = self.window_adapter();
          let mut mouse_input_state = self.mouse_input_state.take();
-@@ -1471,6 +1520,14 @@
+@@ -1471,6 +1556,14 @@
              item = focus_item.parent_item(ParentItemTraversalMode::StopAtPopups);
          }
  
@@ -2400,7 +2539,7 @@ diff -ruN a/i-slint-core/window.rs b/i-slint-core/window.rs
          // Make Tab/Backtab handle keyboard focus
          let extra_mod = internal_key_event.key_event.modifiers.control
              || internal_key_event.key_event.modifiers.meta
-@@ -1990,6 +2047,9 @@
+@@ -1990,6 +2083,9 @@
              Self::render_image_overlay(&self.cursor_image_overlay, renderer);
          };
          let render = || {
@@ -2410,6 +2549,14 @@ diff -ruN a/i-slint-core/window.rs b/i-slint-core/window.rs
              let has_child_popup = self
                  .active_popups
                  .borrow()
+@@ -2548,6 +2644,7 @@
+         window_item.height.set(size.height_length());
+ 
+         self.overlays.borrow_mut().push(component.clone());
++        self.pinned_fields.instantiation_tracker.set_dirty();
+         self.window_adapter().request_redraw();
+         Ok(())
+     }
 diff -ruN a/i-slint-renderer-skia/cached_image.rs b/i-slint-renderer-skia/cached_image.rs
 --- i-slint-renderer-skia/cached_image.rs
 +++ i-slint-renderer-skia/cached_image.rs
@@ -2550,7 +2697,51 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          }
      }
  
-@@ -421,6 +496,32 @@
+@@ -281,18 +356,36 @@
+         width: PhysicalLength,
+         height: PhysicalLength,
+     ) -> Option<skia_safe::Paint> {
+-        let (mut paint, shader) = Self::brush_to_shader(
+-            self.default_paint().unwrap_or_default(),
+-            brush,
+-            width,
+-            height,
+-            self.scale_factor,
+-        )?;
++        let mut paint = self.default_paint().unwrap_or_default();
++        if let Brush::SolidColor(color) = &brush {
++            if brush.is_transparent() {
++                return None;
++            }
++            crate::set_solid_color(&mut paint, color);
++            return Some(paint);
++        }
++        let (mut paint, shader) =
++            Self::brush_to_shader(paint, brush, width, height, self.scale_factor)?;
+         paint.set_shader(Some(shader));
+ 
+         Some(paint)
+     }
+ 
++    /// A paint for text of one color. Colored glyphs such as emoji take the opacity of the paint
++    /// but not the color, so a translucent color has to stay in a shader.
++    fn text_color_to_paint(&self, color: &i_slint_core::Color) -> Option<skia_safe::Paint> {
++        if color.alpha() == 0 {
++            return None;
++        }
++        let mut paint = self.default_paint().unwrap_or_default();
++        if color.alpha() == u8::MAX {
++            crate::set_solid_color(&mut paint, color);
++        } else {
++            paint.set_shader(crate::color_shader(color));
++        }
++        Some(paint)
++    }
++
+     fn brush_to_shader(
+         mut paint: skia_safe::Paint,
+         brush: Brush,
+@@ -421,6 +514,32 @@
              item_rc,
              || {
                  let image = item.source();
@@ -2583,7 +2774,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
                  super::cached_image::as_skia_image(
                      image,
                      &|| item.target_size(),
-@@ -435,7 +536,7 @@
+@@ -435,7 +554,7 @@
                      if !brush.is_transparent() {
                          self.colorize_image(skia_image, brush)
                      } else {
@@ -2592,7 +2783,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
                      }
                  })
              },
-@@ -494,10 +595,7 @@
+@@ -494,10 +613,7 @@
  
          let _saved_canvas = self.pixel_align_origin_auto_restore();
          for fit in fits {
@@ -2603,7 +2794,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
              let src = skia_safe::IRect::from_xywh(
                  skia_image.width() * fit.clip_rect.origin.x / source_size.width as i32,
                  skia_image.height() * fit.clip_rect.origin.y / source_size.height as i32,
-@@ -513,6 +611,8 @@
+@@ -513,6 +629,8 @@
                  .into();
  
              if let Some(tiled_offset) = fit.tiled {
@@ -2612,7 +2803,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
                  let matrix = Matrix::translate(((fit.offset.x as i32), (fit.offset.y as i32)))
                      * Matrix::scale((
                          fit.source_to_target_x * source_size.width as f32
-@@ -557,19 +657,16 @@
+@@ -557,19 +675,16 @@
                      paint.set_shader(shader);
                      self.canvas.draw_paint(&paint);
                  }
@@ -2639,7 +2830,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          }
      }
  
-@@ -589,6 +686,50 @@
+@@ -589,6 +704,50 @@
          RenderingResult::ContinueRenderingWithoutChildren
      }
  
@@ -2690,7 +2881,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
      // Snap the alignment anchor; the caller restores the canvas when this returns true.
      fn save_canvas_and_pixel_align_origin(&self, anchor: PhysicalPoint) -> bool {
          let local_to_device = self.canvas.local_to_device_as_3x3();
-@@ -956,7 +1097,12 @@
+@@ -956,7 +1115,12 @@
              return;
          };
          self.canvas.save();
@@ -2704,7 +2895,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          let paint = Self::backdrop_layer_paint(self.current_state.alpha);
          let layer = skia_safe::canvas::SaveLayerRec::default()
              .bounds(&bounds)
-@@ -968,18 +1114,37 @@
+@@ -968,18 +1132,37 @@
      }
  
      fn combine_clip(&mut self, rect: LogicalRect, radius: LogicalBorderRadius) -> bool {
@@ -2744,7 +2935,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          let distance = distance * self.scale_factor;
          self.canvas.translate(skia_safe::Vector::from((distance.x, distance.y)));
      }
-@@ -991,11 +1156,13 @@
+@@ -991,11 +1174,13 @@
      fn rotate(&mut self, angle_in_degrees: f32) {
          self.current_state.transform =
              self.current_state.transform.pre_rotate(euclid::Angle::degrees(angle_in_degrees));
@@ -2758,7 +2949,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          self.canvas.scale((x_factor, y_factor));
      }
  
-@@ -1004,13 +1171,27 @@
+@@ -1004,13 +1189,27 @@
      }
  
      fn save_state(&mut self) {
@@ -2790,7 +2981,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
      }
  
      fn scale_factor(&self) -> ScaleFactor {
-@@ -1105,26 +1286,13 @@
+@@ -1105,26 +1304,13 @@
                  paint.set_alpha_f(opacity);
                  paint
              };
@@ -2819,7 +3010,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
      }
  
      fn visit_layer(
-@@ -1183,6 +1351,8 @@
+@@ -1183,6 +1369,8 @@
              self.text_layout_cache,
              self.box_shadow_cache,
          );
@@ -2828,7 +3019,32 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          sub_renderer.translate(-bounding_rect.origin.to_vector());
  
          i_slint_core::item_rendering::render_item_children(
-@@ -1273,6 +1443,12 @@
+@@ -1204,6 +1392,9 @@
+         brush: i_slint_core::Brush,
+         size: LogicalSize,
+     ) -> Option<Self::PlatformBrush> {
++        if let Brush::SolidColor(color) = &brush {
++            return self.text_color_to_paint(color);
++        }
+         self.brush_to_paint(
+             brush,
+             size.width_length() * self.scale_factor,
+@@ -1215,13 +1406,7 @@
+         &mut self,
+         color: &i_slint_core::Color,
+     ) -> Option<Self::PlatformBrush> {
+-        if color.alpha() == 0 {
+-            None
+-        } else {
+-            let mut paint = self.default_paint().unwrap_or_default();
+-            paint.set_shader(crate::color_shader(color));
+-            Some(paint)
+-        }
++        self.text_color_to_paint(color)
+     }
+ 
+     fn platform_text_stroke_brush(
+@@ -1273,6 +1458,12 @@
          else {
              return;
          };
@@ -2841,7 +3057,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          let mut font = skia_safe::Font::from_typeface(type_face, font_size.get());
          font.set_subpixel(true);
          // The typeface itself is cached (keyed on blob + variation settings, not synthesis), so
-@@ -1284,21 +1460,35 @@
+@@ -1284,21 +1475,35 @@
          if let Some(skew_degrees) = synthesis.skew() {
              // Skia skews text left/right relative to the y-axis; a negative skew leans glyphs
              // to the right, matching the forward lean of real italic/oblique faces.
@@ -2921,7 +3137,22 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
  
  /// Returns the color space for Slint colors, decoded image pixels and raster buffers.
  ///
-@@ -400,15 +404,129 @@
+@@ -142,6 +146,14 @@
+     paint
+ }
+ 
++/// Gives a paint a color, times the opacity it has. A shader of one color draws the same, but
++/// Skia runs its program on the processor for every drawing, only to learn that it is one color.
++pub(crate) fn set_solid_color(paint: &mut skia_safe::Paint, color: &i_slint_core::Color) {
++    let opacity = paint.alpha_f();
++    paint.set_color(itemrenderer::to_skia_color(color));
++    paint.set_alpha_f(paint.alpha_f() * opacity);
++}
++
+ /// Builds a shader of a single Slint color, see [`solid_paint`] for the color space.
+ pub(crate) fn color_shader(color: &i_slint_core::Color) -> skia_safe::Shader {
+     skia_safe::shaders::color(itemrenderer::to_skia_color(color))
+@@ -400,15 +412,129 @@
      }
  }
  
@@ -3060,7 +3291,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
  }
  
  #[derive(Default)]
-@@ -444,10 +562,19 @@
+@@ -444,10 +570,19 @@
      surface: RefCell<Option<Box<dyn Surface>>>,
      surface_factory: SurfaceFactoryFn,
      pre_present_callback: RefCell<Option<Box<dyn FnMut()>>>,
@@ -3083,7 +3314,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
      shared_context: SkiaSharedContext,
  }
  
-@@ -478,7 +605,6 @@
+@@ -478,7 +613,6 @@
      fn new_with_surface_factory(
          context: &SkiaSharedContext,
          surface_factory: SurfaceFactoryFn,
@@ -3091,7 +3322,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
      ) -> Self {
          Self {
              maybe_window_adapter: Default::default(),
-@@ -494,7 +620,14 @@
+@@ -494,7 +628,14 @@
              surface: Default::default(),
              surface_factory,
              pre_present_callback: Default::default(),
@@ -3107,7 +3338,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
              dirty_region_debug_mode: Default::default(),
              dirty_region_history: Default::default(),
              shared_context: context.clone(),
-@@ -506,7 +639,6 @@
+@@ -506,7 +647,6 @@
          Self::new_with_surface_factory(
              context,
              create_default_surface,
@@ -3115,7 +3346,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          )
      }
  
-@@ -516,7 +648,6 @@
+@@ -516,7 +656,6 @@
          Self::new_with_surface_factory(
              context,
              surface_factory::<software_surface::SoftwareSurface>,
@@ -3123,7 +3354,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          )
      }
  
-@@ -526,7 +657,6 @@
+@@ -526,7 +665,6 @@
          Self::new_with_surface_factory(
              context,
              surface_factory::<opengl_surface::OpenGLSurface>,
@@ -3131,7 +3362,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          )
      }
  
-@@ -536,7 +666,6 @@
+@@ -536,7 +674,6 @@
          Self::new_with_surface_factory(
              context,
              metal_wgpu_surface_factory,
@@ -3139,7 +3370,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          )
      }
  
-@@ -546,7 +675,6 @@
+@@ -546,7 +683,6 @@
          Self::new_with_surface_factory(
              context,
              vulkan_wgpu_surface_factory,
@@ -3147,7 +3378,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          )
      }
  
-@@ -556,7 +684,6 @@
+@@ -556,7 +692,6 @@
          Self::new_with_surface_factory(
              context,
              direct3d_wgpu_surface_factory,
@@ -3155,7 +3386,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          )
      }
  
-@@ -566,7 +693,6 @@
+@@ -566,7 +701,6 @@
          Self::new_with_surface_factory(
              context,
              surface_factory::<wgpu_30_surface::WGPUSurface>,
@@ -3163,7 +3394,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          )
      }
  
-@@ -576,7 +702,6 @@
+@@ -576,7 +710,6 @@
          Self::new_with_surface_factory(
              context,
              surface_factory::<wgpu_29_surface::WGPUSurface>,
@@ -3171,7 +3402,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          )
      }
  
-@@ -604,10 +729,8 @@
+@@ -604,10 +737,8 @@
              |_, _, _, _, _, _| {
                  Err("Skia renderer constructed with surface does not support dynamic surface re-creation".into())
              },
@@ -3183,7 +3414,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          renderer
      }
  
-@@ -626,13 +749,18 @@
+@@ -626,13 +757,18 @@
          self.layer_cache.clear_all();
          self.path_cache.clear_all();
          self.box_shadow_cache.clear();
@@ -3203,7 +3434,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          *self.surface.borrow_mut() = Some(surface);
      }
  
-@@ -705,6 +833,8 @@
+@@ -705,6 +841,8 @@
  
      /// Drops the GPU resources Skia caches, so that the next frame uploads glyphs and images again.
      pub fn free_gpu_resources(&self) {
@@ -3212,7 +3443,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
          if let Some(surface) = self.surface.borrow().as_ref() {
              surface.free_gpu_resources();
          }
-@@ -840,6 +970,20 @@
+@@ -840,6 +978,20 @@
              &self.text_layout_cache,
              &self.box_shadow_cache,
          );
@@ -3233,7 +3464,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
  
          let scale_factor = ScaleFactor::new(window_inner.scale_factor());
          let logical_window_size = i_slint_core::lengths::logical_size_from_api(
-@@ -853,7 +997,20 @@
+@@ -853,7 +1005,20 @@
              let mut partial_renderer;
              let mut dirty_region_to_visualize = None;
  
@@ -3255,7 +3486,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
                  partial_renderer =
                      partial_rendering_state.create_partial_renderer(skia_item_renderer);
  
-@@ -888,8 +1045,17 @@
+@@ -888,8 +1053,17 @@
                      );
                  }
  
@@ -3273,7 +3504,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
                  dirty_region_history.rotate_right(1);
                  dirty_region_history[0] = dirty_region_for_this_frame;
  
-@@ -897,12 +1063,12 @@
+@@ -897,12 +1071,12 @@
                      matches!(self.dirty_region_debug_mode, DirtyRegionDebugMode::Visualize);
                  if !visualize && partial_renderer.dirty_region.iter().count() == 1 {
                      let dirty_rect = partial_renderer.dirty_region.iter().next().unwrap();
@@ -3288,7 +3519,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
                          clip_path_builder.add_rect(to_skia_rect(&physical_rect), None, None);
                      }
                      let clip_path = clip_path_builder.detach();
-@@ -913,13 +1079,26 @@
+@@ -913,13 +1087,26 @@
                  }
  
                  item_renderer = &mut partial_renderer;
@@ -3316,7 +3547,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
                      skia_canvas.clear(itemrenderer::to_skia_color(&clear_color));
                  } else {
                      // The gradient blends over what the target holds, which may be undefined.
-@@ -938,14 +1117,19 @@
+@@ -938,14 +1125,19 @@
                  }
              }
  
@@ -3338,7 +3569,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
                  if let Some(surface) = surface {
                      self.with_rendering_notifier(|callback| {
                          surface.with_graphics_api(&mut |api| {
-@@ -967,6 +1151,7 @@
+@@ -967,6 +1159,7 @@
              }
  
              post_render(item_renderer);
@@ -3346,7 +3577,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
  
              if let Some(path) = dirty_region_to_visualize {
                  let mut paint = skia_safe::Paint::new(
-@@ -991,6 +1176,8 @@
+@@ -991,6 +1184,8 @@
          if let Some(ctx) = gr_context.as_mut() {
              ctx.flush(None).map_err(|err| format!("Skia renderer: {err}"))?;
          }
@@ -3355,7 +3586,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
  
          Ok(dirty_region)
      }
-@@ -1016,7 +1203,17 @@
+@@ -1016,7 +1211,17 @@
  
      fn partial_rendering_state(&self) -> Option<&PartialRenderingState> {
          // We don't know where the application might render to, so disable partial rendering.
@@ -3374,7 +3605,7 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
      }
  }
  
-@@ -1191,10 +1388,21 @@
+@@ -1191,10 +1396,21 @@
      ) -> Result<(), i_slint_core::platform::PlatformError>;
      fn bits_per_pixel(&self) -> Result<u8, PlatformError>;
  

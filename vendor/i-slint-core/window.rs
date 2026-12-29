@@ -596,6 +596,9 @@ struct WindowPinnedFields {
     menubar_shortcuts: Property<SharedVector<MenuEntry>>,
     #[pin]
     popups_generation: Property<u32>,
+    /// What the last look for new elements has read, see [`WindowInner::ensure_tree_instantiated`].
+    #[pin]
+    instantiation_tracker: PropertyTracker<true>,
 }
 
 /// The outcome of dispatching a [`MouseEvent`] through [`WindowInner::process_mouse_input`].
@@ -719,6 +722,7 @@ pub struct WindowInner {
     cursor_blinker: RefCell<pin_weak::rc::PinWeak<crate::input::TextCursorBlinker>>,
 
     pinned_fields: Pin<Box<WindowPinnedFields>>,
+    is_instantiating: Cell<bool>,
 
     menubar: RefCell<Option<vtable::VWeak<MenuVTable>>>,
 
@@ -796,7 +800,9 @@ impl WindowInner {
                     0,
                     "i_slint_core::Window::popups_generation",
                 ),
+                instantiation_tracker: Default::default(),
             }),
+            is_instantiating: Default::default(),
             focus_item: Default::default(),
             focus_item_visibility_tracker: Default::default(),
             focus_item_position_tracker: Default::default(),
@@ -828,6 +834,7 @@ impl WindowInner {
         self.buttons_blocked_by_menu.set(0);
         self.touch_state.replace(Default::default());
         self.component.replace(ItemTreeRc::downgrade(component));
+        self.pinned_fields.instantiation_tracker.set_dirty();
         self.pinned_fields.window_properties_tracker.set_dirty(); // component changed, layout constraints for sure must be re-calculated
         let window_adapter = self.window_adapter();
         window_adapter.renderer().set_window_adapter(&window_adapter);
@@ -867,22 +874,51 @@ impl WindowInner {
         // Instantiation runs first so that ListView's ensure_updated_listview
         // sees the model property before any change handler can reset it.
         for _ in 0..10 {
-            let mut changed = false;
-            if let Some(component) = self.try_component() {
-                changed |= crate::item_tree::ensure_item_tree_instantiated(&component);
-            }
-            for popup in self.active_popups.borrow().iter() {
-                changed |= crate::item_tree::ensure_item_tree_instantiated(&popup.component);
-            }
-            for overlay in self.overlays.borrow().iter() {
-                changed |= crate::item_tree::ensure_item_tree_instantiated(overlay);
-            }
+            let mut changed = self.instantiate_if_dirty();
             changed |= crate::properties::ChangeTracker::run_change_handlers_once();
             if !changed {
                 return;
             }
         }
         crate::debug_log!("Slint: long callback/instantiation chain detected");
+    }
+
+    /// The walk itself. While nothing that the last walk has read is changed, there can't be
+    /// anything to create or remove, and the tree is left alone.
+    fn instantiate_if_dirty(&self) -> bool {
+        let walk = || {
+            let mut changed = false;
+            if let Some(component) = self.try_component() {
+                changed |= crate::item_tree::ensure_item_tree_instantiated(&component);
+            }
+            self.popups_generation();
+            for popup in self.active_popups.borrow().iter() {
+                changed |= crate::item_tree::ensure_item_tree_instantiated(&popup.component);
+            }
+            for overlay in self.overlays.borrow().iter() {
+                changed |= crate::item_tree::ensure_item_tree_instantiated(overlay);
+            }
+            changed
+        };
+        // Called back by an element that is being created: the outer walk goes on tracking.
+        if self.is_instantiating.replace(true) {
+            return walk();
+        }
+        let tracker = self.pinned_fields.as_ref().project_ref().instantiation_tracker;
+        let changed = tracker.evaluate_until_stable(walk);
+        if changed == Some(true) {
+            // The new elements may want more of them.
+            tracker.set_dirty();
+        }
+        #[cfg(debug_assertions)]
+        if changed.is_none() {
+            assert!(
+                !crate::properties::evaluate_no_tracking(walk),
+                "an element was missed: something the walk depends on is not tracked"
+            );
+        }
+        self.is_instantiating.set(false);
+        changed.unwrap_or(false)
     }
 
     /// When this window is a native popup, the window that lists it in its active popups.
@@ -2608,6 +2644,7 @@ impl WindowInner {
         window_item.height.set(size.height_length());
 
         self.overlays.borrow_mut().push(component.clone());
+        self.pinned_fields.instantiation_tracker.set_dirty();
         self.window_adapter().request_redraw();
         Ok(())
     }

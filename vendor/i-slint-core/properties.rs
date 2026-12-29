@@ -1557,6 +1557,18 @@ impl<const NEEDS_SET_DIRTY: bool, DirtyHandler: PropertyDirtyHandler>
         r
     }
 
+    /// Like [`Self::evaluate_as_dependency_root`] and only if it is dirty, but when the function
+    /// itself changes what it has read before, the tracker stays dirty.
+    pub(crate) fn evaluate_until_stable<R>(self: Pin<&Self>, f: impl FnOnce() -> R) -> Option<R> {
+        if !self.is_dirty() {
+            return None;
+        }
+        unsafe { *self.holder.dep_nodes.get() = Default::default() };
+        self.holder.dirty.set(false);
+        let holder_ptr = &raw const self.holder as *const BindingHolder;
+        Some(current_binding_storage::set(Some(holder_ptr), f))
+    }
+
     /// Sets the specified callback handler function, which will be called if any
     /// properties that this tracker depends on becomes dirty.
     ///

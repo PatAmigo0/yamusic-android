@@ -1060,6 +1060,9 @@ impl<C: RepeatedItemTree + 'static> Repeater<C> {
         listview_height: LogicalLength,
     ) -> bool {
         self.data().project_ref().is_dirty.set(false);
+        // The caller may track what this depends on, and not all of it is read below.
+        self.data().project_ref().is_dirty.register_as_dependency();
+        props.register_as_dependencies();
 
         let model = self.model();
         let row_count = model.row_count();
@@ -1297,11 +1300,11 @@ impl ConditionalInner {
         let changed = if !model {
             self.instance.take().is_some()
         } else if self.instance.borrow().is_none() {
-            let i = create();
+            let i = crate::properties::evaluate_no_tracking(create);
             self.instance.replace(Some(i.clone()));
             // #13723
             self.instance_generation.mark_dirty();
-            init(&i);
+            crate::properties::evaluate_no_tracking(|| init(&i));
             true
         } else {
             false

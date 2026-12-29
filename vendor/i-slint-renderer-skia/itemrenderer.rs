@@ -356,15 +356,33 @@ impl<'a> SkiaItemRenderer<'a> {
         width: PhysicalLength,
         height: PhysicalLength,
     ) -> Option<skia_safe::Paint> {
-        let (mut paint, shader) = Self::brush_to_shader(
-            self.default_paint().unwrap_or_default(),
-            brush,
-            width,
-            height,
-            self.scale_factor,
-        )?;
+        let mut paint = self.default_paint().unwrap_or_default();
+        if let Brush::SolidColor(color) = &brush {
+            if brush.is_transparent() {
+                return None;
+            }
+            crate::set_solid_color(&mut paint, color);
+            return Some(paint);
+        }
+        let (mut paint, shader) =
+            Self::brush_to_shader(paint, brush, width, height, self.scale_factor)?;
         paint.set_shader(Some(shader));
 
+        Some(paint)
+    }
+
+    /// A paint for text of one color. Colored glyphs such as emoji take the opacity of the paint
+    /// but not the color, so a translucent color has to stay in a shader.
+    fn text_color_to_paint(&self, color: &i_slint_core::Color) -> Option<skia_safe::Paint> {
+        if color.alpha() == 0 {
+            return None;
+        }
+        let mut paint = self.default_paint().unwrap_or_default();
+        if color.alpha() == u8::MAX {
+            crate::set_solid_color(&mut paint, color);
+        } else {
+            paint.set_shader(crate::color_shader(color));
+        }
         Some(paint)
     }
 
@@ -1374,6 +1392,9 @@ impl GlyphRenderer for SkiaItemRenderer<'_> {
         brush: i_slint_core::Brush,
         size: LogicalSize,
     ) -> Option<Self::PlatformBrush> {
+        if let Brush::SolidColor(color) = &brush {
+            return self.text_color_to_paint(color);
+        }
         self.brush_to_paint(
             brush,
             size.width_length() * self.scale_factor,
@@ -1385,13 +1406,7 @@ impl GlyphRenderer for SkiaItemRenderer<'_> {
         &mut self,
         color: &i_slint_core::Color,
     ) -> Option<Self::PlatformBrush> {
-        if color.alpha() == 0 {
-            None
-        } else {
-            let mut paint = self.default_paint().unwrap_or_default();
-            paint.set_shader(crate::color_shader(color));
-            Some(paint)
-        }
+        self.text_color_to_paint(color)
     }
 
     fn platform_text_stroke_brush(
