@@ -2,7 +2,8 @@
 //! Первое перерисовывает только изменившееся, второе рисует всё. Кадры обязаны совпасть.
 //!
 //! `run.sh <первое зерно> <зёрен на процесс> <шагов> <процессов>`, с `GL=1` на видеочипе.
-//! `GL=1 NO_READ=1 partial-check bench` меряет процессорное время обычных экранов.
+//! `GL=1 NO_READ=1 partial-check bench` меряет процессорное время обычных экранов,
+//! `bench-wave` движение волны, `bench-player` открытый плеер.
 use i_slint_core::partial_renderer::DirtyRegion;
 use i_slint_core::renderer::DrawOutcome;
 use i_slint_renderer_skia::{SkiaRenderer, SkiaSharedContext, Surface};
@@ -22,6 +23,13 @@ mod mood;
 #[allow(dead_code)]
 #[path = "../../../android/src/wave_gl.rs"]
 mod wave_gl;
+#[allow(dead_code)]
+#[path = "../../../android/src/look.rs"]
+mod look;
+/// What look.rs asks the phone for.
+mod sys {
+    pub fn wallpaper_tones() -> Option<[u32; crate::look::TONES.len()]> { None }
+}
 
 const SCALE: f32 = 1.3125;
 /// Skia's software rasterizer smooths an edge a little differently when it draws only a part of it.
@@ -287,7 +295,7 @@ impl Script {
             11 | 12 => { let v = r.unit(); (format!("progress {v}"), Box::new(move |a, _| { a.global::<Now>().set_progress(v); a.global::<Now>().set_position_text(format!("{}:07", (v * 9.) as i32).into()); })) }
             13 => { let (t, u) = (word(r), word(r)); (format!("title {t}"), Box::new(move |a, _| { let n = a.global::<Now>(); n.set_has_track(true); n.set_title(t.clone()); n.set_artists(u.clone()); })) }
             14 => ("cover".into(), Box::new(move |a, _| { a.global::<Now>().set_cover(pic.clone()); a.global::<Now>().set_cover_big(pic.clone()); })),
-            15 => { let v = r.flag(); (format!("playing {v}"), Box::new(move |a, _| a.global::<Now>().set_playing(v))) }
+            15 => { let v = r.flag(); let ready = r.below(4) > 0; (format!("playing {v}, ready {ready}"), Box::new(move |a, _| { a.global::<Now>().set_playing(v); a.global::<Now>().set_can_seek(ready); })) }
             16 => { let v = r.flag(); (format!("liked {v}"), Box::new(move |a, _| { a.global::<Now>().set_liked(v); a.global::<Pages>().set_here(v); })) }
             17 => { let t = if r.flag() { "Воспроизведение переведено на «Колонка»" } else { "" }; (format!("toast {t}"), Box::new(move |a, _| a.global::<Now>().set_toast(t.into()))) }
             18 => { let v = -r.unit() * 900.; (format!("scroll {v}"), Box::new(move |a, _| a.global::<Pages>().set_scroll(v))) }
@@ -321,6 +329,8 @@ fn clone_page(p: &PPage) -> PPage {
 fn prepare(app: &App, pics: &[Image]) {
     app.set_logged_in(true);
     app.set_started(true);
+    look::apply(app, false);
+    look::draw_wave(app);
     let icon = slint::Image::load_from_svg_data(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 4h16v16H4z M8 8l8 4-8 4z" fill="black" fill-rule="evenodd"/></svg>"#).unwrap();
     let mut icons = app.get_icons();
     (icons.play, icons.pause, icons.like, icons.liked, icons.tab_concerts, icons.download) = (icon.clone(), icon.clone(), icon.clone(), icon.clone(), icon.clone(), icon.clone());
@@ -438,7 +448,70 @@ fn bench_wave() {
     }
 }
 
+/// The same for the open player: `partial-check bench-player`, with GL=1 NO_READ=1.
+fn bench_player() {
+    let pics: Vec<_> = (0..8).map(|n| picture_of(n, 325)).collect();
+    for (name, pace, playing) in [("paused", 1, false), ("still", 0, true), ("30 a second", 1, true), ("60 a second", 2, true)] {
+        let (app, adapter) = window(true, PhysicalSize::new(1080, 2400));
+        i_slint_renderer_skia::set_underlay_query(|| i_slint_renderer_skia::Underlay::None);
+        prepare(&app, &pics);
+        app.global::<Prof>().set_wave_pace(pace);
+        open_player(&app, &adapter);
+        app.global::<Now>().set_playing(playing);
+        pass(&adapter, 600);
+        let (mut each, mut frames) = (Vec::new(), 0);
+        for i in 0..1200 {
+            // A screen of 120 Hz, the track is asked for its place five times a second.
+            NOW.set(NOW.get() + Duration::from_micros(8333));
+            slint::platform::update_timers_and_animations();
+            if i % 24 == 0 { app.global::<Now>().set_progress(0.5 + i as f32 / 24_000.); }
+            if !adapter.dirty.take() { continue; }
+            frames += 1;
+            let before = adapter.state.borrow().spent;
+            let _ = adapter.renderer.render().unwrap();
+            each.push((adapter.state.borrow().spent - before).as_secs_f64() * 1e3);
+        }
+        let all: f64 = each.iter().sum();
+        each.sort_by(f64::total_cmp);
+        println!("seek bar {name:12} {:.3} ms a frame, slowest 5% {:.3} ms, {frames} frames in 10 s, {:.2}% of a core", each[each.len() / 2], each[each.len() * 95 / 100], all / 100.);
+    }
+}
+
+/// Time goes on by `ms`, frame after frame.
+fn pass(adapter: &Adapter, ms: u64) {
+    for _ in 0..ms.div_ceil(8) {
+        NOW.set(NOW.get() + Duration::from_millis(8));
+        slint::platform::update_timers_and_animations();
+        if adapter.dirty.take() || adapter.window.has_active_animations() { let _ = adapter.renderer.render().unwrap(); }
+    }
+}
+
+fn tap(adapter: &Adapter, position: LogicalPosition) {
+    adapter.window.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+    pass(adapter, 150);
+    adapter.window.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+    adapter.window.dispatch_event(WindowEvent::PointerExited);
+}
+
+/// A track plays, and its strip below a page is tapped.
+fn open_player(app: &App, adapter: &Adapter) {
+    let now = app.global::<Now>();
+    now.set_has_track(true); now.set_title("Трек".into()); now.set_artists("Группа".into());
+    now.set_playing(true); now.set_can_seek(true); now.set_progress(0.6);
+    app.global::<Pages>().set_shown(true);
+    pass(adapter, 50);
+    let size = adapter.size.to_logical(SCALE);
+    let above = if size.width >= 600. { 0. } else { 72. };
+    tap(adapter, LogicalPosition::new(size.width / 2., size.height - above - 40.));
+    pass(adapter, 900);
+    assert!(app.get_player_open());
+}
+
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("bench-player") {
+        slint::platform::set_platform(Box::new(Host)).unwrap();
+        return bench_player();
+    }
     if std::env::args().nth(1).as_deref() == Some("bench-wave") {
         slint::platform::set_platform(Box::new(Host)).unwrap();
         return bench_wave();
