@@ -15,11 +15,15 @@ struct Phone {
 
 static PHONE: OnceLock<Phone> = OnceLock::new();
 static FILES: OnceLock<PathBuf> = OnceLock::new();
+static SCALE: OnceLock<f32> = OnceLock::new();
 
 /// Звать, пока окно живо: сразу в начале `android_main`.
 pub fn init(app: &AndroidApp) {
     if let Some(files) = app.internal_data_path() {
         let _ = FILES.set(files);
+    }
+    if let Some(dpi) = app.config().density() {
+        let _ = SCALE.set(dpi as f32 / 160.0);
     }
     let hold = || -> jni::errors::Result<Phone> {
         // SAFETY: `android_main` только начался, окно и оба его указателя ещё живы.
@@ -31,6 +35,11 @@ pub fn init(app: &AndroidApp) {
         Ok(phone) => drop(PHONE.set(phone)),
         Err(e) => yamusic_core::config::log(format!("Java недоступна: {e}")),
     }
+}
+
+/// Пикселей экрана в одном dp при запуске, как их считает Slint.
+pub fn start_scale() -> f32 {
+    SCALE.get().copied().unwrap_or(1.0)
 }
 
 fn files_dir() -> PathBuf {

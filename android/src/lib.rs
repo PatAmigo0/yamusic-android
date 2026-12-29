@@ -216,6 +216,9 @@ fn run() -> Result<(), slint::PlatformError> {
             logout(&ui, &p);
         });
     }
+    // Slint узнаёт масштаб вместе с окном, а обложки с диска просят раньше: без него они мутные.
+    // Шрифты уже подключены: от смены масштаба Slint заодно забывает раскладку без них.
+    ui.window().dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: sys::start_scale() });
     let cfg = Config::load();
     api::QUALITY.store(cfg.quality, std::sync::atomic::Ordering::Relaxed);
     ui.global::<Now>().set_quality(quality_index(cfg.quality));
