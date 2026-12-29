@@ -14,6 +14,8 @@ export struct PCard {
     explicit: bool,
     bg: color,
     fg: color,
+    // Картинки нет и не будет: карточка из одного цвета.
+    plate: bool,
     month: string,
     day: string,
     weekday: string,
@@ -209,6 +211,15 @@ component CardsRow inherits Flickable {
             height: root.size;
             radius: c.round || root.round ? root.size / 2 : 20px;
             source: c.cover;
+            if c.plate: Rectangle {
+                background: @linear-gradient(160deg, c.bg.brighter(0.2) 0%, c.bg 45%, c.bg.darker(0.35) 100%);
+                Image {
+                    width: 44px;
+                    height: 44px;
+                    source: Now.icons.play-small;
+                    colorize: c.fg;
+                }
+            }
         }
         Text {
             y: root.size + 8px;
@@ -1108,13 +1119,17 @@ component BlockView inherits Rectangle {
                 source: c.cover;
                 image-fit: cover;
             }
+            // Фон бывает почти белым, а цвет надписи с сервера подобран не под него.
+            Rectangle {
+                background: @linear-gradient(90deg, #00000026 0%, #00000085 30%, #00000085 70%, #00000026 100%);
+            }
             VerticalLayout {
                 padding-left: 16px;
                 padding-right: 16px;
                 alignment: center;
                 Text {
                     text: c.subtitle;
-                    color: c.fg.transparentize(0.2);
+                    color: #ffffffcc;
                     font-size: 15px;
                     horizontal-alignment: center;
                     overflow: elide;
@@ -1127,11 +1142,11 @@ component BlockView inherits Rectangle {
                         width: 16px;
                         height: 16px;
                         source: root.icons.play-small;
-                        colorize: c.fg;
+                        colorize: #fff;
                     }
                     Text {
                         text: c.title;
-                        color: c.fg;
+                        color: #fff;
                         font-size: 20px;
                         font-weight: 700;
                         overflow: elide;
@@ -1682,6 +1697,9 @@ export component PageView inherits Rectangle {
     property <PPage> page: Pages.page;
     property <length> bar-y: T.bar;
     property <length> bar-h: 56px;
+    // Какой блок сейчас под шапкой. По прокрутке не узнать: список считает её по средней высоте строк.
+    property <length> bar-line: root.bar-y + root.bar-h + 40px;
+    property <int> under-bar;
     TouchArea { }
 
     list := ListView {
@@ -1690,6 +1708,12 @@ export component PageView inherits Rectangle {
         content-y <=> Pages.scroll;
         mouse-drag-pan-enabled: true;
         for b[i] in root.page.blocks: Rectangle {
+            property <length> top-edge: self.y + list.content-y;
+            changed top-edge => {
+                if self.top-edge <= root.bar-line && self.top-edge + self.height > root.bar-line {
+                    root.under-bar = i;
+                }
+            }
             height: blk.height + (i == root.page.blocks.length - 1 ? root.bottom : 0);
             blk := BlockView {
                 x: (parent.width - self.width) / 2;
@@ -1741,7 +1765,7 @@ export component PageView inherits Rectangle {
     property <length> head-h: root.page.blocks.length > 0 && root.page.blocks[0].kind == K.album-head ? 532px : root.artist-h;
     changed solid => { Pages.over-photo = !root.solid; }
     init => { Pages.over-photo = !root.solid; }
-    property <bool> solid: !root.page.overlay || -list.content-y > root.head-h - root.bar-y - root.bar-h - 40px;
+    property <bool> solid: !root.page.overlay || (list.content-y < 0 && (root.under-bar > 0 || -list.content-y > root.head-h - root.bar-line));
     Rectangle {
         y: 0;
         height: root.bar-y + root.bar-h;

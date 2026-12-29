@@ -25,6 +25,9 @@ pub fn pic(uri: &str, size: u32) -> String {
     } else if uri.contains("/get-music-feed-promotion/") {
         // У промо-картинок есть только 400x400 и 800x800 (`PromotionsCard`: size 400, srcset 2x).
         if size <= 400 { 400 } else { 800 }
+    } else if uri.contains("/get-afishanew/") {
+        // Афиша концертов: у размеров 50 и 200 картинка не квадратная, 300 и 1000 нет вовсе.
+        [100, 400, 500, 600, 700, 800].into_iter().find(|&s| s >= size).unwrap_or(800)
     } else {
         [50, 100, 200, 300, 400, 600, 1000].into_iter().find(|&s| s >= size).unwrap_or(1000)
     };
@@ -1217,6 +1220,8 @@ mod tests {
     #[test]
     fn pic_size() {
         assert_eq!(pic("avatars.yandex.net/a/%%", 200), "https://avatars.yandex.net/a/200x200");
+        let concert = |size| pic("https://avatars.mds.yandex.net/get-afishanew/1/a/%%", size);
+        assert!(concert(200).ends_with("/400x400") && concert(650).ends_with("/700x700") && concert(1000).ends_with("/800x800"));
         let promo = "avatars.yandex.net/get-music-feed-promotion/1/a-landing.image/%%";
         assert_eq!(pic(promo, 356), "https://avatars.yandex.net/get-music-feed-promotion/1/a-landing.image/400x400");
         assert_eq!(pic(promo, 445), "https://avatars.yandex.net/get-music-feed-promotion/1/a-landing.image/800x800");

@@ -81,6 +81,19 @@ fn luminance(rgb: [u8; 3]) -> f32 {
     0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2])
 }
 
+/// Контраст по WCAG.
+fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
+    let (a, b) = (luminance(a) + 0.05, luminance(b) + 0.05);
+    a.max(b) / a.min(b)
+}
+
+/// Чем рисовать на `fill`: цветом `ink` с сервера, а если его там не видно, белым или чёрным.
+pub fn ink_on(fill: [u8; 3], ink: [u8; 3]) -> Color {
+    let plain = if contrast([255; 3], fill) >= contrast([0; 3], fill) { [255; 3] } else { [0; 3] };
+    let [r, g, b] = if contrast(ink, fill) >= 3.0 { ink } else { plain };
+    Color::from_rgb_u8(r, g, b)
+}
+
 /// Цвет обложки под белым текстом: светлые затемняются, пока текст не станет читаться.
 pub fn under_white(rgb: [u8; 3]) -> Color {
     dimmed(rgb, 0.18)
@@ -140,10 +153,15 @@ fn yellow() -> (Palette, Palette) {
 mod tests {
     use super::*;
 
-    /// Контраст по WCAG.
     fn contrast(a: Color, b: Color) -> f32 {
-        let light = |c: Color| luminance([c.red(), c.green(), c.blue()]) + 0.05;
-        light(a).max(light(b)) / light(a).min(light(b))
+        super::contrast([a.red(), a.green(), a.blue()], [b.red(), b.green(), b.blue()])
+    }
+
+    #[test]
+    fn ink_from_the_server_stays_only_where_it_is_seen() {
+        assert_eq!(ink_on([20, 20, 40], [250, 230, 120]), Color::from_rgb_u8(250, 230, 120));
+        assert_eq!(ink_on([145, 143, 180], [190, 180, 250]), Color::from_rgb_u8(0, 0, 0));
+        assert_eq!(ink_on([60, 20, 90], [80, 40, 120]), Color::from_rgb_u8(255, 255, 255));
     }
 
     #[test]
