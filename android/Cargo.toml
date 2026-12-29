@@ -37,6 +37,7 @@ slint-build = "~1.19"
 i-slint-core = { path = "../vendor/i-slint-core" }
 i-slint-compiler = { path = "../vendor/i-slint-compiler" }
 i-slint-renderer-skia = { path = "../vendor/i-slint-renderer-skia" }
+zune-jpeg = { path = "../vendor/zune-jpeg" }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(pgo_train)'] }

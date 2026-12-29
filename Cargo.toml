@@ -3,3 +3,7 @@
 resolver = "2"
 members = ["crates/core"]
 exclude = ["android", "vendor", "tools"]
+
+# Быстрее разбирает обложки (vendor/README.md).
+[patch.crates-io]
+zune-jpeg = { path = "vendor/zune-jpeg" }

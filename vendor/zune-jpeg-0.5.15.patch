@@ -1,0 +1,48 @@
+--- zune-jpeg/src/bitstream.rs
++++ zune-jpeg/src/bitstream.rs
+@@ -99,7 +99,8 @@
+             );
+         }
+         if code_length> i32::from(($stream).bits_left){
+-            return Err(DecodeErrors::Format(format!("Code length {code_length}  more than bits left {}",($stream).bits_left)))
++            let left = ($stream).bits_left;
++            return Err(DecodeErrors::Format(format!("Code length {code_length}  more than bits left {left}")))
+         }
+         // drop bits read
+         ($stream).drop_bits(code_length as u8);
+@@ -109,6 +110,7 @@
+ /// A `BitStream` struct, a bit by bit reader with super powers
+ ///
+ #[rustfmt::skip]
++#[derive(Clone, Copy)]
+ pub(crate) struct BitStream {
+     /// A MSB type buffer that is used for some certain operations
+     pub buffer:              u64,
+@@ -379,6 +381,27 @@
+         &mut self, reader: &mut ZReader<T>, dc_table: &HuffmanTable, ac_table: &HuffmanTable,
+         qt_table: &[i32; DCT_BLOCK], block: &mut [i32; 64], dc_prediction: &mut i32
+     ) -> Result<u16, DecodeErrors>
++    where
++        T: ZByteReaderTrait
++    {
++        // The state of the stream stays in registers: through `&mut self` every symbol would store
++        // it and load it back before the next one can start.
++        let mut stream = *self;
++        let result = stream.decode_mcu_block_in_registers(reader, dc_table, ac_table, qt_table, block, dc_prediction);
++        *self = stream;
++        result
++    }
++
++    #[allow(
++        clippy::many_single_char_names,
++        clippy::cast_possible_truncation,
++        clippy::cast_sign_loss
++    )]
++    #[inline(always)]
++    fn decode_mcu_block_in_registers<T>(
++        &mut self, reader: &mut ZReader<T>, dc_table: &HuffmanTable, ac_table: &HuffmanTable,
++        qt_table: &[i32; DCT_BLOCK], block: &mut [i32; 64], dc_prediction: &mut i32
++    ) -> Result<u16, DecodeErrors>
+     where
+         T: ZByteReaderTrait
+     {
