@@ -246,6 +246,8 @@ fn login_retries_after_network_error() {
     e.handle(Msg::Account(0, Err("сеть: connection refused".into())));
     assert_eq!(e.sh().status, Status::Connecting);
     assert_eq!(e.account_retry.tries(), 2);
+    e.handle(Msg::Account(0, Err("HTTP 200 OK: <html>".into())));
+    assert!(e.api.is_some() && e.account_retry.due().is_some());
     e.handle(Msg::Account(0, Err("нет доступа (HTTP 401) — токен не подошёл или истёк.".into())));
     assert!(e.account_retry.due().is_none() && e.api.is_none());
     assert_eq!(account_pause(0), Duration::from_secs(2));

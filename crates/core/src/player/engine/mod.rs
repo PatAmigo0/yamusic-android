@@ -535,7 +535,8 @@ impl Engine {
                         });
                     }
                 }
-                Err(e) if e.starts_with("сеть") && self.api.is_some() => {
+                // Без ответа о токене он ещё хорош: публичный Wi-Fi и сбой сервера проходят.
+                Err(e) if !crate::api::is_auth_error(&e) && self.api.is_some() => {
                     log(format!("account: {e}"));
                     self.account_retry.schedule(account_pause);
                     self.sh().status = if self.account_retry.tries() == 1 { Status::Failed(e) } else { Status::Connecting };

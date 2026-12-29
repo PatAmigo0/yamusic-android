@@ -162,6 +162,7 @@ impl Engine {
 
     pub(super) fn lose_ynison(&mut self) {
         self.ynison.reset();
+        self.sh().handed_over += 1;
         if !self.paused {
             self.pause();
         }

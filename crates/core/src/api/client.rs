@@ -263,10 +263,24 @@ pub fn is_network_error(err: &str) -> bool {
     err.starts_with("сеть")
 }
 
+/// Чужая страница с кодом 200: так отвечает публичный Wi-Fi, пока в нём не вошли.
+fn is_portal(err: &str) -> bool {
+    err.starts_with("HTTP 200")
+}
+
+/// Отказ временный: тот же запрос чуть позже может пройти.
+pub fn is_temporary(err: &str) -> bool {
+    is_network_error(err) || is_auth_error(err) || is_portal(err) || ["HTTP 5", "HTTP 429"].iter().any(|code| err.starts_with(code))
+}
+
 /// Ошибка словами для экрана: адреса запросов и коды сокетов остаются в журнале.
 pub fn for_screen(err: &str) -> &str {
     if is_network_error(err) || err.starts_with("ynison:") {
         "нет связи с сервером"
+    } else if is_portal(err) {
+        "Wi-Fi просит войти в сеть"
+    } else if is_temporary(err) && !is_auth_error(err) {
+        "сервер сейчас не отвечает"
     } else {
         err
     }
@@ -541,6 +555,8 @@ impl Api {
                     return Ok(StreamUrl { url, format: "FLAC".into(), again: Again::File { quality: "lossless", codec } });
                 }
                 Ok(_) => {}
+                // Мигнула сеть: MP3 вместо FLAC играл бы весь трек.
+                Err(e) if is_network_error(&e) => return Err(e),
                 Err(e) => crate::config::log(format!("flac {track_id}: {e}")),
             }
         }
@@ -745,6 +761,12 @@ mod tests {
         assert!(is_auth_error("Яндекс не узнал токен — нужно войти заново"));
         assert!(!is_auth_error("нет доступа (HTTP 403 Forbidden): private"));
         assert!(!is_auth_error("сеть: connection reset"));
+        for passing in ["сеть: обрыв", "HTTP 200 OK: <html>", "HTTP 502 Bad Gateway: <html>", "HTTP 429 Too Many Requests: ", "нет доступа (HTTP 401 Unauthorized)"] {
+            assert!(super::is_temporary(passing), "{passing}");
+        }
+        for lasting in ["HTTP 404 Not Found: not-found", "ответа нет на диске", "нет доступа (HTTP 403 Forbidden): "] {
+            assert!(!super::is_temporary(lasting), "{lasting}");
+        }
     }
 
     #[test]
