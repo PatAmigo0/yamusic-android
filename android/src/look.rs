@@ -1,5 +1,6 @@
 //! Палитра окна: из обоев телефона, а где их цветов нет, из жёлтого.
 
+use crate::pulse::{self, Beat};
 use crate::{sys, App, Palette, T};
 use slint::{Color, ComponentHandle};
 
@@ -31,6 +32,21 @@ pub fn draw_wave(ui: &App) {
     t.set_wave_strip(slint::Image::load_from_svg_data(svg.as_bytes()).unwrap_or_default());
     t.set_wave_width(WIDTH as f32);
     t.set_wave_step(STEP as f32);
+}
+
+/// Волна на полосе бежит: один гребень в секунду.
+pub fn run_wave(ui: &App) {
+    // Чаще 60 раз в секунду такой мелочи не нужно и на быстром экране.
+    let pace = |setting: i32| pulse::pace(setting.min(2));
+    ui.on_line_pace_changed(move |setting| pulse::every(Beat::Line, pace(setting)));
+    let weak = ui.as_weak();
+    pulse::on(Beat::Line, move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let Some(every) = pace(ui.get_line_pace()) else { return };
+        let t = ui.global::<T>();
+        let step = t.get_wave_step();
+        t.set_wave_phase((t.get_wave_phase() + step * every.as_secs_f32()) % step);
+    });
 }
 
 /// Какие цвета системы нужны палитре: имя ряда и тон в нём.

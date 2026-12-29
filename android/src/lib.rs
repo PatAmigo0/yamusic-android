@@ -14,6 +14,7 @@ mod original;
 mod pages;
 mod player_ui;
 mod profile;
+mod pulse;
 mod session;
 mod sys;
 mod vector;
@@ -22,6 +23,7 @@ mod wave_gl;
 use branding::*;
 use covers::Images;
 use player_ui::*;
+use pulse::Beat;
 use session::*;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::cell::{Cell, RefCell};
@@ -75,8 +77,6 @@ thread_local! {
     static IMAGES: Images = Images::new();
     /// Когда убрать сообщение; новое сообщение начинает отсчёт заново.
     static TOAST: slint::Timer = slint::Timer::default();
-    /// Опрос плеера: позиция трека меняется и без событий.
-    static POLL: slint::Timer = slint::Timer::default();
     /// Открыта ли очередь: обложки нужны только тогда.
     static QUEUE_OPEN: Cell<bool> = const { Cell::new(false) };
     /// Последняя ошибка плеера, о которой уже сказали.
@@ -87,7 +87,7 @@ thread_local! {
 
 /// Открыт плеер: ползунок и строка песни идут плавно.
 const POLL_PLAYER: Duration = Duration::from_millis(200);
-/// В остальных местах от опроса зависят тонкая полоска трека и таймер сна. Каждый шаг рисует весь экран заново.
+/// В остальных местах от опроса зависят тонкая полоска трека и таймер сна.
 const POLL_SLOW: Duration = Duration::from_secs(1);
 
 #[no_mangle]
@@ -132,6 +132,12 @@ fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
     match event {
         PollEvent::Main(MainEvent::Start) => set_hidden(false),
         PollEvent::Main(MainEvent::Stop) => set_hidden(true),
+        // Экономию заряда включают из шторки: окно при этом не прячется, а только теряет фокус.
+        PollEvent::Main(MainEvent::GainedFocus) => {
+            if let Some(ui) = UI.get().and_then(|w| w.upgrade()) {
+                ui.set_saving(sys::is_power_save());
+            }
+        }
         PollEvent::Main(MainEvent::ConfigChanged { .. }) => {
             if let Some(ui) = UI.get().and_then(|w| w.upgrade()) {
                 profile::apply_theme(&ui);
@@ -314,8 +320,10 @@ fn run() -> Result<(), slint::PlatformError> {
         }
     };
     ui.on_refresh(refresh.clone());
+    pulse::on(Beat::Place, refresh);
+    pulse::every(Beat::Place, Some(POLL_SLOW));
+    look::run_wave(&ui);
     ui.on_light_bars_changed(sys::set_light_bars);
-    POLL.with(|t| t.start(slint::TimerMode::Repeated, POLL_SLOW, refresh));
 
     ui.run()
 }

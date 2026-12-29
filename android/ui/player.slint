@@ -78,8 +78,8 @@ export component Player inherits Rectangle {
     property <color> ink: T.ink(Now.bg);
     property <color> soft: #ffffff24;
     in property <length> bottom-inset;
-    // Движение волны из настроек; 0, когда окна не видно.
-    in property <int> wave-pace;
+    // Волна на полосе видна и не стоит.
+    out property <bool> line-waves: root.seek-seen && seek-bar.waves;
     // Насколько плеер утянули вниз и тянут ли сейчас.
     in property <length> drag;
     in property <bool> dragging;
@@ -321,15 +321,13 @@ export component Player inherits Rectangle {
                 }
 
                 // Перемотка: сыгранное волной, время по краям.
-                WaveSeek {
+                seek-bar := WaveSeek {
                     x: root.side;
                     y: 86px;
                     width: controls.width - 2 * root.side;
                     progress: Now.progress;
                     enabled: Now.can-seek;
                     moving: Now.playing && !Now.loading;
-                    // На десятую часть раньше срока: опоздавший шаг пропускал бы такт экрана.
-                    pace: !root.seek-seen || root.wave-pace == 0 ? 0ms : root.wave-pace == 1 ? 30ms : 15ms;
                     ink: root.tint;
                     seek(at) => { Now.seek(at); }
                 }

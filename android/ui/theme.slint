@@ -37,6 +37,8 @@ export global T {
     in property <image> wave-strip;
     in property <length> wave-width;
     in property <length> wave-step;
+    // Сдвиг в пределах одного гребня: дальше картинка повторяется. Двигает pulse.rs.
+    in-out property <length> wave-phase;
 
     out property <color> bg: root.c.bg;
     out property <color> fg: root.c.fg;

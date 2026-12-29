@@ -21,6 +21,9 @@ slint::include_modules!();
 #[path = "../../../android/src/mood.rs"]
 mod mood;
 #[allow(dead_code)]
+#[path = "../../../android/src/pulse.rs"]
+mod pulse;
+#[allow(dead_code)]
 #[path = "../../../android/src/wave_gl.rs"]
 mod wave_gl;
 #[allow(dead_code)]
@@ -331,6 +334,7 @@ fn prepare(app: &App, pics: &[Image]) {
     app.set_started(true);
     look::apply(app, false);
     look::draw_wave(app);
+    look::run_wave(app);
     let icon = slint::Image::load_from_svg_data(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 4h16v16H4z M8 8l8 4-8 4z" fill="black" fill-rule="evenodd"/></svg>"#).unwrap();
     let mut icons = app.get_icons();
     (icons.play, icons.pause, icons.like, icons.liked, icons.tab_concerts, icons.download) = (icon.clone(), icon.clone(), icon.clone(), icon.clone(), icon.clone(), icon.clone());

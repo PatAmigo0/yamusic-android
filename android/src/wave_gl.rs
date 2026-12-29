@@ -6,12 +6,13 @@
 
 use yamusic_core::api::Mood;
 use crate::mood::{self, Palette};
+use crate::pulse::{self, Beat};
 use glow::HasContext;
 use i_slint_renderer_skia::Underlay;
 use slint::ComponentHandle;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use yamusic_core::config::log;
 
 /// Во сколько раз текстура волны меньше экрана по каждой стороне.
@@ -44,28 +45,6 @@ impl Scene {
     /// До какой доли высоты экрана, считая сверху, что-то движется.
     fn bottom(&self) -> f32 {
         self.reach.map_or(1.0, |reach| (0.5 + SCENE_OFFSET_Y + reach).min(1.0))
-    }
-}
-
-/// Как часто пятно сдвигается.
-#[derive(Clone, Copy, PartialEq, Default)]
-enum Pace {
-    #[default]
-    Still,
-    PerSecond(u32),
-    /// С каждым кадром экрана.
-    Screen,
-}
-
-impl Pace {
-    /// По номеру из настроек.
-    fn of(setting: i32) -> Pace {
-        match setting {
-            1 => Pace::PerSecond(30),
-            2 => Pace::PerSecond(60),
-            3 => Pace::Screen,
-            _ => Pace::Still,
-        }
     }
 }
 
@@ -573,30 +552,18 @@ unsafe fn make_target(gl: &glow::Context, width: i32, height: i32) -> Result<Tar
 /// Когда пятну пора сдвинуться.
 #[derive(Default)]
 struct Motion {
-    pace: Cell<Pace>,
     /// Следующий кадр сдвигает пятно.
     due: Cell<bool>,
-    timer: slint::Timer,
+    /// С каждым кадром экрана.
+    each_frame: Cell<bool>,
 }
 
 impl Motion {
-    fn set(self: &Rc<Self>, ui: &crate::App, pace: Pace) {
-        if self.pace.replace(pace) == pace {
-            return;
-        }
-        self.timer.stop();
-        self.due.set(pace != Pace::Still);
+    fn set(&self, ui: &crate::App, setting: i32) {
+        self.each_frame.set(setting == 3);
+        self.due.set(setting > 0);
+        pulse::every(Beat::Wave, pulse::pace(setting));
         ui.window().request_redraw();
-        let Pace::PerSecond(frames) = pace else { return };
-        let (weak, motion) = (ui.as_weak(), Rc::downgrade(self));
-        // Чуть раньше срока: кадр всё равно ждёт экран, а опоздавший пропускал бы целый его такт.
-        let period = Duration::from_secs(1) / frames * 9 / 10;
-        self.timer.start(slint::TimerMode::Repeated, period, move || {
-            if let Some((ui, motion)) = weak.upgrade().zip(motion.upgrade()) {
-                motion.due.set(true);
-                ui.window().request_redraw();
-            }
-        });
     }
 }
 
@@ -611,7 +578,14 @@ pub fn install_wave(ui: &crate::App, scene: Rc<Scene>, wave: Rc<RefCell<Option<W
     let (weak, moves) = (ui.as_weak(), motion.clone());
     ui.on_wave_pace_changed(move |setting| {
         if let Some(ui) = weak.upgrade() {
-            moves.set(&ui, Pace::of(setting));
+            moves.set(&ui, setting);
+        }
+    });
+    let (weak, moves) = (ui.as_weak(), motion.clone());
+    pulse::on(Beat::Wave, move || {
+        if let Some(ui) = weak.upgrade() {
+            moves.due.set(true);
+            ui.window().request_redraw();
         }
     });
 
@@ -651,7 +625,7 @@ pub fn install_wave(ui: &crate::App, scene: Rc<Scene>, wave: Rc<RefCell<Option<W
                 let region = i_slint_renderer_skia::underlay_region();
                 // SAFETY: в этом состоянии контекст GL окна текущий.
                 unsafe { w.draw(place(&ui), &region, motion.due.take()) };
-                let each_frame = motion.pace.get() == Pace::Screen;
+                let each_frame = motion.each_frame.get();
                 motion.due.set(each_frame);
                 if w.unfinished() || each_frame {
                     ui.window().request_redraw();

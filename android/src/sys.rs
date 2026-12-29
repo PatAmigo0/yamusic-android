@@ -69,6 +69,18 @@ pub fn is_metered() -> bool {
     .unwrap_or(true)
 }
 
+/// Включена ли экономия заряда.
+pub fn is_power_save() -> bool {
+    with_env(|env, activity| {
+        let service = env.new_string("power")?;
+        let manager = env
+            .call_method(activity, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[JValue::Object(&service)])?
+            .l()?;
+        env.call_method(&manager, "isPowerSaveMode", "()Z", &[])?.z()
+    })
+    .unwrap_or(false)
+}
+
 /// Частота, на которой микширует выход телефона (`PROPERTY_OUTPUT_SAMPLE_RATE`).
 /// На большинстве аппаратов это 48 кГц, не 44,1.
 pub fn output_sample_rate() -> Option<u32> {

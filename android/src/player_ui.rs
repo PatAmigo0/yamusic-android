@@ -234,17 +234,7 @@ pub(super) fn set_pace(playing: bool, sleeping: bool, player_open: bool) {
         (false, true, _) | (_, _, true) => Some(POLL_SLOW),
         _ => None,
     };
-    POLL.with(|t| match every {
-        None => t.stop(),
-        Some(every) => {
-            if t.interval() != every {
-                t.set_interval(every);
-            }
-            if !t.running() {
-                t.restart();
-            }
-        }
-    });
+    pulse::every(Beat::Place, every);
 }
 
 pub(super) fn timer_text(sec: f32) -> String {

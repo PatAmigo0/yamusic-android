@@ -1,0 +1,154 @@
+//! Один таймер на всё, что повторяется: место трека, волна и линия проигрывания.
+//!
+//! Частое дело задаёт такт, редкие попадают на его удары: отдельного кадра они не просят.
+//! Пока повторять нечего, таймер стоит.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
+/// Что повторяется.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Beat {
+    /// Место трека, строка песни и таймер сна.
+    Place,
+    /// Пятно «Моей волны».
+    Wave,
+    /// Волна на полосе проигрывания.
+    Line,
+}
+
+const BEATS: [Beat; 3] = [Beat::Place, Beat::Wave, Beat::Line];
+
+/// Частота украшений по номеру из настроек: 0 стоят, 1 30 раз в секунду, 2 60, 3 с каждым кадром экрана.
+pub fn pace(setting: i32) -> Option<Duration> {
+    let frames = match setting {
+        1 => 30,
+        2 => 60,
+        _ => return None,
+    };
+    Some(Duration::from_secs(1) / frames)
+}
+
+/// Когда чему пора. Время считает своими ударами, часов не спрашивает.
+#[derive(Default)]
+struct Schedule {
+    /// Раз в сколько нужно каждое дело и сколько до него осталось.
+    jobs: [Option<(Duration, Duration)>; BEATS.len()],
+}
+
+impl Schedule {
+    fn period(&self) -> Option<Duration> {
+        self.jobs.iter().flatten().map(|(every, _)| *every).min()
+    }
+
+    fn set(&mut self, beat: Beat, every: Option<Duration>) {
+        let job = &mut self.jobs[beat as usize];
+        if job.map(|(old, _)| old) != every {
+            *job = every.map(|every| (every, every));
+        }
+    }
+
+    /// Прошёл такт: чьё время пришло. Дело, которому осталось меньше половины такта, не ждёт следующего.
+    fn strike(&mut self) -> Vec<Beat> {
+        let Some(period) = self.period() else { return Vec::new() };
+        let mut due = Vec::new();
+        for (beat, job) in BEATS.into_iter().zip(&mut self.jobs) {
+            let Some((every, left)) = job else { continue };
+            *left = left.saturating_sub(period);
+            if *left < period / 2 {
+                *left = *every;
+                due.push(beat);
+            }
+        }
+        due
+    }
+}
+
+#[derive(Default)]
+struct Pulse {
+    timer: slint::Timer,
+    schedule: RefCell<Schedule>,
+    runs: RefCell<Vec<(Beat, Rc<dyn Fn()>)>>,
+}
+
+thread_local! {
+    static PULSE: Pulse = Pulse::default();
+}
+
+/// Что делать, когда придёт время.
+pub fn on(beat: Beat, run: impl Fn() + 'static) {
+    PULSE.with(|p| p.runs.borrow_mut().push((beat, Rc::new(run))));
+}
+
+/// Повторять раз в `every`; `None`: больше не нужно. Можно звать и из самого дела.
+pub fn every(beat: Beat, every: Option<Duration>) {
+    PULSE.with(|p| {
+        let mut schedule = p.schedule.borrow_mut();
+        let before = schedule.period();
+        schedule.set(beat, every);
+        let period = schedule.period();
+        if period == before {
+            return;
+        }
+        drop(schedule);
+        let Some(period) = period else { return p.timer.stop() };
+        // Чуть раньше срока: кадр всё равно ждёт экран, а опоздавший пропускал бы целый его такт.
+        p.timer.start(slint::TimerMode::Repeated, period * 9 / 10, strike);
+    });
+}
+
+fn strike() {
+    PULSE.with(|p| {
+        let due = p.schedule.borrow_mut().strike();
+        // Дело вправе поменять расписание: ничего не держим взятым.
+        let runs: Vec<_> = p.runs.borrow().iter().filter(|(beat, _)| due.contains(beat)).map(|(_, run)| run.clone()).collect();
+        for run in runs {
+            run();
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ms(ms: u64) -> Option<Duration> {
+        Some(Duration::from_millis(ms))
+    }
+
+    #[test]
+    fn a_rare_job_rides_on_the_beats_of_a_frequent_one() {
+        let mut s = Schedule::default();
+        s.set(Beat::Place, ms(200));
+        s.set(Beat::Line, ms(33));
+        assert_eq!(s.period(), ms(33));
+        let strikes: Vec<_> = (0..60).map(|_| s.strike()).collect();
+        assert!(strikes.iter().all(|due| due.contains(&Beat::Line)));
+        let places: Vec<_> = strikes.iter().enumerate().filter(|(_, due)| due.contains(&Beat::Place)).map(|(i, _)| i).collect();
+        // Раз в шесть ударов по 33 мс: 198 мс.
+        assert_eq!(places, (5..60).step_by(6).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn the_beat_slows_down_and_stops_with_the_last_job() {
+        let mut s = Schedule::default();
+        s.set(Beat::Place, ms(1000));
+        s.set(Beat::Wave, ms(33));
+        s.set(Beat::Wave, None);
+        assert_eq!(s.period(), ms(1000));
+        assert_eq!(s.strike(), [Beat::Place]);
+        s.set(Beat::Place, None);
+        assert_eq!((s.period(), s.strike().len()), (None, 0));
+    }
+
+    #[test]
+    fn asking_for_the_same_again_does_not_put_a_job_off() {
+        let mut s = Schedule::default();
+        s.set(Beat::Line, ms(100));
+        s.set(Beat::Place, ms(200));
+        assert_eq!(s.strike(), [Beat::Line]);
+        s.set(Beat::Place, ms(200));
+        assert_eq!(s.strike(), [Beat::Place, Beat::Line]);
+    }
+}
