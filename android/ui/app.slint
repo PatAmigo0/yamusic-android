@@ -796,7 +796,14 @@ export component App inherits EdgeSwipeGuard {
         height: max(48px, toast-text.preferred-height + 24px);
         border-radius: 20px;
         background: T.dark ? #e6e1e5 : #322f35;
-        TouchArea { clicked => { Now.toast = ""; } }
+        TouchArea {
+            clicked => {
+                if Now.toast-opens-update {
+                    Prof.link("update");
+                }
+                Now.toast = "";
+            }
+        }
         toast-text := Text {
             x: 16px;
             width: parent.width - 32px;

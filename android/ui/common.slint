@@ -137,6 +137,8 @@ export global Now {
     callback share();
     callback download();
     in-out property <string> toast;
+    // По нажатию откроется страница новой версии.
+    in property <bool> toast-opens-update;
     callback trailer();
     callback play-similar(int);
     callback add-to-playlist(int);

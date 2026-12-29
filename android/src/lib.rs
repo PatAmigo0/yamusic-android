@@ -40,17 +40,29 @@ slint::include_modules!();
 static UI: std::sync::OnceLock<slint::Weak<App>> = std::sync::OnceLock::new();
 
 const TOAST_TIME: Duration = Duration::from_secs(3);
+/// Сообщение, на которое ещё нужно успеть нажать.
+const TOAST_LINK_TIME: Duration = Duration::from_secs(10);
 
 /// Короткое сообщение над мини-плеером, с любого потока.
 pub fn toast(text: impl Into<String>) {
-    let text = text.into();
+    show_toast(text.into(), false);
+}
+
+/// Вышла новая версия: нажатие открывает её страницу.
+fn toast_update(version: &str) {
+    show_toast(format!("Вышла версия {version}. Нажмите, чтобы скачать"), true);
+}
+
+fn show_toast(text: String, opens_update: bool) {
     let Some(weak) = UI.get().cloned() else { return };
     let _ = slint::invoke_from_event_loop(move || {
         let Some(ui) = weak.upgrade() else { return };
         ui.global::<Now>().set_toast(text.into());
+        ui.global::<Now>().set_toast_opens_update(opens_update);
         let weak = ui.as_weak();
+        let time = if opens_update { TOAST_LINK_TIME } else { TOAST_TIME };
         TOAST.with(|t| {
-            t.start(slint::TimerMode::SingleShot, TOAST_TIME, move || {
+            t.start(slint::TimerMode::SingleShot, time, move || {
                 if let Some(ui) = weak.upgrade() {
                     ui.global::<Now>().set_toast("".into());
                 }

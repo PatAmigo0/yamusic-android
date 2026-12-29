@@ -300,8 +300,12 @@ fn check_updates(ui: &App) {
         Ok(Some(r)) => {
             let _ = slint::invoke_from_event_loop(move || {
                 RELEASE_PAGE.with(|p| *p.borrow_mut() = r.page);
-                if let Some(ui) = weak.upgrade() {
-                    ui.global::<Prof>().set_update(r.version.into());
+                let Some(ui) = weak.upgrade() else { return };
+                ui.global::<Prof>().set_update(r.version.as_str().into());
+                // Один раз на версию: дальше о ней напоминают настройки.
+                if Config::load().told_update != r.version {
+                    crate::toast_update(&r.version);
+                    Config::update(|c| c.told_update = r.version);
                 }
             });
         }

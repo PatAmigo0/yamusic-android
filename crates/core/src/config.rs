@@ -66,6 +66,8 @@ pub struct Config {
     pub hidden_blocks: Vec<HiddenBlock>,
     /// Раз в полчаса спрашивать GitHub о новой версии.
     pub check_updates: bool,
+    /// Версия, о выходе которой уже сказали.
+    pub told_update: String,
     /// Открывать страницу релиза вместо установки обновления из приложения.
     pub update_notify_only: bool,
     /// «Треки 18+» в меню профиля.
@@ -133,6 +135,7 @@ impl Default for Config {
             log_volume: false,
             hidden_blocks: Vec::new(),
             check_updates: true,
+            told_update: String::new(),
             update_notify_only: false,
             allow_explicit: true,
             add_to_end: false,
