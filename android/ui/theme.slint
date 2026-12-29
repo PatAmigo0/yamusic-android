@@ -31,9 +31,12 @@ export global T {
     out property <length> bar: max(44px, root.top);
     // Высота системной навигации снизу.
     in-out property <length> bottom;
-    // Волна для полосы проигрывания: контур шириной wave-width.
+    // Волна для полосы проигрывания: контур шириной wave-width из одинаковых гребней по wave-step.
     in property <string> wave;
+    // Та же волна картинкой, высотой вместе с толщиной линии.
+    in property <image> wave-strip;
     in property <length> wave-width;
+    in property <length> wave-step;
 
     out property <color> bg: root.c.bg;
     out property <color> fg: root.c.fg;

@@ -118,18 +118,32 @@ export component Toggle inherits Rectangle {
     }
 }
 
-/// Полоса проигрывания: сыгранное волной, на паузе ровное. Палец двигает её сразу.
+/// Полоса проигрывания: сыгранное бежит волной, а на паузе и под пальцем волна опадает в ровную линию.
 export component WaveSeek inherits TouchArea {
     in property <float> progress;
     in property <bool> moving;
+    // Через сколько волна сдвигается; 0: стоит на месте.
+    in property <duration> pace;
     in property <color> ink: #fff;
     callback seek(float);
     property <float> drag: clamp(self.mouse-x / self.width, 0, 1);
     property <float> shown: self.pressed ? self.drag : clamp(root.progress, 0, 1);
     property <length> at: self.width * self.shown;
-    property <bool> waving: root.moving && !self.pressed;
+    property <length> stroke: 4px;
+    // Высота гребней: 1 полная, 0 ровная линия.
+    property <float> swell: root.moving && !self.pressed ? 1 : 0;
+    animate swell { duration: 450ms; easing: ease-in-out; }
+    // Сдвиг в пределах одного гребня: дальше картинка повторяется.
+    property <length> phase;
+    Timer {
+        interval: root.pace;
+        running: root.pace > 0ms && root.swell > 0;
+        // Один гребень в секунду.
+        triggered => { root.phase = mod(root.phase + T.wave-step * (root.pace / 1s), T.wave-step); }
+    }
     height: 40px;
     accessible-role: slider;
+    accessible-enabled: root.enabled;
     accessible-label: "Перемотка";
     accessible-value: Math.round(root.shown * 100);
     accessible-value-minimum: 0;
@@ -139,32 +153,38 @@ export component WaveSeek inherits TouchArea {
         width: max(0px, root.at - 6px);
         height: 24px;
         clip: true;
-        Path {
-            x: 0;
+        // Полная волна бежит картинкой, контур нужен, только пока меняется её высота.
+        if root.swell == 1: Image {
+            x: root.phase - T.wave-step;
             width: T.wave-width;
-            // Slint вписывает контур вместе с толщиной линии: без запаса он сжался бы и уехал к середине.
-            height: 24px;
+            height: parent.height;
+            source: T.wave-strip;
+            image-fit: fill;
+            colorize: root.ink;
+        }
+        if root.swell > 0 && root.swell < 1: Path {
+            x: root.phase - T.wave-step;
+            // Slint вписывает контур вместе с толщиной линии.
+            width: T.wave-width + root.stroke;
+            height: root.stroke + 20px * root.swell;
+            fit: fill;
             viewbox-width: T.wave-width / 1px;
             viewbox-height: 20;
             stroke: root.ink;
-            stroke-width: 4px;
+            stroke-width: root.stroke;
             commands: T.wave;
-            opacity: root.waving ? 1 : 0;
-            animate opacity { duration: T.smooth; }
         }
-        Rectangle {
-            height: 4px;
-            border-radius: 2px;
+        if root.swell == 0: Rectangle {
+            height: root.stroke;
+            border-radius: root.stroke / 2;
             background: root.ink;
-            opacity: root.waving ? 0 : 1;
-            animate opacity { duration: T.smooth; }
         }
     }
     Rectangle {
         x: root.at + 6px;
         width: max(0px, root.width - self.x);
-        height: 4px;
-        border-radius: 2px;
+        height: root.stroke;
+        border-radius: root.stroke / 2;
         background: root.ink.with-alpha(0.24);
     }
     Rectangle {
@@ -173,7 +193,10 @@ export component WaveSeek inherits TouchArea {
         height: root.pressed ? 28px : 20px;
         border-radius: 2px;
         background: root.ink;
+        // Бледный бегунок: мотать пока нечего.
+        opacity: root.enabled ? 1 : 0.38;
         animate height { duration: T.quick; }
+        animate opacity { duration: T.smooth; }
     }
     pointer-event(e) => {
         if e.kind == PointerEventKind.up {

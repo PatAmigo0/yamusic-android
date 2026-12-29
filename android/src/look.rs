@@ -12,19 +12,25 @@ pub fn apply(ui: &App, from_wallpaper: bool) {
     t.set_night(night);
 }
 
-/// Контур волны для полосы проигрывания.
+/// Волна для полосы проигрывания: контур, пока она растёт и опадает, и готовая картинка, когда бежит.
+/// Контур Skia обводит заново на каждом сдвиге, а картинку видеочип только переставляет.
 pub fn draw_wave(ui: &App) {
-    /// Шире любого экрана телефона.
-    const WIDTH: usize = 1400;
-    const HALF: usize = 11;
-    let mut path = String::from("M0 10");
-    for x in (0..WIDTH).step_by(2 * HALF) {
-        path += &format!(" q{} -7 {HALF} 0 q{} 7 {HALF} 0", HALF as f32 / 2.0, HALF as f32 / 2.0);
-        debug_assert!(x < WIDTH);
-    }
+    /// Ширина гребня вместе с впадиной.
+    const STEP: usize = 22;
+    /// Хватает самой широкой полосе плеера и ещё одному гребню на сдвиг.
+    const STEPS: usize = 30;
+    const WIDTH: usize = STEP * STEPS;
+    let (half, bend) = (STEP / 2, STEP as f32 / 4.0);
+    let path = "M0 10".to_owned() + &format!(" q{bend} -7 {half} 0 q{bend} 7 {half} 0").repeat(STEPS);
+    // Высота с запасом на толщину линии, как у контура в controls.slint.
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -2 {WIDTH} 24"><path d="{path}" fill="none" stroke="white" stroke-width="4"/></svg>"#
+    );
     let t = ui.global::<T>();
     t.set_wave(path.into());
-    t.set_wave_width(WIDTH.div_ceil(2 * HALF) as f32 * 2.0 * HALF as f32);
+    t.set_wave_strip(slint::Image::load_from_svg_data(svg.as_bytes()).unwrap_or_default());
+    t.set_wave_width(WIDTH as f32);
+    t.set_wave_step(STEP as f32);
 }
 
 /// Какие цвета системы нужны палитре: имя ряда и тон в нём.

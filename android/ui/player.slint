@@ -78,6 +78,8 @@ export component Player inherits Rectangle {
     property <color> ink: T.ink(Now.bg);
     property <color> soft: #ffffff24;
     in property <length> bottom-inset;
+    // Движение волны из настроек; 0, когда окна не видно.
+    in property <int> wave-pace;
     // Насколько плеер утянули вниз и тянут ли сейчас.
     in property <length> drag;
     in property <bool> dragging;
@@ -111,6 +113,15 @@ export component Player inherits Rectangle {
     property <length> buttons-y: root.playlists-y + (root.playlist-preview > 0 ? 74.3px + root.playlist-preview * 96px + 3px : 0);
     // Плеер уехал вверх вместе с кнопками: внизу появляется плашка.
     property <bool> mini: flick.content-y < -(root.base + 210px);
+    // Ленту закрыли текст на весь экран или очередь.
+    property <bool> covered: root.queue-open || (root.lyrics-full && Now.has-lyrics);
+    property <bool> seek-seen: root.open && !root.mini && !root.covered;
+    property <bool> gliding;
+    function glide-to-top() {
+        root.gliding = true;
+        flick.content-y = 0;
+        root.gliding = false;
+    }
 
     y: root.open ? root.drag : root.height;
     animate y {
@@ -148,6 +159,11 @@ export component Player inherits Rectangle {
             height: root.height;
             content-width: self.width;
             content-height: root.buttons-y + 48px + max(140px, 100px + root.bottom-inset);
+            // Палец двигает ленту сразу, плавно едет только возврат наверх.
+            animate content-y {
+                duration: root.gliding ? 400ms : 0ms;
+                easing: ease-out;
+            }
 
             body := Rectangle {
                 x: (flick.width - self.width) / 2;
@@ -310,7 +326,10 @@ export component Player inherits Rectangle {
                     y: 86px;
                     width: controls.width - 2 * root.side;
                     progress: Now.progress;
-                    moving: Now.playing;
+                    enabled: Now.can-seek;
+                    moving: Now.playing && !Now.loading;
+                    // На десятую часть раньше срока: опоздавший шаг пропускал бы такт экрана.
+                    pace: !root.seek-seen || root.wave-pace == 0 ? 0ms : root.wave-pace == 1 ? 30ms : 15ms;
                     ink: root.tint;
                     seek(at) => { Now.seek(at); }
                 }
@@ -701,15 +720,24 @@ export component Player inherits Rectangle {
         }
     }
 
-    if root.mini && !(root.lyrics-full && Now.has-lyrics) && !root.queue-open: MiniPlayer {
+    MiniPlayer {
+        property <bool> wanted: root.open && root.mini && !root.covered;
+        // 0 за нижним краем, 1 на месте.
+        property <float> risen: self.wanted ? 1 : 0;
+        animate risen {
+            duration: self.wanted ? 400ms : 200ms;
+            easing: cubic-bezier(0.2, 0, 0, 1);
+        }
+        visible: self.risen > 0;
+        opacity: self.risen;
         fill: Now.bg.mix(#000000, 78%);
         ink: #fff;
         button: root.tint;
         button-ink: root.ink;
         x: (root.width - self.width) / 2;
-        y: root.height - max(104px, 56px + root.bottom-inset + 16px);
+        y: root.height - max(104px, 56px + root.bottom-inset + 16px) * self.risen;
         width: min(root.width - 32px, 680px);
-        clicked => { flick.content-y = 0; }
+        clicked => { root.glide-to-top(); }
     }
 
     // Текст песни на весь экран.
@@ -858,7 +886,7 @@ export component Player inherits Rectangle {
         y: 0;
         height: root.header-y + 64px;
         background: @linear-gradient(180deg, Now.bg 0%, Now.bg 70%, Now.bg.transparentize(1) 100%);
-        opacity: flick.content-y < -24px && !root.queue-open && !(root.lyrics-full && Now.has-lyrics) ? 1 : 0;
+        opacity: flick.content-y < -24px && !root.covered ? 1 : 0;
         animate opacity { duration: T.quick; }
     }
     IconButton {

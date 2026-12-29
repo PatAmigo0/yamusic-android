@@ -739,6 +739,7 @@ export component App inherits EdgeSwipeGuard {
             width: root.width;
             height: root.height;
             bottom-inset: root.safe-area-insets.bottom;
+            wave-pace: root.on-screen ? Prof.wave-pace : 0;
             dragging: player-swipe.swiping;
             drag: player-swipe.swiping ? max(0px, player-swipe.current-position.y - player-swipe.pressed-position.y) : 0px;
             open-menu => { menu.open = true; }
