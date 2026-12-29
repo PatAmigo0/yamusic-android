@@ -187,6 +187,8 @@ pub(super) struct Resume {
     pub position: f32,
     pub repeat: Repeat,
     pub order: Option<Vec<usize>>,
+    /// Последним играло другое устройство.
+    pub foreign: bool,
 }
 
 pub(super) fn fetch_resume(api: &Api) -> Res<Option<Resume>> {
@@ -281,7 +283,7 @@ fn resolve_playing_with(api: &Api, p: Playing, saved: Option<&SavedSource>) -> R
         }
         _ => Source::List { kind: ListKind::Tracks, id: String::new(), title: String::new() },
     };
-    Ok(Some(Resume { source, tracks, index, repeat: p.repeat, order, position: p.progress_ms as f32 / 1000.0 }))
+    Ok(Some(Resume { source, tracks, index, repeat: p.repeat, order, position: p.progress_ms as f32 / 1000.0, foreign: p.foreign }))
 }
 
 #[derive(Default)]

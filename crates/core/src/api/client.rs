@@ -322,8 +322,10 @@ pub struct Api {
     replies: Replies,
 }
 
-impl Api {
-    pub fn new(token: &str) -> Self {
+/// Для запросов и для звука. Общие у плеера и страниц: соединение и рукопожатие на всех одни.
+fn clients() -> (Client, Client) {
+    static CLIENTS: std::sync::OnceLock<(Client, Client)> = std::sync::OnceLock::new();
+    let build = || {
         // Блоки страницы едут вместе по одному соединению. Пинг замечает, что оно умерло при смене сети.
         let http = reqwest::blocking::ClientBuilder::from(
             reqwest::Client::builder().http2_keep_alive_interval(PING_EVERY).http2_keep_alive_timeout(PING_TIMEOUT),
@@ -342,6 +344,14 @@ impl Api {
             .http1_only()
             .build()
             .expect("stream http client");
+        (http, stream_http)
+    };
+    CLIENTS.get_or_init(build).clone()
+}
+
+impl Api {
+    pub fn new(token: &str) -> Self {
+        let (http, stream_http) = clients();
         Api {
             http,
             stream_http,
@@ -436,7 +446,7 @@ impl Api {
 
     /// Ответ и его JSON. На диск ложится только то, что разобралось: публичный Wi-Fi вместо
     /// ответа присылает свою страницу входа, и тоже с кодом 200.
-    fn send_json(&self, rb: RequestBuilder) -> Res<(reqwest::StatusCode, String, serde_json::Result<Value>)> {
+    pub(super) fn send_json(&self, rb: RequestBuilder) -> Res<(reqwest::StatusCode, String, serde_json::Result<Value>)> {
         let request = rb.build().map_err(|e| network_error(&e))?;
         let record = match &self.replies {
             Replies::Network => None,

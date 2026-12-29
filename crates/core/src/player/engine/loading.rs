@@ -240,6 +240,7 @@ impl Engine {
             }
             _ => self.publish_start(),
         }
+        self.remember_place();
         self.prefetch_next();
     }
 

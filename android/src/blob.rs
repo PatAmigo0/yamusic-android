@@ -2,7 +2,7 @@
 //! тающая книзу. Форма и яркость сняты по пикселям со скриншота оригинала.
 
 use slint::{Rgba8Pixel, SharedPixelBuffer};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Размер арки в dp, как в разметке ui/app.slint.
 const WIDTH: f32 = 134.0;
@@ -14,8 +14,14 @@ pub type Blob = SharedPixelBuffer<Rgba8Pixel>;
 
 /// Подложки для карточек; одинаковые цвета делят одну картинку. Считать в фоне: это миллион пикселей.
 pub fn for_colors(colors: impl Iterator<Item = Option<[u8; 3]>>) -> Vec<Blob> {
-    let mut ready = HashMap::new();
-    colors.map(tint).map(|color| ready.entry(color).or_insert_with(|| render(color)).clone()).collect()
+    let colors: Vec<_> = colors.map(tint).collect();
+    let unique: HashSet<_> = colors.iter().copied().collect();
+    // Каждая на своём ядре: колесо ждёт самую долгую, а не все по очереди.
+    let ready: HashMap<_, _> = std::thread::scope(|sc| {
+        let drawing: Vec<_> = unique.into_iter().map(|color| (color, sc.spawn(move || render(color)))).collect();
+        drawing.into_iter().filter_map(|(color, blob)| Some((color, blob.join().ok()?))).collect()
+    });
+    colors.iter().map(|color| ready.get(color).cloned().unwrap_or_else(|| Blob::new(1, 1))).collect()
 }
 
 fn render(color: [u8; 3]) -> Blob {

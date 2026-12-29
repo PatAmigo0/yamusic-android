@@ -309,11 +309,11 @@ impl Api {
     /// Колесо вайбов для играющей волны; пустые `seeds` — без контекста.
     pub fn wheel(&self, seeds: &[String]) -> Res<Vec<WheelItem>> {
         let body = if seeds.is_empty() { json!({}) } else { json!({ "context": { "type": "WAVE", "data": { "seeds": seeds } } }) };
-        let (status, text) = self.send_text(self.desktop_req(Method::POST, "/wheel/new").json(&body))?;
+        let (status, text, v) = self.send_json(self.desktop_req(Method::POST, "/wheel/new").json(&body))?;
         if !status.is_success() {
             return Err(format!("HTTP {status}: {}", short(&text)));
         }
-        let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        let v = v.map_err(|_| format!("HTTP {status}: {}", short(&text)))?;
         let v = v.get("result").cloned().unwrap_or(v);
         Ok(v.get("items")
             .and_then(|i| i.as_array())

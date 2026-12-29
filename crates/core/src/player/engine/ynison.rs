@@ -55,11 +55,7 @@ impl Ynison {
 impl Engine {
     pub(super) fn playback(&self) -> Option<Playback> {
         let current = self.q.current.as_ref()?;
-        let pos = if self.loaded {
-            self.pos()
-        } else {
-            self.resume_at.as_ref().filter(|(id, _)| id == &current.id).map_or(0.0, |(_, pos)| *pos)
-        };
+        let pos = self.awaited_pos();
         Some(Playback {
             duration_ms: current.duration_ms,
             progress_ms: ((pos * 1000.0).round() as u64).min(current.duration_ms),
@@ -90,6 +86,7 @@ impl Engine {
     }
 
     pub(super) fn publish_queue(&mut self) {
+        self.remember_place();
         if !self.loaded {
             // Локальное изменение очереди опубликует play_loaded после загрузки.
             self.ynison.remote_load = None;
@@ -109,6 +106,7 @@ impl Engine {
     }
 
     pub(super) fn publish_status(&mut self) {
+        self.remember_place();
         self.ynison.seek_due = None;
         self.ynison.published = Some(Instant::now());
         if let Some((_, changed)) = &mut self.ynison.remote_load {
@@ -133,6 +131,7 @@ impl Engine {
     }
 
     pub(super) fn leave(&mut self, done: Sender<()>) {
+        self.remember_place_now();
         let reply = match self.progress_job(false) {
             Some(job) => {
                 let (tx, rx) = mpsc::channel();

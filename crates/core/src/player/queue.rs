@@ -144,6 +144,41 @@ impl QueueState {
         self.list = Some(ListPlay { deferred: VecDeque::new(), all: tracks, after: After::Wave(Source::Wave) });
     }
 
+    /// Текущий трек с соседями в исходном порядке, его номер и порядок прослушивания, если он
+    /// перемешан. Волне хватает текущего: дальше она подберёт сама.
+    pub fn nearby(&self) -> Option<(Vec<Track>, usize, Option<Vec<usize>>)> {
+        /// Список бывает на тысячи треков, а на диск он ложится при каждой смене трека.
+        const BEFORE: usize = 30;
+        const AFTER: usize = 200;
+        let current = self.current.as_ref()?;
+        if self.list.is_none() {
+            return Some((vec![current.clone()], 0, None));
+        }
+        let played = &self.history[self.history.len() - self.list_history.min(self.history.len()).min(BEFORE)..];
+        let mut rows: Vec<_> = played.iter().chain([current]).chain(self.queue.iter().take(AFTER)).cloned().enumerate().collect();
+        // Сортировка устойчивая: добавленные вручную остаются в конце в своём порядке.
+        if self.shuffle {
+            rows.sort_by_key(|(_, t)| t.queue_index);
+        }
+        let mut order = vec![0; rows.len()];
+        for (slot, (heard, _)) in rows.iter().enumerate() {
+            order[*heard] = slot;
+        }
+        let index = order[played.len()];
+        Some((rows.into_iter().map(|(_, t)| t).collect(), index, self.shuffle.then_some(order)))
+    }
+
+    /// Заменить соседей текущего трека полным списком. Сам он остаётся.
+    pub fn refill(&mut self, tracks: Vec<Track>, index: usize, order: Option<Vec<usize>>) {
+        self.history.clear();
+        self.queue.clear();
+        self.shuffle = order.is_some();
+        self.restore_list(tracks, index, order);
+        if let Some(current) = self.queue.pop_front() {
+            self.current = Some(current);
+        }
+    }
+
     pub fn enqueue(&mut self, mut tracks: Vec<Track>, next: bool) {
         for t in &mut tracks {
             t.queue_index = usize::MAX;

@@ -5,6 +5,7 @@ mod loading;
 mod output;
 mod progress;
 mod reactions;
+mod resume;
 mod ynison;
 #[cfg(test)]
 mod tests;
@@ -102,6 +103,8 @@ pub(super) struct Engine {
     wave: WaveTracker,
     current_buf: Option<Arc<Buf>>,
     resume_at: Option<(String, f32)>,
+    /// Трек с прошлого раза показан с диска, и его ещё не трогали.
+    restored: bool,
     /// Перемотка в место, которое ещё не скачано: выполнится, когда докачается.
     seek_wait: Option<SeekWait>,
     /// Трек молчит, потому что сеть не успевает.
@@ -168,6 +171,7 @@ impl Engine {
             wave: WaveTracker::default(),
             current_buf: None,
             resume_at: None,
+            restored: false,
             seek_wait: None,
             starving: false,
             progress: HashMap::new(),
@@ -287,11 +291,22 @@ impl Engine {
         self.drop_prefetch();
     }
 
+    /// Кто вошёл и где остановились. Спрашиваем вместе, но без аккаунта продолжать нечего.
     fn request_account(&self) {
         let Some(api) = self.api.clone() else { return };
-        let (tx, auth_gen) = (self.tx.clone(), self.auth_gen);
+        let (tx, auth_gen, gen) = (self.tx.clone(), self.auth_gen, self.gen);
         thread::spawn(move || {
-            let _ = tx.send(Msg::Account(auth_gen, api.account()));
+            let resume = thread::spawn({
+                let api = api.clone();
+                move || fetch_resume(&api)
+            });
+            let account = api.account();
+            let known = account.is_ok();
+            let _ = tx.send(Msg::Account(auth_gen, account));
+            if known {
+                let resume = resume.join().unwrap_or_else(|_| Err("поток прервался".into()));
+                let _ = tx.send(Msg::Resume { auth_gen, gen, res: resume });
+            }
         });
     }
 
@@ -299,6 +314,7 @@ impl Engine {
         self.ynison.reset();
         self.paused = true;
         self.resume_at = None;
+        self.restored = false;
         self.broke_at = None;
         self.errors_in_row = 0;
         self.progress.clear();
@@ -350,7 +366,7 @@ impl Engine {
     pub(super) fn sync(&mut self) {
         // Перемотка ждёт сеть, но музыка включена: кнопка должна ставить на паузу.
         let playing = self.loaded && !self.paused && (self.seek_wait.is_some() || self.sink().is_some_and(|s| !s.is_paused()));
-        let pos = if self.loaded { self.pos() } else { 0.0 };
+        let pos = self.awaited_pos();
         let downloading = self.is_downloading();
         let mut s = self.shared.lock().unwrap();
         s.playing = playing;
@@ -510,6 +526,9 @@ impl Engine {
             Msg::Account(_, res) => match res {
                 Ok(acc) => {
                     self.account_retry.reset();
+                    if self.restored && self.uid != acc.uid {
+                        self.reset();
+                    }
                     self.uid = acc.uid.clone();
                     {
                         let mut s = self.sh();
@@ -519,13 +538,11 @@ impl Engine {
                         s.has_plus = acc.has_plus;
                         s.error = None;
                     }
-                    self.feedback("radioStarted", None, None);
+                    if !self.restored {
+                        self.feedback("radioStarted", None, None);
+                    }
                     if let Some(api) = self.api.clone() {
                         let tx = self.tx.clone();
-                        let (resume_api, resume_tx, gen) = (api.clone(), tx.clone(), self.gen);
-                        thread::spawn(move || {
-                            let _ = resume_tx.send(Msg::Resume(gen, fetch_resume(&resume_api)));
-                        });
                         let uid = acc.uid;
                         thread::spawn(move || {
                             let ids = api.liked_ids(&uid);
@@ -550,8 +567,10 @@ impl Engine {
             },
             Msg::PlaySent => self.sh().plays_sent += 1,
             Msg::Wake => {}
-            Msg::Resume(gen, _) if gen != self.gen => {}
-            Msg::Resume(_, res) => match res {
+            Msg::Resume { auth_gen, .. } if auth_gen != self.auth_gen => {}
+            Msg::Resume { res: Ok(Some(r)), .. } if self.restored => self.reconcile(r),
+            Msg::Resume { gen, .. } if gen != self.gen => {}
+            Msg::Resume { res, .. } => match res {
                 // Пока спрашивали, могли выбрать другую волну: её не трогаем.
                 Ok(Some(r)) if self.paused && self.q.current.is_none() && self.q.source == Source::Wave && !self.wave.fetching => {
                     self.apply_resume(r, true);
@@ -762,6 +781,8 @@ impl Engine {
         if matches!(c, Cmd::PlayList { .. } | Cmd::Next | Cmd::Prev | Cmd::Jump(_) | Cmd::Wave(_) | Cmd::TuneWave(_)
             | Cmd::Seek(_) | Cmd::Resume | Cmd::Pause | Cmd::PlayPause | Cmd::Shuffle(_) | Cmd::Enqueue { .. } | Cmd::Repeat(_)) {
             self.ynison.cancel_remote();
+            // Слушатель взялся за музыку сам: сверять прошлое с сервером уже не нужно.
+            self.restored = false;
         }
         match c {
             Cmd::Login(token) => {
@@ -781,9 +802,11 @@ impl Engine {
                     s.status = Status::Connecting;
                     s.error = None;
                 }
+                self.restore_place();
                 self.request_account();
             }
             Cmd::Logout => {
+                self.forget_place();
                 self.auth_gen = self.auth_gen.wrapping_add(1);
                 self.ynison.transfer = Default::default();
                 self.account_retry.reset();
@@ -814,7 +837,10 @@ impl Engine {
             }
             Cmd::StopAfterTrack(on) => self.sh().stop_after_track = on,
             Cmd::Leave(done) => self.leave(done),
-            Cmd::TransferDevice(target, done) => self.transfer_device(target, done),
+            Cmd::TransferDevice(target, done) => {
+                self.restored = false;
+                self.transfer_device(target, done);
+            }
             Cmd::Pause if self.paused => {}
             Cmd::PlayPause if self.paused => self.resume(),
             Cmd::PlayPause | Cmd::Pause => {

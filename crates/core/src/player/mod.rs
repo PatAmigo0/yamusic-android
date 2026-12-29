@@ -9,6 +9,7 @@ use crate::api::{Account, Batch, Res, Track, WAVE};
 use crate::audio::decode::Decoded;
 use crate::audio::eq::EqParams;
 use crate::audio::stream::Buf;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
@@ -27,7 +28,7 @@ pub enum Status {
     Failed(String),
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub enum ListKind {
     Playlist,
     Album,
@@ -37,7 +38,7 @@ pub enum ListKind {
 }
 
 /// Что сейчас играет.
-#[derive(Clone, PartialEq, Debug, Default)]
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub enum Source {
     #[default]
     Wave,
@@ -63,7 +64,7 @@ pub enum After {
     Wave(Source),
 }
 
-#[derive(Clone, Copy, PartialEq, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Default, Debug, Serialize, Deserialize)]
 pub enum Repeat {
     #[default]
     Off,
@@ -204,7 +205,7 @@ enum Msg {
     Batch { res: Res<Batch>, replace: bool, gen: u64 },
     Audio { gen: u64, res: Res<Audio> },
     Prefetch { request: u64, key: PrefetchKey, res: Res<Audio> },
-    Resume(u64, Res<Option<Resume>>),
+    Resume { auth_gen: u64, gen: u64, res: Res<Option<Resume>> },
     Remote { request: u64, paused: bool, res: Res<Option<Resume>> },
     Transferred { auth_gen: u64, accepted: bool },
     Claimed { auth_gen: u64, request: u64, res: Res<Option<Resume>>, done: Done },

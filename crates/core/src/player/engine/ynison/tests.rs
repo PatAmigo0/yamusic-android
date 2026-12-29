@@ -409,7 +409,7 @@ fn leaving_during_a_reload_reports_this_tracks_place() {
 fn claimed_music_does_not_go_into_the_old_session() {
     use crate::player::wave_session::Resume;
 
-    let found = Resume { source: source(), tracks: vec![track(1), track(2)], index: 1, position: 7.0, repeat: Repeat::Off, order: None };
+    let found = Resume { source: source(), tracks: vec![track(1), track(2)], index: 1, position: 7.0, repeat: Repeat::Off, order: None, foreign: false };
     for res in [Ok(Some(found)), Err("нет связи".to_string())] {
         let mut e = engine();
         let (session, updates, _events) = Session::channel();

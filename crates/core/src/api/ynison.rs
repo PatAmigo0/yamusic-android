@@ -41,6 +41,8 @@ pub struct Playing {
     pub paused: bool,
     pub repeat: Repeat,
     pub shuffle_indices: Option<Vec<usize>>,
+    /// Состояние записало другое устройство.
+    pub foreign: bool,
 }
 
 impl Playing {
@@ -107,7 +109,10 @@ pub fn transfer(token: &str, my_id: &str, target_id: &str, now: Option<Now>) -> 
 pub fn playing(token: &str, device_id: &str) -> Res<Playing> {
     let (mut ws, state) = connect(token, device_id, None)?;
     let _ = ws.close(None);
-    parse(&state).ok_or_else(|| "ynison: пустое состояние".into())
+    let mut playing = parse(&state).ok_or("ynison: пустое состояние")?;
+    let writer = state.pointer("/player_state/status/version/device_id").and_then(Value::as_str).unwrap_or_default();
+    playing.foreign = !writer.is_empty() && writer != device_id;
+    Ok(playing)
 }
 
 /// Трек в очереди, которую видят другие клиенты.
@@ -490,6 +495,7 @@ fn parse(state: &Value) -> Option<Playing> {
         repeat,
         shuffle_indices,
         progress_ms: status.get("progress_ms").and_then(num).unwrap_or(0),
+        foreign: false,
     })
 }
 

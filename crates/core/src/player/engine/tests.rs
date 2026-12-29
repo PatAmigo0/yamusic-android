@@ -348,6 +348,7 @@ fn closing_while_restored_track_loads_keeps_ynison_position() {
     let track = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "Track", "durationMs": 120000})).unwrap();
     engine.apply_resume(Resume {
         source: Source::Wave, tracks: vec![track], index: 0, position: 37.5, repeat: Repeat::Off, order: None,
+        foreign: false,
     }, true);
     assert!(!engine.loaded);
     let now = engine.ynison_now().unwrap();

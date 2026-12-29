@@ -32,6 +32,11 @@ pub fn start(ui: &App, api: Arc<Api>, images: Images) {
     });
     let session = Session::now();
     std::thread::spawn(move || {
+        // Прошлое колесо с диска, пока едет новое.
+        if let Ok(items) = api.replaying().wheel(&[]) {
+            show(session, items);
+        }
+        let api = api.recording();
         crate::online::retry(|_| {
             if !session.is_current() {
                 return true;
@@ -44,12 +49,16 @@ pub fn start(ui: &App, api: Arc<Api>, images: Images) {
                     return api::is_auth_error(&e);
                 }
             };
-            let blobs = blob::for_colors(items.iter().map(|w| w.color));
-            session.post(move || {
-                with_home(|h| h.set_wheel(items, blobs));
-            });
+            show(session, items);
             true
         })
+    });
+}
+
+fn show(session: Session, items: Vec<WheelItem>) {
+    let blobs = blob::for_colors(items.iter().map(|w| w.color));
+    session.post(move || {
+        with_home(|h| h.set_wheel(items, blobs));
     });
 }
 
@@ -66,7 +75,8 @@ pub fn wheel_item(i: usize) -> Option<WheelItem> {
 
 impl Home {
     fn set_wheel(&mut self, items: Vec<WheelItem>, blobs: Vec<Blob>) {
-        let Some(ui) = self.ui.upgrade() else { return };
+        // Колесо то же, что с диска: место, куда его прокрутили, не сбиваем.
+        let Some(ui) = self.ui.upgrade().filter(|_| self.wheel != items) else { return };
         let rows: Vec<WheelCard> = items
             .iter()
             .zip(blobs)
