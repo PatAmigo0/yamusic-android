@@ -6,6 +6,7 @@ mod range;
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
@@ -86,13 +87,45 @@ static LIVE: Mutex<Vec<Weak<Buf>>> = Mutex::new(Vec::new());
 
 pub struct Buf {
     file: File,
+    /// Файл удаляется вместе с буфером. Если процесс закроют раньше, с него продолжится последний трек.
+    path: PathBuf,
     state: Mutex<State>,
     cv: Condvar,
 }
 
 impl Buf {
     fn new() -> io::Result<Buf> {
-        Ok(Buf { file: temp_file()?, state: Mutex::default(), cv: Condvar::new() })
+        let (file, path) = temp_file()?;
+        Ok(Buf { file, path, state: Mutex::default(), cv: Condvar::new() })
+    }
+
+    /// Имя и размер файла, если трек скачан целиком.
+    pub(crate) fn whole(&self) -> Option<(String, u64)> {
+        let st = self.state.lock().unwrap();
+        let name = self.path.file_name()?.to_str()?.to_owned();
+        (st.done && st.err.is_none()).then_some((name, st.have))
+    }
+
+    /// Трек, который целиком скачал прошлый процесс.
+    pub(crate) fn reopen(name: &str, size: u64) -> io::Result<Arc<Buf>> {
+        let path = dir().join(name);
+        let file = File::open(&path)?;
+        if file.metadata()?.len() != size {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        let state = State { have: size, len: Some(size), done: true, ..State::default() };
+        Ok(Arc::new(Buf { file, path, state: Mutex::new(state), cv: Condvar::new() }))
+    }
+
+    /// Убрать файлы, которые остались от прошлых процессов, кроме `kept`.
+    pub(crate) fn sweep(kept: Option<&str>) {
+        let ours = format!("{:x}-", std::process::id());
+        for entry in std::fs::read_dir(dir()).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            if !name.to_str().is_some_and(|name| name.starts_with(&ours) || Some(name) == kept) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
     }
 
     /// Качает ответ в фоне. Если соединение оборвалось, `reopen` открывает файл заново с нужного
@@ -355,9 +388,18 @@ where
     Err(None)
 }
 
-/// Файл исчезает сам, когда его закроют, даже если приложение упадёт.
-fn temp_file() -> io::Result<File> {
-    let dir = crate::config::cache_dir().join("stream");
+impl Drop for Buf {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn dir() -> PathBuf {
+    crate::config::cache_dir().join("stream")
+}
+
+fn temp_file() -> io::Result<(File, PathBuf)> {
+    let dir = dir();
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{:x}-{:x}", std::process::id(), rand_suffix()));
     let mut opts = std::fs::OpenOptions::new();
@@ -369,10 +411,7 @@ fn temp_file() -> io::Result<File> {
         const FILE_SHARE_ALL: u32 = 0x7;
         opts.custom_flags(FILE_FLAG_DELETE_ON_CLOSE).share_mode(FILE_SHARE_ALL);
     }
-    let file = opts.open(&path)?;
-    #[cfg(unix)]
-    std::fs::remove_file(&path)?;
-    Ok(file)
+    Ok((opts.open(&path)?, path))
 }
 
 fn rand_suffix() -> u128 {

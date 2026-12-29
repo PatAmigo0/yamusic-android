@@ -105,6 +105,8 @@ pub(super) struct Engine {
     resume_at: Option<(String, f32)>,
     /// Трек с прошлого раза показан с диска, и его ещё не трогали.
     restored: bool,
+    /// Его звук, если он был скачан целиком.
+    kept: Option<(PrefetchKey, Audio)>,
     /// Перемотка в место, которое ещё не скачано: выполнится, когда докачается.
     seek_wait: Option<SeekWait>,
     /// Трек молчит, потому что сеть не успевает.
@@ -172,6 +174,7 @@ impl Engine {
             current_buf: None,
             resume_at: None,
             restored: false,
+            kept: None,
             seek_wait: None,
             starving: false,
             progress: HashMap::new(),
@@ -431,6 +434,10 @@ impl Engine {
             (s.playing, s.downloading)
         };
         if seen != self.was_seen {
+            // Трек докачан: после перезапуска он заиграет без сети.
+            if self.was_seen.1 && !seen.1 {
+                self.remember_place();
+            }
             self.was_seen = seen;
             (self.notify)();
         }

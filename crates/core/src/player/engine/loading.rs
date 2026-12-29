@@ -78,6 +78,10 @@ impl Engine {
             s.duration = t.duration_ms as f32 / 1000.0;
             s.loading = true;
         }
+        if let Some((_, audio)) = self.kept.take().filter(|(key, _)| key.matches(&t.id)) {
+            self.play_loaded(audio);
+            return;
+        }
         if self.prefetch.as_ref().is_some_and(|(key, audio)| key.matches(&t.id) && !too_heavy(key, audio)) {
             let (_, b) = self.prefetch.take().unwrap();
             self.play_loaded(b);

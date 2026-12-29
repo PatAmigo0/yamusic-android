@@ -8,9 +8,11 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::api::Track;
+use crate::audio::decode::Decoded;
+use crate::audio::stream::Buf;
 use crate::config::log;
 use crate::player::wave_session::Resume;
-use crate::player::{Repeat, Source};
+use crate::player::{Audio, PrefetchKey, Repeat, Source};
 
 use super::Engine;
 
@@ -23,6 +25,25 @@ struct Place {
     order: Option<Vec<usize>>,
     repeat: Repeat,
     position: f32,
+    #[serde(default)]
+    audio: Option<Kept>,
+}
+
+/// Файл трека в кэше: с ним звук готов сразу и без сети.
+#[derive(Serialize, Deserialize)]
+struct Kept {
+    file: String,
+    size: u64,
+    format: String,
+    quality: u8,
+}
+
+impl Kept {
+    fn open(&self) -> Result<Audio, String> {
+        let buf = Buf::reopen(&self.file, self.size).map_err(|e| e.to_string())?;
+        let decoded = Decoded::of(&buf, self.format == "FLAC")?;
+        Ok((buf, decoded, self.format.clone()))
+    }
 }
 
 fn path() -> PathBuf {
@@ -60,7 +81,14 @@ impl Engine {
         }
         let position = self.playback()?.progress_ms as f32 / 1000.0;
         let (tracks, index, order) = self.q.nearby()?;
-        Some(Place { uid: self.uid.clone(), source: self.q.source.clone(), tracks, index, order, repeat: self.q.repeat, position })
+        let audio = self.kept_audio();
+        Some(Place { uid: self.uid.clone(), source: self.q.source.clone(), tracks, index, order, repeat: self.q.repeat, position, audio })
+    }
+
+    fn kept_audio(&self) -> Option<Kept> {
+        let (file, size) = self.current_buf.as_ref().filter(|_| self.loaded)?.whole()?;
+        let quality = crate::api::QUALITY.load(Ordering::Relaxed);
+        Some(Kept { file, size, format: self.sh().format.clone(), quality })
     }
 
     pub(super) fn remember_place(&self) {
@@ -87,14 +115,21 @@ impl Engine {
         if cfg!(test) || self.q.current.is_some() {
             return;
         }
-        if let Some(place) = load_at(&path()) {
+        let place = load_at(&path());
+        let kept = place.as_ref().and_then(|place| place.audio.as_ref()).map(|audio| audio.file.clone());
+        if let Some(place) = place {
             self.show_place(place);
         }
+        std::thread::spawn(move || Buf::sweep(kept.as_deref()));
     }
 
     fn show_place(&mut self, place: Place) {
         self.uid = place.uid;
-        let Place { source, tracks, index, order, repeat, position, .. } = place;
+        let Place { source, tracks, index, order, repeat, position, audio, .. } = place;
+        self.kept = audio.zip(tracks.get(index)).and_then(|(audio, track)| {
+            let opened = audio.open().inspect_err(|e| log(format!("трек с прошлого раза: {e}"))).ok()?;
+            Some((PrefetchKey { id: track.id.clone(), quality: audio.quality }, opened))
+        });
         self.restored = self.apply_resume(Resume { source, tracks, index, position, repeat, order, foreign: false }, true);
     }
 
@@ -170,7 +205,10 @@ mod tests {
     fn reopened(index: usize) -> Engine {
         let mut before = engine();
         assert!(before.apply_resume(list(index, false, 42.0), true));
-        let file = std::env::temp_dir().join(format!("yamusic-place-{}-{index}.json", std::process::id()));
+        // Тесты идут одновременно: у каждого свой файл.
+        static FILES: AtomicU64 = AtomicU64::new(0);
+        let number = FILES.fetch_add(1, Ordering::Relaxed);
+        let file = std::env::temp_dir().join(format!("yamusic-place-{}-{number}.json", std::process::id()));
         save_at(&file, &before.place().unwrap());
         let mut after = engine();
         after.show_place(load_at(&file).unwrap());
@@ -191,6 +229,24 @@ mod tests {
         assert_eq!(e.q.queue.front().unwrap().id, "301");
         assert_eq!(e.q.history.last().unwrap().id, "299");
         assert!(e.q.queue.len() < 400);
+    }
+
+    #[test]
+    fn downloaded_track_is_ready_without_network() {
+        let mut before = engine();
+        assert!(before.apply_resume(list(300, false, 0.0), true));
+        let buf = Buf::from_bytes(include_bytes!("../../../tests/fixtures/silence.mp3"));
+        (before.current_buf, before.loaded) = (Some(buf.clone()), true);
+        let place = before.place().unwrap();
+        // Процесс закрыли: файл никто не удалил.
+        std::mem::forget(buf);
+        let mut after = engine();
+        after.show_place(place);
+        assert!(after.loaded && !after.sh().loading);
+        let file = after.current_buf.as_ref().unwrap().whole().unwrap().0;
+        assert_eq!(after.place().unwrap().audio.unwrap().file, file);
+        after.apply_resume(list(7, true, 0.0), true);
+        assert!(!after.loaded);
     }
 
     #[test]

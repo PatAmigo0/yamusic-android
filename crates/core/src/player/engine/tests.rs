@@ -71,7 +71,8 @@ fn excellent_quality_opens_flac_and_falls_back_to_playable_mp3() {
         assert!(decoder.next().is_some());
         let requests = worker.join().unwrap();
         assert!(requests[0].contains("quality=lossless"));
-        assert_eq!(requests.iter().any(|p| p.contains("download-info")), expected == "MP3");
+        assert_eq!(requests.iter().any(|p| p.contains("quality=hq")), expected == "MP3");
+        assert!(!requests.iter().any(|p| p.contains("download-info")), "хватило бы одного запроса");
     }
 }
 
@@ -196,7 +197,7 @@ fn superseded_prefetch_starts_a_new_worker() {
     if key.quality == 0 {
         assert!(path.contains("quality=lossless"));
     } else {
-        assert!(path.contains("/tracks/7/download-info"));
+        assert!(path.contains("quality=hq") || path.contains("quality=nq") || path.contains("quality=lq"));
     }
 }
 

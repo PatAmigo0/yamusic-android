@@ -219,6 +219,22 @@ fn pick_variant(arr: &[Value], quality: u8) -> Option<&Value> {
     .or_else(|| arr.iter().max_by_key(rank))
 }
 
+/// Ответ get-file-info.
+struct FileInfo {
+    codec: String,
+    url: String,
+    /// У lossless ноль.
+    bitrate: u64,
+}
+
+/// «MP3 320», а без битрейта «MP3».
+fn named_format(codec: &str, bitrate: u64) -> String {
+    match bitrate {
+        0 => codec.to_owned(),
+        kbps => format!("{codec} {kbps}"),
+    }
+}
+
 /// Прямая ссылка на аудио и его формат («MP3 320»).
 pub struct StreamUrl {
     pub url: String,
@@ -561,7 +577,7 @@ impl Api {
     pub(crate) fn stream_url(&self, track_id: &str, quality: u8) -> Res<StreamUrl> {
         if quality == 0 {
             match self.file_info(track_id, "lossless", "flac-mp4,flac") {
-                Ok((codec, url)) if codec.starts_with("flac") => {
+                Ok(FileInfo { codec, url, .. }) if codec.starts_with("flac") => {
                     return Ok(StreamUrl { url, format: "FLAC".into(), again: Again::File { quality: "lossless", codec } });
                 }
                 Ok(_) => {}
@@ -573,18 +589,22 @@ impl Api {
         self.mp3_url(track_id, quality)
     }
 
-    /// Прямая ссылка на mp3 и его формат («MP3 320»): сначала download-info, потом get-file-info.
+    /// Прямая ссылка на mp3 и его формат («MP3 320»). Get-file-info отвечает одним запросом и даёт
+    /// ближний сервер, download-info нужен, когда он отказал.
     pub(crate) fn mp3_url(&self, track_id: &str, quality: u8) -> Res<StreamUrl> {
-        match self.stream_url_legacy(track_id, quality) {
-            Ok(u) => Ok(u),
-            Err(e1) => self
-                .file_info(track_id, "nq", "mp3,aac,he-aac")
-                .map(|(codec, url)| StreamUrl {
-                    format: codec.replace("he-", "HE-").to_uppercase(),
-                    url,
-                    again: Again::File { quality: "nq", codec },
-                })
-                .map_err(|e2| format!("download-info: {e1}; get-file-info: {e2}")),
+        let name = match quality {
+            1 => "nq",
+            2 => "lq",
+            _ => "hq",
+        };
+        match self.file_info(track_id, name, "mp3,aac,he-aac") {
+            Ok(FileInfo { codec, url, bitrate }) => {
+                let format = named_format(&codec.replace("he-", "HE-").to_uppercase(), bitrate);
+                Ok(StreamUrl { url, format, again: Again::File { quality: name, codec } })
+            }
+            // Сервер тот же: без сети и без входа он откажет и во второй раз.
+            Err(e) if is_network_error(&e) || is_auth_error(&e) => Err(e),
+            Err(e1) => self.stream_url_legacy(track_id, quality).map_err(|e2| format!("get-file-info: {e1}; download-info: {e2}")),
         }
     }
 
@@ -600,7 +620,7 @@ impl Api {
             }
             Again::File { quality, codec } => {
                 let codecs = if codec.is_empty() { "mp3,aac,he-aac" } else { codec.as_str() };
-                let (got, url) = self.file_info(track_id, quality, codecs)?;
+                let FileInfo { codec: got, url, .. } = self.file_info(track_id, quality, codecs)?;
                 if !codec.is_empty() && !got.eq_ignore_ascii_case(codec) {
                     return Err(format!("докачка получила кодек {got}"));
                 }
@@ -611,7 +631,7 @@ impl Api {
 
     /// Lossless без шифрования есть только как FLAC в MP4. None — у трека нет FLAC.
     pub fn flac_url(&self, track_id: &str) -> Res<Option<String>> {
-        let (codec, url) = self.file_info(track_id, "lossless", "flac-mp4,flac")?;
+        let FileInfo { codec, url, .. } = self.file_info(track_id, "lossless", "flac-mp4,flac")?;
         Ok(codec.starts_with("flac").then_some(url))
     }
 
@@ -620,11 +640,7 @@ impl Api {
         let arr = v.as_array().ok_or("пустой download-info")?;
         let pick = pick_variant(arr, quality).ok_or("нет вариантов загрузки")?;
         let key = variant_key(pick);
-        let codec = key.codec.to_uppercase();
-        let format = match key.bitrate {
-            0 => codec,
-            kbps => format!("{codec} {kbps}"),
-        };
+        let format = named_format(&key.codec.to_uppercase(), key.bitrate);
         let info_url = pick.get("downloadInfoUrl").and_then(|u| u.as_str()).ok_or("нет downloadInfoUrl")?;
         Ok(StreamUrl { url: self.mp3_from_info(info_url)?, format, again: Again::Variant(key) })
     }
@@ -641,8 +657,7 @@ impl Api {
         direct_mp3(&xml)
     }
 
-    /// Кодек и ссылка из get-file-info.
-    fn file_info(&self, track_id: &str, quality: &str, codecs: &str) -> Res<(String, String)> {
+    fn file_info(&self, track_id: &str, quality: &str, codecs: &str) -> Res<FileInfo> {
         let ts = now().as_secs().to_string();
         let transports = "raw";
         let mut sg = sign(&format!("{ts}{track_id}{quality}{codecs}{transports}").replace(',', ""))?;
@@ -664,7 +679,7 @@ impl Api {
             .and_then(|u| u.as_str())
             .or_else(|| di.get("urls")?.get(0)?.as_str())
             .ok_or("нет url в downloadInfo")?;
-        Ok((str_of(di, "codec"), url.to_string()))
+        Ok(FileInfo { codec: str_of(di, "codec"), url: url.to_string(), bitrate: di.get("bitrate").and_then(Value::as_u64).unwrap_or(0) })
     }
 
     /// Скачать файл потоком на диск, продолжая с места прошлой попытки; поднятый `stop` прерывает
