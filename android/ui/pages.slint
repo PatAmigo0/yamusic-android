@@ -1615,6 +1615,21 @@ component BlockView inherits Rectangle {
     if root.kind == K.likes-head: Rectangle {
         y: root.top;
         height: 108px;
+        // Картинку присылает сервер. Пока её нет, место не пустует.
+        if root.block.image.width == 0: Rectangle {
+            x: 16px;
+            y: 16px;
+            width: 76px;
+            height: 76px;
+            border-radius: T.round-card;
+            background: T.c.box;
+            Image {
+                width: 36px;
+                height: 36px;
+                source: root.icons.liked;
+                colorize: T.c.on-box;
+            }
+        }
         Image {
             x: 12px;
             y: 12px;
@@ -1816,9 +1831,7 @@ export component PageView inherits Rectangle {
         width: root.width - 24px;
         height: 52px;
         border-radius: 26px;
-        background: T.bg;
-        border-width: 1.5px;
-        border-color: #d9c6ff;
+        background: T.mini;
         TouchArea {
             x: 50px;
             y: 0;
@@ -1882,6 +1895,8 @@ export component PageView inherits Rectangle {
                 height: parent.height;
                 text <=> Pages.query;
                 color: T.fg;
+                selection-background-color: T.strong;
+                selection-foreground-color: T.c.on-primary;
                 font-size: 17px;
                 vertical-alignment: center;
                 single-line: true;
