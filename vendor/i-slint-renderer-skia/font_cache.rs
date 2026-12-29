@@ -16,7 +16,24 @@ pub struct FontCache {
     // Use HashedBlob in key to keep strong reference to font data blob,
     // preventing eviction from fontique's shared cache (see commit 30a03cf).
     // The u64 is a hash of variation settings (0 for base typefaces).
-    fonts: CLruCache<(HashedBlob, u32, u64), Option<skia_safe::Typeface>>,
+    fonts: CLruCache<(HashedBlob, u32, u64), Option<Font>>,
+}
+
+#[derive(Clone)]
+pub struct Font {
+    pub typeface: skia_safe::Typeface,
+    /// Some glyphs, emoji for one, bring their own colors.
+    pub has_colors: bool,
+}
+
+impl From<skia_safe::Typeface> for Font {
+    fn from(typeface: skia_safe::Typeface) -> Self {
+        const COLORS: [[u8; 4]; 4] = [*b"COLR", *b"CBDT", *b"sbix", *b"SVG "];
+        let has_colors = typeface.read_table_tags().is_none_or(|tags| {
+            tags.iter().any(|tag| COLORS.contains(&tag.to_be_bytes()))
+        });
+        Self { typeface, has_colors }
+    }
 }
 
 impl Default for FontCache {
@@ -30,7 +47,7 @@ impl FontCache {
         &mut self,
         font: &parley::FontData,
         synthesis: &fontique::Synthesis,
-    ) -> Option<skia_safe::Typeface> {
+    ) -> Option<Font> {
         let variation_settings = synthesis.variation_settings();
 
         let mut variations_hash = 0u64;
@@ -72,8 +89,9 @@ impl FontCache {
             });
         }
 
-        self.fonts.put(key, typeface.clone());
-        typeface
+        let font = typeface.map(Font::from);
+        self.fonts.put(key, font.clone());
+        font
     }
 
     fn load_typeface_internal(&self, font: &parley::FontData) -> Option<skia_safe::Typeface> {

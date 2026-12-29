@@ -371,19 +371,14 @@ impl<'a> SkiaItemRenderer<'a> {
         Some(paint)
     }
 
-    /// A paint for text of one color. Colored glyphs such as emoji take the opacity of the paint
-    /// but not the color, so a translucent color has to stay in a shader.
-    fn text_color_to_paint(&self, color: &i_slint_core::Color) -> Option<skia_safe::Paint> {
-        if color.alpha() == 0 {
-            return None;
+    fn text_paint(&self, brush: Brush, size: LogicalSize) -> Option<TextPaint> {
+        if let Brush::SolidColor(color) = brush {
+            let paint = self.default_paint().unwrap_or_default();
+            return (color.alpha() > 0).then_some(TextPaint { paint, color: Some(color) });
         }
-        let mut paint = self.default_paint().unwrap_or_default();
-        if color.alpha() == u8::MAX {
-            crate::set_solid_color(&mut paint, color);
-        } else {
-            paint.set_shader(crate::color_shader(color));
-        }
-        Some(paint)
+        let size = size * self.scale_factor;
+        let paint = self.brush_to_paint(brush, size.width_length(), size.height_length())?;
+        Some(TextPaint { paint, color: None })
     }
 
     fn brush_to_shader(
@@ -1384,29 +1379,49 @@ impl<'a> LayerRenderer<'a> for SkiaItemRenderer<'a> {
     }
 }
 
+/// What text is drawn with. The font decides how its color gets into the paint.
+#[derive(Clone)]
+pub struct TextPaint {
+    paint: skia_safe::Paint,
+    /// Not in the paint yet.
+    color: Option<Color>,
+}
+
+impl TextPaint {
+    /// For glyphs with colors of their own. They take the opacity of the paint but not its color,
+    /// so the opacity of the color must not get into the paint.
+    fn for_colored_glyphs(mut self) -> skia_safe::Paint {
+        if let Some(color) = &self.color {
+            self.paint.set_shader(crate::color_shader(color));
+        }
+        self.paint
+    }
+
+    /// For everything else.
+    fn solid(mut self) -> skia_safe::Paint {
+        if let Some(color) = &self.color {
+            crate::set_solid_color(&mut self.paint, color);
+        }
+        self.paint
+    }
+}
+
 impl GlyphRenderer for SkiaItemRenderer<'_> {
-    type PlatformBrush = skia_safe::Paint;
+    type PlatformBrush = TextPaint;
 
     fn platform_text_fill_brush(
         &mut self,
         brush: i_slint_core::Brush,
         size: LogicalSize,
     ) -> Option<Self::PlatformBrush> {
-        if let Brush::SolidColor(color) = &brush {
-            return self.text_color_to_paint(color);
-        }
-        self.brush_to_paint(
-            brush,
-            size.width_length() * self.scale_factor,
-            size.height_length() * self.scale_factor,
-        )
+        self.text_paint(brush, size)
     }
 
     fn platform_brush_for_color(
         &mut self,
         color: &i_slint_core::Color,
     ) -> Option<Self::PlatformBrush> {
-        self.text_color_to_paint(color)
+        self.text_paint(Brush::SolidColor(*color), LogicalSize::default())
     }
 
     fn platform_text_stroke_brush(
@@ -1415,19 +1430,16 @@ impl GlyphRenderer for SkiaItemRenderer<'_> {
         physical_stroke_width: f32,
         size: LogicalSize,
     ) -> Option<Self::PlatformBrush> {
-        match self.brush_to_paint(
-            brush.clone(),
-            size.width_length() * self.scale_factor,
-            size.height_length() * self.scale_factor,
-        ) {
-            Some(mut stroke_paint) => {
+        match self.text_paint(brush, size) {
+            Some(mut text_paint) => {
+                let stroke_paint = &mut text_paint.paint;
                 stroke_paint.set_style(skia_safe::PaintStyle::Stroke);
                 stroke_paint.set_stroke_width(physical_stroke_width);
                 // Set stroke cap/join/miter to match FemtoVG
                 stroke_paint.set_stroke_cap(skia_safe::PaintCap::Butt);
                 stroke_paint.set_stroke_join(skia_safe::PaintJoin::Miter);
                 stroke_paint.set_stroke_miter(10.0);
-                Some(stroke_paint)
+                Some(text_paint)
             }
             None => None,
         }
@@ -1453,11 +1465,12 @@ impl GlyphRenderer for SkiaItemRenderer<'_> {
         y_offset: sharedparley::PhysicalLength,
         glyphs_it: &mut dyn Iterator<Item = sharedparley::parley::layout::Glyph>,
     ) {
-        let Some(type_face) = crate::font_cache::FONT_CACHE
+        let Some(crate::font_cache::Font { typeface: type_face, has_colors }) = crate::font_cache::FONT_CACHE
             .with_borrow_mut(|font_cache| font_cache.font_with_variations(font, synthesis))
         else {
             return;
         };
+        let brush = if has_colors { brush.for_colored_glyphs() } else { brush.solid() };
         let mut style = crate::text_blobs::Style {
             typeface: type_face.unique_id(),
             size: font_size.get(),
@@ -1520,6 +1533,7 @@ impl GlyphRenderer for SkiaItemRenderer<'_> {
             physical_rect.height(),
         );
 
+        let paint = paint.solid();
         if radius.get() <= 0.0 && border.is_none() {
             self.canvas.draw_rect(rect, &paint);
             return;
@@ -1528,9 +1542,10 @@ impl GlyphRenderer for SkiaItemRenderer<'_> {
         let rrect = skia_safe::RRect::new_rect_xy(rect, radius.get(), radius.get());
         self.canvas.draw_rrect(rrect, &paint);
 
-        if let Some(sharedparley::RectangleBorder { brush: mut stroke_paint, width }) = border
+        if let Some(sharedparley::RectangleBorder { brush, width }) = border
             && width.get() > 0.0
         {
+            let mut stroke_paint = brush.solid();
             stroke_paint.set_style(skia_safe::PaintStyle::Stroke);
             stroke_paint.set_stroke_width(width.get());
             stroke_paint.set_anti_alias(true);

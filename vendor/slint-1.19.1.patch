@@ -2581,6 +2581,56 @@ diff -ruN a/i-slint-renderer-skia/cached_image.rs b/i-slint-renderer-skia/cached
      // Report fully opaque images as such to Skia. This allows Skia to skip
      // reading destination pixels back when blending, which is particularly
      // important for the software renderer when it renders directly into
+diff -ruN a/i-slint-renderer-skia/font_cache.rs b/i-slint-renderer-skia/font_cache.rs
+--- i-slint-renderer-skia/font_cache.rs
++++ i-slint-renderer-skia/font_cache.rs
+@@ -16,7 +16,24 @@
+     // Use HashedBlob in key to keep strong reference to font data blob,
+     // preventing eviction from fontique's shared cache (see commit 30a03cf).
+     // The u64 is a hash of variation settings (0 for base typefaces).
+-    fonts: CLruCache<(HashedBlob, u32, u64), Option<skia_safe::Typeface>>,
++    fonts: CLruCache<(HashedBlob, u32, u64), Option<Font>>,
++}
++
++#[derive(Clone)]
++pub struct Font {
++    pub typeface: skia_safe::Typeface,
++    /// Some glyphs, emoji for one, bring their own colors.
++    pub has_colors: bool,
++}
++
++impl From<skia_safe::Typeface> for Font {
++    fn from(typeface: skia_safe::Typeface) -> Self {
++        const COLORS: [[u8; 4]; 4] = [*b"COLR", *b"CBDT", *b"sbix", *b"SVG "];
++        let has_colors = typeface.read_table_tags().is_none_or(|tags| {
++            tags.iter().any(|tag| COLORS.contains(&tag.to_be_bytes()))
++        });
++        Self { typeface, has_colors }
++    }
+ }
+ 
+ impl Default for FontCache {
+@@ -30,7 +47,7 @@
+         &mut self,
+         font: &parley::FontData,
+         synthesis: &fontique::Synthesis,
+-    ) -> Option<skia_safe::Typeface> {
++    ) -> Option<Font> {
+         let variation_settings = synthesis.variation_settings();
+ 
+         let mut variations_hash = 0u64;
+@@ -72,8 +89,9 @@
+             });
+         }
+ 
+-        self.fonts.put(key, typeface.clone());
+-        typeface
++        let font = typeface.map(Font::from);
++        self.fonts.put(key, font.clone());
++        font
+     }
+ 
+     fn load_typeface_internal(&self, font: &parley::FontData) -> Option<skia_safe::Typeface> {
 diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemrenderer.rs
 --- i-slint-renderer-skia/itemrenderer.rs
 +++ i-slint-renderer-skia/itemrenderer.rs
@@ -2697,7 +2747,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          }
      }
  
-@@ -281,18 +356,36 @@
+@@ -281,18 +356,31 @@
          width: PhysicalLength,
          height: PhysicalLength,
      ) -> Option<skia_safe::Paint> {
@@ -2723,25 +2773,20 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          Some(paint)
      }
  
-+    /// A paint for text of one color. Colored glyphs such as emoji take the opacity of the paint
-+    /// but not the color, so a translucent color has to stay in a shader.
-+    fn text_color_to_paint(&self, color: &i_slint_core::Color) -> Option<skia_safe::Paint> {
-+        if color.alpha() == 0 {
-+            return None;
++    fn text_paint(&self, brush: Brush, size: LogicalSize) -> Option<TextPaint> {
++        if let Brush::SolidColor(color) = brush {
++            let paint = self.default_paint().unwrap_or_default();
++            return (color.alpha() > 0).then_some(TextPaint { paint, color: Some(color) });
 +        }
-+        let mut paint = self.default_paint().unwrap_or_default();
-+        if color.alpha() == u8::MAX {
-+            crate::set_solid_color(&mut paint, color);
-+        } else {
-+            paint.set_shader(crate::color_shader(color));
-+        }
-+        Some(paint)
++        let size = size * self.scale_factor;
++        let paint = self.brush_to_paint(brush, size.width_length(), size.height_length())?;
++        Some(TextPaint { paint, color: None })
 +    }
 +
      fn brush_to_shader(
          mut paint: skia_safe::Paint,
          brush: Brush,
-@@ -421,6 +514,32 @@
+@@ -421,6 +509,32 @@
              item_rc,
              || {
                  let image = item.source();
@@ -2774,7 +2819,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
                  super::cached_image::as_skia_image(
                      image,
                      &|| item.target_size(),
-@@ -435,7 +554,7 @@
+@@ -435,7 +549,7 @@
                      if !brush.is_transparent() {
                          self.colorize_image(skia_image, brush)
                      } else {
@@ -2783,7 +2828,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
                      }
                  })
              },
-@@ -494,10 +613,7 @@
+@@ -494,10 +608,7 @@
  
          let _saved_canvas = self.pixel_align_origin_auto_restore();
          for fit in fits {
@@ -2794,7 +2839,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
              let src = skia_safe::IRect::from_xywh(
                  skia_image.width() * fit.clip_rect.origin.x / source_size.width as i32,
                  skia_image.height() * fit.clip_rect.origin.y / source_size.height as i32,
-@@ -513,6 +629,8 @@
+@@ -513,6 +624,8 @@
                  .into();
  
              if let Some(tiled_offset) = fit.tiled {
@@ -2803,7 +2848,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
                  let matrix = Matrix::translate(((fit.offset.x as i32), (fit.offset.y as i32)))
                      * Matrix::scale((
                          fit.source_to_target_x * source_size.width as f32
-@@ -557,19 +675,16 @@
+@@ -557,19 +670,16 @@
                      paint.set_shader(shader);
                      self.canvas.draw_paint(&paint);
                  }
@@ -2830,7 +2875,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          }
      }
  
-@@ -589,6 +704,50 @@
+@@ -589,6 +699,50 @@
          RenderingResult::ContinueRenderingWithoutChildren
      }
  
@@ -2881,7 +2926,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
      // Snap the alignment anchor; the caller restores the canvas when this returns true.
      fn save_canvas_and_pixel_align_origin(&self, anchor: PhysicalPoint) -> bool {
          let local_to_device = self.canvas.local_to_device_as_3x3();
-@@ -956,7 +1115,12 @@
+@@ -956,7 +1110,12 @@
              return;
          };
          self.canvas.save();
@@ -2895,7 +2940,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          let paint = Self::backdrop_layer_paint(self.current_state.alpha);
          let layer = skia_safe::canvas::SaveLayerRec::default()
              .bounds(&bounds)
-@@ -968,18 +1132,37 @@
+@@ -968,18 +1127,37 @@
      }
  
      fn combine_clip(&mut self, rect: LogicalRect, radius: LogicalBorderRadius) -> bool {
@@ -2935,7 +2980,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          let distance = distance * self.scale_factor;
          self.canvas.translate(skia_safe::Vector::from((distance.x, distance.y)));
      }
-@@ -991,11 +1174,13 @@
+@@ -991,11 +1169,13 @@
      fn rotate(&mut self, angle_in_degrees: f32) {
          self.current_state.transform =
              self.current_state.transform.pre_rotate(euclid::Angle::degrees(angle_in_degrees));
@@ -2949,7 +2994,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          self.canvas.scale((x_factor, y_factor));
      }
  
-@@ -1004,13 +1189,27 @@
+@@ -1004,13 +1184,27 @@
      }
  
      fn save_state(&mut self) {
@@ -2981,7 +3026,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
      }
  
      fn scale_factor(&self) -> ScaleFactor {
-@@ -1105,26 +1304,13 @@
+@@ -1105,26 +1299,13 @@
                  paint.set_alpha_f(opacity);
                  paint
              };
@@ -3010,7 +3055,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
      }
  
      fn visit_layer(
-@@ -1183,6 +1369,8 @@
+@@ -1183,6 +1364,8 @@
              self.text_layout_cache,
              self.box_shadow_cache,
          );
@@ -3019,17 +3064,55 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          sub_renderer.translate(-bounding_rect.origin.to_vector());
  
          i_slint_core::item_rendering::render_item_children(
-@@ -1204,6 +1392,9 @@
+@@ -1196,32 +1379,49 @@
+     }
+ }
+ 
++/// What text is drawn with. The font decides how its color gets into the paint.
++#[derive(Clone)]
++pub struct TextPaint {
++    paint: skia_safe::Paint,
++    /// Not in the paint yet.
++    color: Option<Color>,
++}
++
++impl TextPaint {
++    /// For glyphs with colors of their own. They take the opacity of the paint but not its color,
++    /// so the opacity of the color must not get into the paint.
++    fn for_colored_glyphs(mut self) -> skia_safe::Paint {
++        if let Some(color) = &self.color {
++            self.paint.set_shader(crate::color_shader(color));
++        }
++        self.paint
++    }
++
++    /// For everything else.
++    fn solid(mut self) -> skia_safe::Paint {
++        if let Some(color) = &self.color {
++            crate::set_solid_color(&mut self.paint, color);
++        }
++        self.paint
++    }
++}
++
+ impl GlyphRenderer for SkiaItemRenderer<'_> {
+-    type PlatformBrush = skia_safe::Paint;
++    type PlatformBrush = TextPaint;
+ 
+     fn platform_text_fill_brush(
+         &mut self,
          brush: i_slint_core::Brush,
          size: LogicalSize,
      ) -> Option<Self::PlatformBrush> {
-+        if let Brush::SolidColor(color) = &brush {
-+            return self.text_color_to_paint(color);
-+        }
-         self.brush_to_paint(
-             brush,
-             size.width_length() * self.scale_factor,
-@@ -1215,13 +1406,7 @@
+-        self.brush_to_paint(
+-            brush,
+-            size.width_length() * self.scale_factor,
+-            size.height_length() * self.scale_factor,
+-        )
++        self.text_paint(brush, size)
+     }
+ 
+     fn platform_brush_for_color(
          &mut self,
          color: &i_slint_core::Color,
      ) -> Option<Self::PlatformBrush> {
@@ -3040,14 +3123,45 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
 -            paint.set_shader(crate::color_shader(color));
 -            Some(paint)
 -        }
-+        self.text_color_to_paint(color)
++        self.text_paint(Brush::SolidColor(*color), LogicalSize::default())
      }
  
      fn platform_text_stroke_brush(
-@@ -1273,6 +1458,12 @@
+@@ -1230,19 +1430,16 @@
+         physical_stroke_width: f32,
+         size: LogicalSize,
+     ) -> Option<Self::PlatformBrush> {
+-        match self.brush_to_paint(
+-            brush.clone(),
+-            size.width_length() * self.scale_factor,
+-            size.height_length() * self.scale_factor,
+-        ) {
+-            Some(mut stroke_paint) => {
++        match self.text_paint(brush, size) {
++            Some(mut text_paint) => {
++                let stroke_paint = &mut text_paint.paint;
+                 stroke_paint.set_style(skia_safe::PaintStyle::Stroke);
+                 stroke_paint.set_stroke_width(physical_stroke_width);
+                 // Set stroke cap/join/miter to match FemtoVG
+                 stroke_paint.set_stroke_cap(skia_safe::PaintCap::Butt);
+                 stroke_paint.set_stroke_join(skia_safe::PaintJoin::Miter);
+                 stroke_paint.set_stroke_miter(10.0);
+-                Some(stroke_paint)
++                Some(text_paint)
+             }
+             None => None,
+         }
+@@ -1268,11 +1465,18 @@
+         y_offset: sharedparley::PhysicalLength,
+         glyphs_it: &mut dyn Iterator<Item = sharedparley::parley::layout::Glyph>,
+     ) {
+-        let Some(type_face) = crate::font_cache::FONT_CACHE
++        let Some(crate::font_cache::Font { typeface: type_face, has_colors }) = crate::font_cache::FONT_CACHE
+             .with_borrow_mut(|font_cache| font_cache.font_with_variations(font, synthesis))
          else {
              return;
          };
++        let brush = if has_colors { brush.for_colored_glyphs() } else { brush.solid() };
 +        let mut style = crate::text_blobs::Style {
 +            typeface: type_face.unique_id(),
 +            size: font_size.get(),
@@ -3057,7 +3171,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          let mut font = skia_safe::Font::from_typeface(type_face, font_size.get());
          font.set_subpixel(true);
          // The typeface itself is cached (keyed on blob + variation settings, not synthesis), so
-@@ -1284,21 +1475,35 @@
+@@ -1284,21 +1488,35 @@
          if let Some(skew_degrees) = synthesis.skew() {
              // Skia skews text left/right relative to the y-axis; a negative skew leans glyphs
              // to the right, matching the forward lean of real italic/oblique faces.
@@ -3106,6 +3220,26 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
      }
  
      fn fill_rectangle(
+@@ -1315,6 +1533,7 @@
+             physical_rect.height(),
+         );
+ 
++        let paint = paint.solid();
+         if radius.get() <= 0.0 && border.is_none() {
+             self.canvas.draw_rect(rect, &paint);
+             return;
+@@ -1323,9 +1542,10 @@
+         let rrect = skia_safe::RRect::new_rect_xy(rect, radius.get(), radius.get());
+         self.canvas.draw_rrect(rrect, &paint);
+ 
+-        if let Some(sharedparley::RectangleBorder { brush: mut stroke_paint, width }) = border
++        if let Some(sharedparley::RectangleBorder { brush, width }) = border
+             && width.get() > 0.0
+         {
++            let mut stroke_paint = brush.solid();
+             stroke_paint.set_style(skia_safe::PaintStyle::Stroke);
+             stroke_paint.set_stroke_width(width.get());
+             stroke_paint.set_anti_alias(true);
 diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
 --- i-slint-renderer-skia/lib.rs
 +++ i-slint-renderer-skia/lib.rs
