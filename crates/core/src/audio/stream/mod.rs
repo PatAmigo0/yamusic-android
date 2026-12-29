@@ -312,7 +312,7 @@ impl Buf {
         self.cv.notify_all();
     }
 
-    fn is_abandoned(self: &Arc<Self>) -> bool {
+    pub(crate) fn is_abandoned(self: &Arc<Self>) -> bool {
         Arc::strong_count(self) == 1 || self.state.lock().unwrap().dropped
     }
 

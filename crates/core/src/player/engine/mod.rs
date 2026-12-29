@@ -643,8 +643,14 @@ impl Engine {
                 }
             }
             Msg::Prefetch { request, key, res } => {
+                // Загрузка, которая уже не нужна, спит и сама об этом не узнает.
+                let refuse = |res: Result<Audio, String>| {
+                    if let Ok((buf, ..)) = res {
+                        buf.abandon();
+                    }
+                };
                 if request != self.prefetch_request || self.prefetching.as_ref() != Some(&key) {
-                    return;
+                    return refuse(res);
                 }
                 self.prefetching = None;
                 let id = &key.id;
@@ -653,7 +659,7 @@ impl Engine {
                     if waiting {
                         self.start_download();
                     }
-                    return;
+                    return refuse(res);
                 }
                 match res {
                     Ok(b) if waiting => self.play_loaded(b),

@@ -228,6 +228,18 @@ fn changing_quality_discards_ready_and_inflight_prefetch() {
 }
 
 #[test]
+fn a_prefetch_that_came_too_late_lets_its_connection_go() {
+    let mut engine = engine_with(&[1]);
+    let buf = Buf::from_bytes(include_bytes!("../../../tests/fixtures/silence.mp3"));
+    let audio = (buf.clone(), Decoded::open(buf.reader()).unwrap(), "MP3".into());
+    // Загрузка держит свою ссылку и спит, пока ей не скажут.
+    let _download = buf.clone();
+    assert!(!buf.is_abandoned());
+    engine.handle(Msg::Prefetch { request: engine.prefetch_request.wrapping_sub(1), key: PrefetchKey::current("7"), res: Ok(audio) });
+    assert!(buf.is_abandoned());
+}
+
+#[test]
 fn logout_clears_track_repeat() {
     let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
     e.cmd(Cmd::Repeat(Repeat::One));
