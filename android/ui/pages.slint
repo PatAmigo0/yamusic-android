@@ -922,18 +922,20 @@ component BlockView inherits Rectangle {
             }
         }
     }
-    if root.kind == K.pair: Rectangle {
+    if root.kind == K.pair: pair := Rectangle {
         y: root.top;
         height: 84px;
+        // «Мне нравится» длиннее «Истории».
+        property <length> first: (self.width - 32px) * 0.56;
         for c[i] in root.block.cards: Rectangle {
-            x: 16px + i * (parent.width - 32px) / 2;
-            width: (parent.width - 32px) / 2;
+            x: 16px + (i == 0 ? 0px : pair.first);
+            width: i == 0 ? pair.first : pair.width - 32px - pair.first;
             Rectangle {
                 x: 8px;
                 y: 10px;
                 width: 56px;
                 height: 56px;
-                border-radius: 6px;
+                border-radius: T.round-cover;
                 background: T.card;
             }
             Cover {
@@ -944,19 +946,19 @@ component BlockView inherits Rectangle {
                 source: c.cover;
             }
             Text {
-                x: 80px;
+                x: 72px;
                 y: 18px;
-                width: parent.width - 84px;
+                width: parent.width - 76px;
                 text: c.title;
                 color: T.fg;
-                font-size: 17px;
+                font-size: 16px;
                 font-weight: 500;
                 overflow: elide;
             }
             Text {
-                x: 80px;
+                x: 72px;
                 y: 42px;
-                width: parent.width - 84px;
+                width: parent.width - 76px;
                 height: 36px;
                 text: c.subtitle;
                 color: T.fg.with-alpha(0.50);
@@ -978,6 +980,7 @@ component BlockView inherits Rectangle {
             x: 16px + i * (promo.w + 12px);
             width: promo.w;
             Rectangle {
+                y: 0;
                 height: promo.w * 0.56;
                 border-radius: T.round-sheet;
                 clip: true;
