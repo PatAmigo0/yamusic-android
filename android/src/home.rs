@@ -1,6 +1,6 @@
 //! Колесо волн под плашкой трека. Данные качаются в фоне, состояние живёт в UI-потоке.
 
-use crate::blob::{self, Blob};
+use crate::blob;
 use crate::covers::Images;
 use crate::session::Session;
 use crate::{App, WheelCard};
@@ -106,16 +106,16 @@ pub fn wheel_item(i: usize) -> Option<WheelItem> {
 
 impl Home {
     /// Поставить колесо. Возвращает обложки, которых ещё нет: номер карточки и адрес.
-    fn set_wheel(&mut self, items: Vec<WheelItem>, blobs: Vec<Blob>) -> Option<(Images, u64, u32, Vec<(usize, String)>)> {
+    fn set_wheel(&mut self, items: Vec<WheelItem>, blobs: Vec<blob::Painted>) -> Option<(Images, u64, u32, Vec<(usize, String)>)> {
         let ui = self.ui.upgrade()?;
         self.turn += 1;
         self.waiting.clear();
-        let cards = items.iter().zip(blobs).map(|(w, blob)| WheelCard {
+        let cards = items.iter().zip(blob::pictures(blobs)).map(|(w, blob)| WheelCard {
             name: w.name.clone().into(),
             description: w.description.clone().into(),
             cover: Default::default(),
             round: w.round,
-            blob: slint::Image::from_rgba8(blob),
+            blob,
         });
         let mut covers = Vec::new();
         if items.len() != self.wheel.len() {

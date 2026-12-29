@@ -186,11 +186,18 @@ pub fn track_row(t: &Track) -> Row {
 
 /// Фото исполнителя тает книзу, к плашке трека, как у оригинала. Считаем в фоне: в нём миллион пикселей.
 fn fade_later(id: String, img: &Image) {
-    let Some(mut photo) = img.to_rgba8() else { return };
+    let Some(make) = covers::maker(img) else { return };
+    let fade = move || {
+        let mut photo = make()?;
+        fade_bottom(&mut photo);
+        Some(photo)
+    };
     let session = Session::now();
     std::thread::spawn(move || {
-        fade_bottom(&mut photo);
-        deliver(session, id, Ok(photo), "фото исполнителя", |_, ui, photo| set_pic(&ui.global::<Now>(), Pic::Cutout, Image::from_rgba8(photo)));
+        let Some(photo) = fade() else { return };
+        deliver(session, id, Ok((photo, fade)), "фото исполнителя", |_, ui, (photo, fade)| {
+            set_pic(&ui.global::<Now>(), Pic::Cutout, covers::picture(photo, fade));
+        });
     });
 }
 

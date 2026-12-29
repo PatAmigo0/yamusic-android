@@ -18,6 +18,12 @@ pub struct RgbaImage {
     pub height: u32,
 }
 
+/// Картинка и файл, из которого её можно распаковать снова.
+pub struct Picture {
+    pub image: RgbaImage,
+    pub file: Arc<[u8]>,
+}
+
 /// Когда запрос можно снять с очереди.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Ask {
@@ -37,9 +43,19 @@ struct Job {
     batch: u64,
 }
 
+type Errand = Box<dyn FnOnce() + Send>;
+
+/// Что взял рабочий поток.
+enum Work {
+    Load(Job),
+    Errand(Errand),
+}
+
 #[derive(Default)]
 struct Jobs {
     list: Vec<Job>,
+    /// Без них на экране дыра: идут раньше загрузок.
+    errands: std::collections::VecDeque<Errand>,
     batch: u64,
 }
 
@@ -61,7 +77,7 @@ impl Jobs {
 }
 
 type Queue = Arc<(Mutex<Jobs>, Condvar)>;
-type OnDone = Arc<dyn Fn(String, Option<RgbaImage>) + Send + Sync>;
+type OnDone = Arc<dyn Fn(String, Option<Picture>) + Send + Sync>;
 
 /// Картинки крупнее не разбираем: четыре потока вместе заняли бы сотни мегабайт.
 const MAX_SIDE: u32 = 4096;
@@ -210,19 +226,27 @@ pub fn load(http: &Client, url: &str) -> Result<Vec<u8>, String> {
 
 fn worker(http: Client, queue: Queue, on_done: OnDone) {
     loop {
-        let (key, px) = {
+        let work = {
             let (lock, cv) = &*queue;
             let mut q = lock.lock().unwrap();
             loop {
-                if let Some(job) = q.next() {
-                    break (job.key, job.px);
+                if let Some(work) = q.errands.pop_front().map(Work::Errand).or_else(|| q.next().map(Work::Load)) {
+                    break work;
                 }
                 q = cv.wait(q).unwrap();
             }
         };
+        let Job { key, px, .. } = match work {
+            Work::Load(job) => job,
+            Work::Errand(run) => {
+                run();
+                continue;
+            }
+        };
         let src = key.rsplit_once('#').map_or(key.as_str(), |(u, _)| u);
-        let img = load(&http, src).map_err(|e| log(format!("обложка {key}: {e}"))).ok().and_then(|b| decode(&b, px));
-        on_done(key, img);
+        let file = load(&http, src).map_err(|e| log(format!("обложка {key}: {e}"))).ok();
+        let picture = file.and_then(|file| Some(Picture { image: decode(&file, px)?, file: file.into() }));
+        on_done(key, picture);
     }
 }
 
@@ -234,7 +258,7 @@ pub struct Loader {
 
 impl Loader {
     /// Запустить пул воркеров; `on_done` вызывается из рабочего потока.
-    pub fn new(on_done: impl Fn(String, Option<RgbaImage>) + Send + Sync + 'static) -> Loader {
+    pub fn new(on_done: impl Fn(String, Option<Picture>) + Send + Sync + 'static) -> Loader {
         let http = Client::builder().timeout(Duration::from_secs(30)).build().expect("http client");
         let queue: Queue = Default::default();
         let on_done: OnDone = Arc::new(on_done);
@@ -246,6 +270,13 @@ impl Loader {
                 .expect("img thread");
         }
         Loader { queue }
+    }
+
+    /// Сделать что-то в тех же потоках раньше всех загрузок.
+    pub fn run(&self, errand: impl FnOnce() + Send + 'static) {
+        let (lock, cv) = &*self.queue;
+        lock.lock().unwrap().errands.push_back(Box::new(errand));
+        cv.notify_one();
     }
 
     /// Дальше просят обложки другого куска страницы: он важнее прежних.

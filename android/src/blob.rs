@@ -1,7 +1,7 @@
 //! Подложка карточки в колесе волн: арка цвета карточки, освещённая сверху справа и
 //! тающая книзу. Форма и яркость сняты по пикселям со скриншота оригинала.
 
-use slint::{Rgba8Pixel, SharedPixelBuffer};
+use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use std::collections::{HashMap, HashSet};
 
 /// Размер арки в dp, как в разметке ui/app.slint.
@@ -10,10 +10,23 @@ const HEIGHT: f32 = 160.0;
 /// Пикселей картинки на dp: подложка размытая, полной плотности экрана ей не нужно.
 const DENSITY: f32 = 2.0;
 
-pub type Blob = SharedPixelBuffer<Rgba8Pixel>;
+type Blob = SharedPixelBuffer<Rgba8Pixel>;
+
+/// Нарисованная подложка и её цвет.
+pub struct Painted {
+    color: [u8; 3],
+    pixels: Blob,
+}
+
+/// Картинки для окна; одинаковые цвета делят одну.
+pub fn pictures(blobs: Vec<Painted>) -> Vec<Image> {
+    let mut ready: HashMap<[u8; 3], Image> = HashMap::new();
+    let picture = |b: Painted| ready.entry(b.color).or_insert_with(|| crate::covers::picture(b.pixels, move || Some(render(b.color)))).clone();
+    blobs.into_iter().map(picture).collect()
+}
 
 /// Подложки для карточек; одинаковые цвета делят одну картинку. Считать в фоне: это миллион пикселей.
-pub fn for_colors(colors: impl Iterator<Item = Option<[u8; 3]>>) -> Vec<Blob> {
+pub fn for_colors(colors: impl Iterator<Item = Option<[u8; 3]>>) -> Vec<Painted> {
     let colors: Vec<_> = colors.map(tint).collect();
     let unique: HashSet<_> = colors.iter().copied().collect();
     // Каждая на своём ядре: колесо ждёт самую долгую, а не все по очереди.
@@ -21,7 +34,8 @@ pub fn for_colors(colors: impl Iterator<Item = Option<[u8; 3]>>) -> Vec<Blob> {
         let drawing: Vec<_> = unique.into_iter().map(|color| (color, sc.spawn(move || render(color)))).collect();
         drawing.into_iter().filter_map(|(color, blob)| Some((color, blob.join().ok()?))).collect()
     });
-    colors.iter().map(|color| ready.get(color).cloned().unwrap_or_else(|| Blob::new(1, 1))).collect()
+    let paint = |color| Painted { color, pixels: ready.get(&color).cloned().unwrap_or_else(|| Blob::new(1, 1)) };
+    colors.into_iter().map(paint).collect()
 }
 
 fn render(color: [u8; 3]) -> Blob {

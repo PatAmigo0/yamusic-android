@@ -9,7 +9,7 @@ mod state;
 mod text;
 mod track;
 
-use crate::covers::Images;
+use crate::covers::{self, Images};
 use crate::session::Session;
 use crate::{App, ArtistCard, DeviceRow, Now, Row};
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
