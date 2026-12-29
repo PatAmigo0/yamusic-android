@@ -69,7 +69,10 @@ pub(super) fn menu_action(n: i32) {
             player.send(Cmd::LikeTrack(t, None));
             with(|s| {
                 if let Some(ui) = s.ui.upgrade() {
-                    ui.global::<Pages>().set_menu_liked(liked);
+                    let pages = ui.global::<Pages>();
+                    pages.set_menu_liked(liked);
+                    // Лайк снимает «Не нравится».
+                    pages.set_menu_disliked(pages.get_menu_disliked() && !liked);
                 }
             });
         }
@@ -279,15 +282,15 @@ pub(super) fn action(b: usize, n: i32) {
                 if uid.is_empty() {
                     return;
                 }
-                let (page, name) = (e.key.clone(), format!("{what}:{key}"));
-                let number = s.likes.start(&name, !liked, liked);
+                let page = e.key.clone();
+                let number = s.likes.start(&page, !liked, liked);
                 s.show_like(&page, b, liked);
                 let (api, session) = (s.api.clone(), Session::now());
                 crate::session::in_order(move || {
                     let sent = api.like_entity(&uid, what, &key, !liked);
                     let accepted = sent.inspect_err(|e| log(format!("лайк: {e}"))).is_ok();
                     session.post(move || {
-                        let back = with(|s| s.likes.finish(&name, number, liked, accepted).inspect(|&saved| s.show_like(&page, b, saved))).flatten();
+                        let back = with(|s| s.likes.finish(&page, number, liked, accepted).inspect(|&saved| s.show_like(&page, b, saved))).flatten();
                         if back.is_some() {
                             crate::toast("Отметка не сохранилась");
                         }

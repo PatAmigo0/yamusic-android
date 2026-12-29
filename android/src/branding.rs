@@ -1,7 +1,6 @@
 //! Шрифты и иконки: из установленной Яндекс Музыки или с music.yandex.ru.
 
 use super::*;
-use std::sync::{Condvar, Mutex};
 
 pub(super) fn set_icons(ui: &App, icons: Icons) {
     ui.set_icons(icons.clone());
@@ -10,20 +9,6 @@ pub(super) fn set_icons(ui: &App, icons: Icons) {
 
 /// После какой неудачной попытки показать те шрифты и иконки, что есть.
 pub(super) const ASSET_SHOW_AFTER: u64 = 3;
-/// Около десяти минут.
-pub(super) const ASSET_TRIES: u64 = 30;
-/// Дольше этого между попытками не ждём.
-pub(super) const ASSET_PAUSE: u64 = 30;
-
-/// Сколько раз появлялась сеть: кто её ждёт, ждёт смены числа.
-static ONLINE: (Mutex<u64>, Condvar) = (Mutex::new(0), Condvar::new());
-
-/// Появилась сеть.
-pub(super) fn online() {
-    *ONLINE.0.lock().unwrap() += 1;
-    ONLINE.1.notify_all();
-}
-
 /// При первом запуске шрифты и иконки едут в фоне, дальше лежат на диске.
 pub(super) fn load_web_assets(ui: &App) {
     if assets::web_ready() {
@@ -31,8 +16,7 @@ pub(super) fn load_web_assets(ui: &App) {
     }
     let weak = ui.as_weak();
     std::thread::spawn(move || {
-        for attempt in 1.. {
-            let seen = *ONLINE.0.lock().unwrap();
+        online::retry(|attempt| {
             let ready = assets::download_web();
             if ready || attempt == ASSET_SHOW_AFTER {
                 let weak = weak.clone();
@@ -43,18 +27,8 @@ pub(super) fn load_web_assets(ui: &App) {
                     }
                 });
             }
-            if ready {
-                return;
-            }
-            // Первые минуты пробуем по таймеру, дальше только когда появится сеть.
-            let count = ONLINE.0.lock().unwrap();
-            if attempt < ASSET_TRIES {
-                let pause = Duration::from_secs((2 * attempt).min(ASSET_PAUSE));
-                drop(ONLINE.1.wait_timeout_while(count, pause, |now| *now == seen));
-            } else {
-                drop(ONLINE.1.wait_while(count, |now| *now == seen));
-            }
-        }
+            ready
+        })
     });
 }
 

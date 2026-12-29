@@ -23,7 +23,7 @@ pub(super) struct State {
     pub(super) liked_artists: HashSet<String>,
     pub(super) disliked_artists: HashSet<String>,
     /// Отметки исполнителей, на которые сервер ещё не ответил.
-    pub(super) artist_edits: Edits<artists::Marks>,
+    pub(super) artist_edits: Edits<String, artists::Marks>,
     pub(super) similar: Vec<Track>,
     pub(super) playlists: Vec<Playlist>,
     pub(super) playlist_rows: Rc<VecModel<Row>>,
@@ -33,6 +33,8 @@ pub(super) struct State {
     pub(super) changed_at: Option<Instant>,
     /// Подробности о треке, пока его, может быть, пролистывают.
     pub(super) details: slint::Timer,
+    /// Что-то из подробностей не загрузилось.
+    pub(super) details_failed: bool,
 }
 
 thread_local! {
@@ -72,7 +74,10 @@ pub(super) fn deliver<T: Send + 'static>(session: Session, id: String, res: api:
                 }
             }
             Ok(_) => {}
-            Err(e) => log(format!("{what}: {e}")),
+            Err(e) => {
+                log(format!("{what}: {e}"));
+                s.details_missing(&id);
+            }
         });
     });
 }
@@ -124,6 +129,7 @@ pub fn start(ui: &App, api: Arc<Api>, images: Images) {
             playlists_seq: 0,
             changed_at: None,
             details: slint::Timer::default(),
+            details_failed: false,
         })
     });
 }

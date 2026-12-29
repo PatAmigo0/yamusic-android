@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::api::ynison::{Change, Event, Now, Playback, Playing, Session, Update};
 use crate::player::wave_session::resolve_playing;
-use crate::player::Msg;
+use crate::player::{Done, Msg};
 
 use super::Engine;
 
@@ -30,6 +30,14 @@ pub(super) struct Ynison {
     pub last_playback: Option<Playback>,
     published: Option<Instant>,
     paused_since: Option<Instant>,
+    pub transfer: Transfer,
+}
+
+/// Перевод музыки на другое устройство. Пока сервер не ответил, следующий выбор ждёт.
+#[derive(Default)]
+pub(super) struct Transfer {
+    pub busy: bool,
+    pub next: Option<(Option<String>, Done)>,
 }
 
 impl Ynison {
@@ -39,7 +47,8 @@ impl Ynison {
     }
 
     pub fn reset(&mut self) {
-        *self = Self { remote_request: self.remote_request + 1, system_volume: self.system_volume, ..Self::default() };
+        let transfer = std::mem::take(&mut self.transfer);
+        *self = Self { remote_request: self.remote_request + 1, system_volume: self.system_volume, transfer, ..Self::default() };
     }
 }
 
@@ -156,7 +165,13 @@ impl Engine {
         }
     }
 
-    pub(super) fn transfer_device(&mut self, target: Option<String>, done: Box<dyn FnOnce(crate::api::Res<()>) + Send>) {
+    pub(super) fn transfer_device(&mut self, target: Option<String>, done: Done) {
+        if self.ynison.transfer.busy {
+            if let Some((_, forgotten)) = self.ynison.transfer.next.replace((target, done)) {
+                forgotten(Err("отменено".into()));
+            }
+            return;
+        }
         let Some(api) = self.api.clone() else {
             done(Err("нет входа".into()));
             return;
@@ -171,12 +186,11 @@ impl Engine {
                     n
                 })
             };
+            self.ynison.transfer.busy = true;
             let (tx, auth_gen) = (self.tx.clone(), self.auth_gen);
             std::thread::spawn(move || {
                 let res = crate::api::ynison::transfer(api.token(), &crate::api::ynison::device_id(), &target_id, now);
-                if res.is_ok() {
-                    let _ = tx.send(Msg::TransferOut { auth_gen });
-                }
+                let _ = tx.send(Msg::Transferred { auth_gen, accepted: res.is_ok() });
                 done(res);
             });
             return;
@@ -191,6 +205,17 @@ impl Engine {
             let res = crate::api::ynison::playing(api.token(), &ctl).and_then(|p| resolve_playing(&api, p));
             let _ = tx.send(Msg::Claimed { auth_gen, request, res, done });
         });
+    }
+
+    /// Сервер ответил на перевод: музыка уже там, а если за это время выбрали другое, черёд за ним.
+    pub(super) fn transferred(&mut self, accepted: bool) {
+        self.ynison.transfer.busy = false;
+        if accepted {
+            self.lose_ynison();
+        }
+        if let Some((target, done)) = self.ynison.transfer.next.take() {
+            self.transfer_device(target, done);
+        }
     }
 
     pub(super) fn tick_ynison(&mut self) {

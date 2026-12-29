@@ -8,13 +8,8 @@ use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 use yamusic_core::api::{self, Api, WheelItem};
 use yamusic_core::config::log;
-
-/// Колесо без сети ждёт около десяти минут.
-const TRIES: u32 = 15;
-const PAUSE: Duration = Duration::from_secs(5);
 
 struct Home {
     ui: slint::Weak<App>,
@@ -37,21 +32,23 @@ pub fn start(ui: &App, api: Arc<Api>, images: Images) {
     });
     let session = Session::now();
     std::thread::spawn(move || {
-        for attempt in 1..=TRIES {
-            match api.wheel(&[]) {
-                Ok(items) => {
-                    let blobs = blob::for_colors(items.iter().map(|w| w.color));
-                    return session.post(move || {
-                        with_home(|h| h.set_wheel(items, blobs));
-                    });
-                }
-                Err(e) => log(format!("колесо: {e}")),
-            }
-            std::thread::sleep(PAUSE * attempt);
+        crate::online::retry(|_| {
             if !session.is_current() {
-                return;
+                return true;
             }
-        }
+            let items = match api.wheel(&[]) {
+                Ok(items) => items,
+                Err(e) => {
+                    log(format!("колесо: {e}"));
+                    return false;
+                }
+            };
+            let blobs = blob::for_colors(items.iter().map(|w| w.color));
+            session.post(move || {
+                with_home(|h| h.set_wheel(items, blobs));
+            });
+            true
+        })
     });
 }
 

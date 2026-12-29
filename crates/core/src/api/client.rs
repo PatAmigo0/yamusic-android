@@ -636,6 +636,13 @@ impl Api {
     /// загрузку на следующем куске.
     pub fn download_to(&self, url: &str, path: &std::path::Path, part: &mut Partial, stop: &std::sync::atomic::AtomicBool) -> Res<u64> {
         use std::io::{Read as _, Seek as _, Write as _};
+        // Систему могли попросить очистить кэш: дописывать стало не к чему.
+        if part.have > 0 && !path.metadata().is_ok_and(|m| m.len() >= part.have) {
+            *part = Partial::default();
+        }
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("файл: {e}"))?;
+        }
         let mut resp = match self.open_from(url, part.have) {
             // Середину не отдали: начинаем сначала.
             Err(e) if part.have > 0 && !is_network_error(&e) => {

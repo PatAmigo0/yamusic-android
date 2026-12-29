@@ -70,9 +70,15 @@ pub fn clear_disk() {
     disk().clear();
 }
 
+/// Публичный Wi-Fi отвечает своей страницей с кодом 200: на диске она осталась бы вместо обложки.
+fn is_picture(bytes: &[u8]) -> bool {
+    use image::ImageFormat::{Jpeg, Png, WebP};
+    matches!(image::guess_format(bytes), Ok(Jpeg | Png | WebP))
+}
+
 /// Файл картинки, если он уже на диске.
 pub fn saved(url: &str) -> Option<Vec<u8>> {
-    disk().read(&file_name(&[url.as_bytes()]))
+    disk().read(&file_name(&[url.as_bytes()])).filter(|bytes| is_picture(bytes))
 }
 
 /// Файл картинки: с диска, а если его там нет, из сети.
@@ -88,9 +94,7 @@ pub fn load(http: &Client, url: &str) -> Result<Vec<u8>, String> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err("слишком большая картинка".into());
     }
-    // Публичный Wi-Fi отвечает своей страницей с кодом 200: на диске она осталась бы вместо обложки.
-    use image::ImageFormat::{Jpeg, Png, WebP};
-    if !matches!(image::guess_format(&bytes), Ok(Jpeg | Png | WebP)) {
+    if !is_picture(&bytes) {
         return Err("ответ не картинка".into());
     }
     // Аватар по тому же адресу меняется, обложка нет.

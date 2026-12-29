@@ -9,6 +9,7 @@ mod look;
 mod media;
 mod mood;
 mod now;
+mod online;
 mod original;
 mod pages;
 mod player_ui;

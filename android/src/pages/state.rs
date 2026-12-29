@@ -37,7 +37,7 @@ pub(super) struct St {
     /// Трек и источник, для которых уже решено, играет ли открытая страница.
     pub(super) heard: (String, Source),
     /// Лайки альбомов и плейлистов, на которые сервер ещё не ответил.
-    pub(super) likes: Edits<bool>,
+    pub(super) likes: Edits<Key, bool>,
 }
 
 thread_local! {
@@ -118,7 +118,7 @@ impl St {
         let is_fresh = self.cache.is_fresh(&key);
         let shown = self.cache.get(&key).or_else(|| self.saved.remove(&key).map(Rc::new));
         let is_shown = shown.is_some();
-        self.stack.push(Entry { id, key: key.clone(), data: shown, error: String::new(), scroll: 0.0, query: SharedString::default(), liked: None, edited: id, blocks: Rc::new(VecModel::default()), parts: Vec::new() });
+        self.stack.push(Entry { id, key: key.clone(), data: shown, error: String::new(), scroll: 0.0, query: SharedString::default(), liked: self.likes.shown(&key), edited: id, blocks: Rc::new(VecModel::default()), parts: Vec::new() });
         self.show();
         if !is_fresh {
             self.request(id, key, is_shown);
@@ -175,10 +175,13 @@ impl St {
         match res {
             Ok(mut d) => {
                 if let Some(old) = &e.data {
-                    d.keep_choices(old, e.liked);
+                    d.keep_choices(old);
                     if let Some(scroll) = scroll.filter(|_| is_top) {
                         e.scroll = scroll;
                     }
+                }
+                if let (Some(liked), Some(head)) = (e.liked, d.head.first_mut()) {
+                    head.liked = liked;
                 }
                 let mut d = Rc::new(d);
                 d.mark_artist();

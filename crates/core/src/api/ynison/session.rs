@@ -127,7 +127,13 @@ impl Pending {
                 self.status = Some(now.playback);
                 self.queue = Some(now);
             }
-            Update::Status(status) => self.status = Some(status),
+            Update::Status(status) => {
+                self.status = Some(status);
+                // Очередь ещё не ушла, а после обрыва уйдёт и второй раз: пауза должна быть и в ней.
+                if let Some(now) = &mut self.queue {
+                    now.playback = status;
+                }
+            }
             Update::Volume(v) => self.volume = Some(v),
             Update::Reconnect => self.reconnect = true,
             Update::Leave(status, done) => {

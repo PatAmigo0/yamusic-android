@@ -303,8 +303,9 @@ extern "system" fn on_action(_env: JNIEnv, _class: JClass, code: jint) {
             p.send(Cmd::Online);
             ONLINE.store(true, Ordering::Relaxed);
             changed();
+            crate::online::returned();
             let _ = slint::invoke_from_event_loop(|| {
-                crate::branding::online();
+                crate::now::online();
                 crate::pages::online();
             });
         }

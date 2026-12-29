@@ -131,6 +131,7 @@ impl QueueState {
     }
 
     /// В Ynison порядок уже выбран. Повторно перемешивать список при восстановлении нельзя.
+    /// После списка идёт волна, как и у открытого на телефоне.
     pub fn restore_list(&mut self, mut tracks: Vec<Track>, index: usize, order: Option<Vec<usize>>) {
         for (i, t) in tracks.iter_mut().enumerate() {
             t.queue_index = i;
@@ -140,7 +141,7 @@ impl QueueState {
         self.history.extend(order[..pos].iter().map(|&i| tracks[i].clone()));
         self.list_history = self.history.len();
         self.queue.extend(order[pos..].iter().map(|&i| tracks[i].clone()));
-        self.list = Some(ListPlay { deferred: VecDeque::new(), all: tracks, after: After::Loop });
+        self.list = Some(ListPlay { deferred: VecDeque::new(), all: tracks, after: After::Wave(Source::Wave) });
     }
 
     pub fn enqueue(&mut self, mut tracks: Vec<Track>, next: bool) {

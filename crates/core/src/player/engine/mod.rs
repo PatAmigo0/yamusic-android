@@ -462,11 +462,8 @@ impl Engine {
                     self.lose_ynison();
                 }
             }
-            Msg::TransferOut { auth_gen } => {
-                if auth_gen == self.auth_gen {
-                    self.lose_ynison();
-                }
-            }
+            Msg::Transferred { auth_gen, .. } if auth_gen != self.auth_gen => {}
+            Msg::Transferred { accepted, .. } => self.transferred(accepted),
             // Пока ждали ответ, сменили аккаунт или включили что-то сами.
             Msg::Claimed { auth_gen, request, done, .. } if auth_gen != self.auth_gen || request != self.ynison.remote_request => {
                 done(Err("отменено".into()));
@@ -747,6 +744,7 @@ impl Engine {
         match c {
             Cmd::Login(token) => {
                 self.auth_gen = self.auth_gen.wrapping_add(1);
+                self.ynison.transfer = Default::default();
                 self.account_retry.reset();
                 self.reset();
                 self.reaction_writes.clear();
@@ -763,43 +761,9 @@ impl Engine {
                 }
                 self.request_account();
             }
-            Cmd::UpdateToken(token) => {
-                if self.uid.is_empty() {
-                    self.cmd(Cmd::Login(token));
-                    return;
-                }
-                self.api = Some(Api::new(&token));
-                self.errors_in_row = 0;
-                self.prefetch_failed = None;
-                self.ynison.cancel_remote();
-                if self.ynison.session.take().is_some() && !self.paused && self.loaded {
-                    self.publish_start();
-                }
-                if matches!(self.sh().status, Status::Failed(_)) {
-                    let mut s = self.sh();
-                    s.status = Status::Ready;
-                    s.error = None;
-                }
-                // Ответы на запросы со старым токеном больше не нужны: их отказ остановил бы плеер.
-                let fetching = std::mem::take(&mut self.wave.fetching);
-                self.wave.batch_gen += 1;
-                let sent = self.wave.in_flight.take();
-                self.wave.take_back(sent);
-                if self.q.is_wave() && (fetching || self.q.current.is_none() || self.q.queue.is_empty()) {
-                    self.fetch_batch();
-                }
-                if !self.loaded && self.q.current.is_some() {
-                    self.drop_prefetch();
-                    // Трек, который уже слушали, продолжается, а не начинается заново.
-                    if self.wave.listen.is_some() {
-                        self.reload_current();
-                    } else {
-                        self.start_current();
-                    }
-                }
-            }
             Cmd::Logout => {
                 self.auth_gen = self.auth_gen.wrapping_add(1);
+                self.ynison.transfer = Default::default();
                 self.account_retry.reset();
                 self.reset();
                 self.api = None;

@@ -14,19 +14,33 @@ pub fn set_uid(uid: &str) {
             Config::update(|c| c.uid = uid.to_string());
         }
         load_playlists(s);
-        let (api, uid, session) = (s.api.clone(), uid.to_string(), Session::now());
-        std::thread::spawn(move || {
-            let liked = api.liked_artists(&uid);
-            let disliked = api.disliked_artists(&uid);
-            session.post(move || {
+        load_marks(s.api.clone(), uid.to_string());
+    });
+}
+
+/// Лайки и дизлайки исполнителей. Идут в одной очереди с правками: ответ не старше уже принятых.
+fn load_marks(api: Arc<Api>, uid: String) {
+    let session = Session::now();
+    std::thread::spawn(move || {
+        crate::online::retry(|_| {
+            if !session.is_current() {
+                return true;
+            }
+            let (api, uid, (tx, rx)) = (api.clone(), uid.clone(), std::sync::mpsc::channel());
+            crate::session::in_order(move || {
                 let ids = |list: api::Res<Vec<api::Artist>>, what: &str| {
                     list.inspect_err(|e| log(format!("{what}: {e}"))).ok().map(|list| list.into_iter().map(|a| a.id).collect())
                 };
-                let (liked, disliked) = (ids(liked, "исполнители в коллекции"), ids(disliked, "дизлайки исполнителей"));
-                with(|s| s.load_marks(liked, disliked));
-                crate::pages::marks_changed();
+                let liked: Option<HashSet<String>> = ids(api.liked_artists(&uid), "исполнители в коллекции");
+                let disliked = ids(api.disliked_artists(&uid), "дизлайки исполнителей");
+                let _ = tx.send(liked.is_some() && disliked.is_some());
+                session.post(move || {
+                    with(|s| s.load_marks(liked, disliked));
+                    crate::pages::marks_changed();
+                });
             });
-        });
+            rx.recv().unwrap_or(true)
+        })
     });
 }
 

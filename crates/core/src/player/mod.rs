@@ -115,10 +115,11 @@ pub enum Loudness {
     Decibels,
 }
 
+/// Чем кончилась команда.
+pub type Done = Box<dyn FnOnce(Res<()>) + Send>;
+
 pub enum Cmd {
     Login(String),
-    /// Обновить OAuth-токен в живой сессии без сброса текущего трека и очереди.
-    UpdateToken(String),
     Logout,
     PlayPause,
     /// Поставить на паузу (если уже на паузе, ничего не делать).
@@ -158,7 +159,7 @@ pub enum Cmd {
     /// Приложение закрывается: записать в Ynison, где остановились, и ответить.
     Leave(Sender<()>),
     /// Перевести воспроизведение на другое устройство (`Some(id)`) или забрать на это (`None`).
-    TransferDevice(Option<String>, Box<dyn FnOnce(Res<()>) + Send>),
+    TransferDevice(Option<String>, Done),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -203,8 +204,8 @@ enum Msg {
     Prefetch { request: u64, key: PrefetchKey, res: Res<Audio> },
     Resume(u64, Res<Option<Resume>>),
     Remote { request: u64, paused: bool, res: Res<Option<Resume>> },
-    TransferOut { auth_gen: u64 },
-    Claimed { auth_gen: u64, request: u64, res: Res<Option<Resume>>, done: Box<dyn FnOnce(Res<()>) + Send> },
+    Transferred { auth_gen: u64, accepted: bool },
+    Claimed { auth_gen: u64, request: u64, res: Res<Option<Resume>>, done: Done },
     PlaySent,
     /// В другом потоке появилось событие: движку пора проверить свои каналы.
     Wake,

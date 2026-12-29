@@ -572,12 +572,6 @@ fn auth_401_fails_immediately_and_update_token_restores_session() {
     assert!(e.paused);
     assert_eq!(e.q.current.as_ref().map(|t| t.id.as_str()), Some("1"));
     assert_eq!(e.errors_in_row, 0);
-
-    // Обновление токена заменяет Api и возвращает Ready без потери трека и очереди.
-    e.cmd(Cmd::UpdateToken("fresh".into()));
-    assert_eq!(e.api.as_ref().map(Api::token), Some("fresh"));
-    assert_eq!(e.sh().status, Status::Ready);
-    assert_eq!(e.q.current.as_ref().map(|t| t.id.as_str()), Some("1"));
     assert_eq!(e.q.queue.len(), 1);
 }
 
@@ -674,19 +668,6 @@ fn sleep_timer_leaves_the_next_track_paused() {
 }
 
 #[test]
-fn renewed_token_drops_answers_to_the_old_one() {
-    let mut e = engine_with(&[1]);
-    e.uid = "u1".into();
-    e.wave.fetching = true;
-    let (gen, batch_gen) = (e.gen, e.wave.batch_gen);
-    e.cmd(Cmd::UpdateToken("fresh".into()));
-    let refused = || "нет доступа (HTTP 401)".to_string();
-    e.handle(Msg::Audio { gen, res: Err(refused()) });
-    e.handle(Msg::Batch { res: Err(refused()), replace: false, gen: batch_gen });
-    assert!(!e.paused && !matches!(e.sh().status, Status::Failed(_)));
-}
-
-#[test]
 fn stop_position_belongs_to_one_track() {
     let mut e = engine_with(&[1, 2]);
     e.resume_at = Some(("1".into(), 100.0));
@@ -698,28 +679,18 @@ fn stop_position_belongs_to_one_track() {
 
 #[test]
 fn failed_wave_request_keeps_its_events() {
-    for renewed in [false, true] {
-        let mut e = engine_with(&[1]);
-        e.uid = "u".into();
-        e.wave.deferred = vec!["skip".into()];
-        e.wave.tune = Some(vec!["setting".into()]);
-        let request = e.wave.next_batch_request("artist:1", "u", true, &[], None);
-        e.wave.in_flight = Some((Arc::new(request), true));
-        e.wave.deferred.push("later".into());
-        let gen = e.wave.batch_gen;
-        if renewed {
-            e.cmd(Cmd::UpdateToken("fresh".into()));
-        } else {
-            e.handle(Msg::Batch { res: Err("сеть: обрыв".into()), replace: true, gen });
-            assert!(e.wave.retry.due().is_some());
-        }
-        // С новым токеном запрос уходит сразу и уносит всё с собой.
-        let again = e.wave.in_flight.take();
-        assert_eq!(again.is_some(), renewed);
-        e.wave.take_back(again);
-        assert_eq!(e.wave.deferred, ["skip", "later"]);
-        assert!(e.wave.retry_replaces && e.wave.tune.is_some());
-    }
+    let mut e = engine_with(&[1]);
+    e.uid = "u".into();
+    e.wave.deferred = vec!["skip".into()];
+    e.wave.tune = Some(vec!["setting".into()]);
+    let request = e.wave.next_batch_request("artist:1", "u", true, &[], None);
+    e.wave.in_flight = Some((Arc::new(request), true));
+    e.wave.deferred.push("later".into());
+    let gen = e.wave.batch_gen;
+    e.handle(Msg::Batch { res: Err("сеть: обрыв".into()), replace: true, gen });
+    assert!(e.wave.retry.due().is_some() && e.wave.in_flight.is_none());
+    assert_eq!(e.wave.deferred, ["skip", "later"]);
+    assert!(e.wave.retry_replaces && e.wave.tune.is_some());
 }
 
 #[test]
@@ -868,4 +839,29 @@ fn waiting_seek_is_reported_as_playing() {
     e.seek_wait = Some(SeekWait { sec: 50.0, from: 0.0, enough: 0 });
     let playback = e.playback().unwrap();
     assert!(!playback.paused && playback.progress_ms == 50_000);
+}
+
+#[test]
+fn device_picked_during_a_transfer_waits_for_its_end() {
+    let mut e = engine_with(&[1]);
+    e.api = Some(Api::new("t"));
+    e.ynison.transfer.busy = true;
+    let (tx, answers) = mpsc::channel();
+    for name in ["колонка", "телевизор"] {
+        let tx = tx.clone();
+        e.cmd(Cmd::TransferDevice(Some(name.into()), Box::new(move |res| tx.send((name, res.is_ok())).unwrap())));
+    }
+    assert_eq!(answers.try_recv(), Ok(("колонка", false)));
+    assert!(answers.try_recv().is_err());
+    e.ynison.reset();
+    assert_eq!(e.ynison.transfer.next.as_ref().unwrap().0.as_deref(), Some("телевизор"));
+}
+
+#[test]
+fn restored_list_ends_with_the_wave() {
+    let tracks = engine_with(&[0, 1, 2]).q.queue.into();
+    let mut q = QueueState::default();
+    q.restore_list(tracks, 1, None);
+    assert_eq!(q.pop_next().0.unwrap().id, "2");
+    assert!(matches!(q.pop_next(), (None, Some(Source::Wave))));
 }

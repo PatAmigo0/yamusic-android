@@ -142,10 +142,8 @@ impl WebCache {
             return None;
         }
         let file = self.file(rel);
-        if let Ok(b) = std::fs::read(&file) {
-            if !b.is_empty() {
-                return Some(b);
-            }
+        if let Some(saved) = std::fs::read(&file).ok().filter(|b| is_asset(rel, b)) {
+            return Some(saved);
         }
         if self.offline {
             return None;
@@ -163,8 +161,7 @@ impl WebCache {
             return None;
         }
         let bytes = resp.bytes().ok()?.to_vec();
-        let ok = if rel.ends_with(".woff") { woff_to_sfnt(&bytes).is_some() } else { is_sprite(&bytes) };
-        if !ok {
+        if !is_asset(rel, &bytes) || rel.ends_with(".woff") && woff_to_sfnt(&bytes).is_none() {
             log(format!("ассет {rel}: неожиданный ответ"));
             return None;
         }
@@ -179,8 +176,11 @@ impl WebCache {
     }
 }
 
-/// Спрайт, а не чужая страница со своим логотипом внутри.
-fn is_sprite(bytes: &[u8]) -> bool {
+/// Шрифт или спрайт, а не чужая страница со своим логотипом внутри.
+fn is_asset(rel: &str, bytes: &[u8]) -> bool {
+    if rel.ends_with(".woff") {
+        return bytes.starts_with(b"wOFF");
+    }
     let head = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes).trim_ascii_start();
     (head.starts_with(b"<svg") || head.starts_with(b"<?xml")) && bytes.windows(7).any(|w| w == b"<symbol")
 }
@@ -193,7 +193,12 @@ fn web_files() -> impl Iterator<Item = String> {
 /// Скачано ли уже всё с music.yandex.ru.
 pub fn web_ready() -> bool {
     let cache = WebCache::new();
-    web_files().all(|path| path.strip_prefix("app/").is_some_and(|rel| cache.file(rel).metadata().is_ok_and(|m| m.len() > 0)))
+    web_files().all(|path| {
+        let Some(rel) = path.strip_prefix("app/") else { return false };
+        let file = cache.file(rel);
+        // Шрифты проверены ещё при скачивании, спрайт прежние версии могли сохранить чужой.
+        if rel.ends_with(".svg") { std::fs::read(file).is_ok_and(|b| is_asset(rel, &b)) } else { file.metadata().is_ok_and(|m| m.len() > 0) }
+    })
 }
 
 /// Скачать недостающее, все файлы сразу. Возвращает, всё ли теперь на месте.

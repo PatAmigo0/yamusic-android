@@ -15,6 +15,7 @@ pub fn artist_liked(id: &str) -> bool {
 pub fn toggle_artist_like(i: usize) {
     if let Some(id) = with(|s| s.artists.get(i).cloned()).flatten() {
         toggle_artist(&id);
+        crate::pages::marks_changed();
     }
 }
 
@@ -62,7 +63,7 @@ fn mark(id: &str, dislike: bool) {
     });
 }
 
-fn finish(id: &str, number: u64, sent: Marks, accepted: bool) {
+fn finish(id: &String, number: u64, sent: Marks, accepted: bool) {
     let back = with(|s| s.artist_edits.finish(id, number, sent, accepted).inspect(|&saved| s.set_marks(id, saved))).flatten();
     if back.is_some() {
         crate::toast("Отметка не сохранилась");
@@ -94,7 +95,7 @@ impl State {
         if let Some(disliked) = disliked {
             self.disliked_artists = disliked;
         }
-        let waiting: Vec<(String, Marks)> = self.artist_edits.waiting().map(|(id, marks)| (id.to_string(), marks)).collect();
+        let waiting: Vec<(String, Marks)> = self.artist_edits.waiting().map(|(id, marks)| (id.clone(), marks)).collect();
         for (id, marks) in waiting {
             self.set_marks(&id, marks);
         }

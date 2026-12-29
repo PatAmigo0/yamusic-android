@@ -63,6 +63,7 @@ export component Player inherits Rectangle {
     changed open => {
         if self.open {
             flick.content-y = 0;
+            root.lyrics-full = false;
         }
     }
     // У следующего трека текста может не быть: закрытый им экран не должен всплыть потом.
@@ -726,7 +727,8 @@ export component Player inherits Rectangle {
             y: root.lyrics-y;
             width: root.lyrics-width;
             height: max(0px, root.height - self.y - max(112px, 56px + root.bottom-inset + 24px));
-            anchor: root.split ? 36px : 96px;
+            // В половине экрана поющаяся строка иначе ушла бы за край.
+            anchor: min(root.split ? 36px : 96px, self.height / 3);
             font-size: 36px;
             gap: 32px;
         }
@@ -738,7 +740,7 @@ export component Player inherits Rectangle {
             VerticalLayout {
                 alignment: start;
                 spacing: 16px;
-                padding-top: root.split ? 36px : 96px;
+                padding-top: min(root.split ? 36px : 96px, parent.height / 3);
                 padding-bottom: 32px;
                 for line in Now.lyrics: Text {
                     text: line;

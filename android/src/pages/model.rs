@@ -117,8 +117,8 @@ impl PageData {
         }
     }
 
-    /// Перенести на свежую страницу то, что на прежней выбрали руками: вкладки, сортировку, лайк.
-    pub(super) fn keep_choices(&mut self, old: &PageData, liked: Option<bool>) {
+    /// Перенести на свежую страницу то, что на прежней выбрали руками: вкладки, сортировку.
+    pub(super) fn keep_choices(&mut self, old: &PageData) {
         if old.tab < self.tabs.len() {
             self.tab = old.tab;
         }
@@ -129,9 +129,6 @@ impl PageData {
             if new.kind == old.kind && new.tabs.len() == old.tabs.len() {
                 new.chip = old.chip;
             }
-        }
-        if let (Some(liked), Some(head)) = (liked, self.head.first_mut()) {
-            head.liked = liked;
         }
     }
 

@@ -179,7 +179,8 @@ pub fn save_track(api: &Api, dir: &std::path::Path, t: &Track, naming: Naming, f
             }
         }
         // Публичный Wi-Fi вместо трека присылает свою страницу, и тоже с кодом 200.
-        if matches!(head.iter().find(|b| !b.is_ascii_whitespace()), Some(b'<' | b'{')) {
+        let text = head.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&head).trim_ascii_start();
+        if matches!(text.first(), None | Some(b'<' | b'{')) {
             return Err("вместо трека пришла веб-страница".into());
         }
         let ext = audio_ext(&head);

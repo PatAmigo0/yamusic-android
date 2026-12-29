@@ -61,7 +61,29 @@ pub(super) fn clear_details(now: &Now) {
     }
 }
 
+/// Вернулась сеть: догрузить то, чего не хватает у этого трека.
+pub fn online() {
+    with(|s| {
+        if s.details_failed {
+            s.load_details();
+        }
+    });
+}
+
 impl State {
+    /// Подробности о треке `id` не пришли. Пустой экран текста открывать незачем.
+    pub(super) fn details_missing(&mut self, id: &str) {
+        if self.track.as_ref().is_none_or(|t| t.id != id) {
+            return;
+        }
+        self.details_failed = true;
+        let Some(ui) = self.ui.upgrade() else { return };
+        let now = ui.global::<Now>();
+        if now.get_lyrics().row_count() == 0 {
+            now.set_has_lyrics(false);
+        }
+    }
+
     /// Картинка трека `t` со стороной `dp`; к другому треку она уже не попадёт.
     fn track_image(&self, ui: &App, t: &Track, uri: Option<&String>, dp: f32, pic: Pic) {
         let Some(uri) = uri else { return };
@@ -78,6 +100,7 @@ impl State {
 
     /// Большие картинки, текст песни, исполнители и похожие треки.
     fn load_details(&mut self) {
+        self.details_failed = false;
         let Some((ui, t)) = self.ui.upgrade().zip(self.track.clone()) else { return };
         let session = Session::now();
         let first = t.artist_list.first();
@@ -109,9 +132,9 @@ impl State {
             std::thread::spawn(move || {
                 let found = std::thread::scope(|sc| {
                     let asked: Vec<_> = artists.iter().map(|a| sc.spawn(|| api.artist_brief(a).ok())).collect();
-                    asked.into_iter().filter_map(|a| a.join().ok().flatten()).collect()
+                    asked.into_iter().filter_map(|a| a.join().ok().flatten()).collect::<Vec<_>>()
                 });
-                let res: api::Res<Vec<_>> = Ok(found);
+                let res = if found.is_empty() { Err("не загрузились".into()) } else { Ok(found) };
                 deliver(session, id, res, "исполнители трека", |s, ui, list| s.set_artists(ui, list));
             });
         }
