@@ -320,7 +320,7 @@ impl Api {
             }
         };
         let place: HashMap<&str, usize> = ids.iter().enumerate().map(|(i, id)| (id.as_str(), i)).collect();
-        tracks.sort_by_key(|t| place.get(t.id.as_str()).copied().unwrap_or(usize::MAX));
+        tracks.sort_by_cached_key(|t| place.get(t.id.as_str()).copied().unwrap_or(usize::MAX));
         Ok(tracks)
     }
 

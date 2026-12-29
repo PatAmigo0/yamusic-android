@@ -2,6 +2,7 @@
 
 use rodio::source::SeekError;
 use rodio::Source;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Сколько сэмплов входа сворачивает фильтр ради одного на выходе.
@@ -27,7 +28,28 @@ struct Filter {
     table: Vec<f32>,
 }
 
+/// Кэш таблиц по паре частот: один трек не пересчитывает 80 КБ синусов и косинусов заново.
+const FILTER_CACHE: usize = 16;
+static FILTERS: Mutex<Vec<((u32, u32), Arc<Filter>)>> = Mutex::new(Vec::new());
+
 impl Filter {
+    fn cached(input_rate: u32, output_rate: u32) -> Arc<Self> {
+        let key = (input_rate, output_rate);
+        if let Some(found) = FILTERS.lock().unwrap().iter().find(|(k, _)| *k == key).map(|(_, f)| f.clone()) {
+            return found;
+        }
+        let built = Arc::new(Self::new(input_rate, output_rate));
+        let mut cache = FILTERS.lock().unwrap();
+        if let Some(found) = cache.iter().find(|(k, _)| *k == key).map(|(_, f)| f.clone()) {
+            return found;
+        }
+        if cache.len() >= FILTER_CACHE {
+            cache.remove(0);
+        }
+        cache.push((key, built.clone()));
+        built
+    }
+
     fn new(input_rate: u32, output_rate: u32) -> Self {
         let gcd = |mut a: u32, mut b: u32| {
             while b != 0 {
@@ -99,7 +121,7 @@ fn window_at(line: &[f32], from: usize) -> &[f32; TAPS] {
 /// длине входа как частоты, первый сэмпл стоит на месте первого.
 pub(super) struct Resampler<S> {
     source: S,
-    filter: Option<Filter>,
+    filter: Option<Arc<Filter>>,
     /// Вход по каналам: сначала полфильтра прошлых сэмплов, в начале и в конце трека это тишина.
     lines: Vec<Vec<f32>>,
     /// Где на входе стоит следующий выход: сэмпл и доля до следующего, из `up`.
@@ -118,7 +140,7 @@ impl<S: Source<Item = f32>> Resampler<S> {
         let same = input_rate == output_rate || input_rate == 0 || output_rate == 0 || channels == 0;
         let mut resampler = Self {
             source,
-            filter: (!same).then(|| Filter::new(input_rate, output_rate)),
+            filter: (!same).then(|| Filter::cached(input_rate, output_rate)),
             lines: vec![Vec::with_capacity(TAPS + 2 * BLOCK); channels],
             from: 0,
             part: 0,
@@ -267,6 +289,15 @@ mod tests {
         let play = |samples: Vec<f32>| Resampler::new(rodio::buffer::SamplesBuffer::new(2, 44_100, samples), 48_000).count();
         assert_eq!(play(vec![]), 0);
         assert_eq!(play(vec![0.5; 7]), (3usize * 160).div_ceil(147) * 2);
+    }
+
+    #[test]
+    fn filter_table_is_reused_for_same_rate_pair() {
+        let a = Filter::cached(44_100, 48_000);
+        let b = Filter::cached(44_100, 48_000);
+        assert!(Arc::ptr_eq(&a, &b));
+        let fresh = Filter::new(44_100, 48_000);
+        assert_eq!(a.table, fresh.table);
     }
 
     fn play_sine(input_rate: u32, output_rate: u32, freq: f32, frames: usize) -> Vec<f32> {

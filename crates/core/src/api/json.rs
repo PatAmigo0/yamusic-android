@@ -148,6 +148,14 @@ impl<'a> Json<'a> {
         }
     }
 
+    /// Поле `key` только из соседнего объекта (`or_beside`), без повторного обхода `self`.
+    #[inline]
+    pub(crate) fn beside_get(self, key: &str) -> Option<Json<'a>> {
+        (self.beside != NOTHING && BESIDE.contains(&key))
+            .then(|| Json { at: self.beside, beside: NOTHING, ..self }.get(key))
+            .flatten()
+    }
+
     /// Поле `key`, у которого недостающие [`BESIDE`] берутся из этого объекта.
     pub fn or_beside(self, key: &str) -> Option<Json<'a>> {
         self.get(key).map(|inner| Json { beside: self.at, ..inner })

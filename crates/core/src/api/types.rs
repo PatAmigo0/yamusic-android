@@ -538,33 +538,63 @@ pub fn parse_credits(v: Json) -> Vec<(String, String)> {
 pub fn plain_text(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
-    while let Some(i) = rest.find('<') {
+    while let Some(i) = rest.find(['<', '&']) {
         out.push_str(&rest[..i]);
-        let Some(j) = rest[i..].find('>') else {
-            out.push_str(&rest[i..]);
-            rest = "";
-            break;
-        };
-        let tag = rest[i + 1..i + j].trim_start_matches('/').to_ascii_lowercase();
-        let name = tag.split(|c: char| c.is_whitespace() || c == '/').next().unwrap_or("");
-        if matches!(name, "br" | "p" | "div" | "li") && !out.ends_with('\n') && !out.is_empty() {
-            out.push('\n');
+        let tail = &rest[i..];
+        if tail.starts_with('<') {
+            let Some(j) = tail.find('>') else {
+                out.push_str(tail);
+                rest = "";
+                break;
+            };
+            let inside = tail[1..j].trim_start_matches('/');
+            let name_len = inside.find(|c: char| c.is_whitespace() || c == '/').unwrap_or(inside.len());
+            let name = &inside[..name_len];
+            let is_break = name.eq_ignore_ascii_case("br")
+                || name.eq_ignore_ascii_case("p")
+                || name.eq_ignore_ascii_case("div")
+                || name.eq_ignore_ascii_case("li");
+            if is_break && !out.ends_with('\n') && !out.is_empty() {
+                out.push('\n');
+            }
+            rest = &tail[j + 1..];
+        } else {
+            const ENTITIES: [(&str, &str); 10] = [
+                ("&nbsp;", "\u{a0}"),
+                ("&quot;", "\""),
+                ("&#39;", "'"),
+                ("&laquo;", "«"),
+                ("&raquo;", "»"),
+                ("&mdash;", "—"),
+                ("&ndash;", "–"),
+                ("&lt;", "<"),
+                ("&gt;", ">"),
+                ("&amp;", "&"),
+            ];
+            if let Some((pat, rep)) = ENTITIES.iter().find(|(pat, _)| tail.starts_with(pat)) {
+                out.push_str(rep);
+                rest = &tail[pat.len()..];
+            } else {
+                out.push('&');
+                rest = &tail[1..];
+            }
         }
-        rest = &rest[i + j + 1..];
     }
     out.push_str(rest);
-    let out = out
-        .replace("&nbsp;", "\u{a0}")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&laquo;", "«")
-        .replace("&raquo;", "»")
-        .replace("&mdash;", "—")
-        .replace("&ndash;", "–")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", "&");
-    out.lines().map(str::trim_end).collect::<Vec<_>>().join("\n").trim().to_string()
+
+    let mut clean = String::with_capacity(out.len());
+    for (idx, line) in out.lines().enumerate() {
+        if idx > 0 {
+            clean.push('\n');
+        }
+        clean.push_str(line.trim_end());
+    }
+    let trimmed = clean.trim();
+    if trimmed.len() == clean.len() {
+        clean
+    } else {
+        trimmed.to_string()
+    }
 }
 
 pub(super) fn s(v: Option<Json>) -> Option<String> {
@@ -639,57 +669,254 @@ pub(super) fn playlist_remove_index(list: Json, track: &Track) -> Res<usize> {
     Ok(slot.index)
 }
 
+/// Сравнить текстовое или числовое поле JSON с `id` без выделения `String`.
+fn json_eq_id(x: Json, id: &str) -> bool {
+    if let Some(text) = x.as_str() {
+        return text == id;
+    }
+    if let Some(n) = x.as_u64() {
+        return u64_eq_str(n, id);
+    }
+    if let Some(n) = x.as_i64() {
+        return i64_eq_str(n, id);
+    }
+    x.as_text().as_deref() == Some(id)
+}
+
+#[inline]
+fn u64_eq_str(mut n: u64, s: &str) -> bool {
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    s.as_bytes() == &buf[i..]
+}
+
+#[inline]
+fn i64_eq_str(n: i64, s: &str) -> bool {
+    if n >= 0 {
+        return u64_eq_str(n as u64, s);
+    }
+    let Some(rest) = s.strip_prefix('-') else { return false };
+    u64_eq_str(n.unsigned_abs(), rest)
+}
+
 pub fn parse_track(v: Json) -> Option<Track> {
-    if v.get("available").and_then(|x| x.as_bool()) == Some(false) {
+    let obj = v.as_object()?;
+    let mut available = None;
+    let mut id_node = None;
+    let mut title_node = None;
+    let mut version_node = None;
+    let mut artists_node = None;
+    let mut albums_node = None;
+    let mut lyrics_info = None;
+    let mut duration_ms = 0u64;
+    let mut cover_node = None;
+    let mut cutout_node = None;
+    let mut content_warning = None;
+    let mut explicit_flag = false;
+    let mut derived_colors = None;
+    let mut track_params = None;
+    let mut kind_node = None;
+    let mut pub_date_node = None;
+    let mut remember_position = false;
+    let mut stream_progress_node = None;
+
+    for (key, val) in obj {
+        match key {
+            "available" => available = val.as_bool(),
+            "id" => id_node = Some(val),
+            "title" => title_node = Some(val),
+            "version" => version_node = Some(val),
+            "artists" => artists_node = Some(val),
+            "albums" => albums_node = Some(val),
+            "lyricsInfo" => lyrics_info = Some(val),
+            "durationMs" => duration_ms = val.as_u64().unwrap_or(0),
+            "coverUri" => cover_node = Some(val),
+            "cutoutCover" => cutout_node = Some(val),
+            "contentWarning" => content_warning = val.as_str(),
+            "explicit" => explicit_flag = val.as_bool().unwrap_or(false),
+            "derivedColors" => derived_colors = Some(val),
+            "trackParameters" => track_params = Some(val),
+            "type" => kind_node = Some(val),
+            "pubDate" => pub_date_node = Some(val),
+            "rememberPosition" => remember_position = val.as_bool().unwrap_or(false),
+            "streamProgress" => stream_progress_node = Some(val),
+            _ => {}
+        }
+    }
+
+    if available == Some(false) {
         return None;
     }
-    let id = s(v.get("id"))?;
-    let title = v.get("title")?.as_str()?.to_string();
-    let version = str_of(v, "version");
-    let artist_list = artists_of(v);
-    let album = v.get("albums").and_then(|a| a.as_array()).and_then(|a| a.first());
-    let li = v.get("lyricsInfo");
-    let flag = |k: &str| li.and_then(|l| l.get(k)).and_then(|x| x.as_bool()).unwrap_or(false);
+    let id = s(id_node)?;
+    let title = title_node?.as_str()?.to_string();
+    let version = s(version_node).unwrap_or_default();
+    let artists_node = artists_node.or_else(|| v.beside_get("artists"));
+    let artist_list: Vec<Named> =
+        artists_node.and_then(Json::as_array).map(|a| a.iter().filter_map(named).collect()).unwrap_or_default();
+
+    let mut album_id = None;
+    let mut album_title = String::new();
+    let mut year = None;
+    let mut position = None;
+    let mut best = false;
+    if let Some(aobj) = albums_node.and_then(Json::as_array).and_then(|a| a.first()).and_then(Json::as_object) {
+        let mut a_id = None;
+        let mut a_title = None;
+        let mut a_year = None;
+        let mut a_pos = None;
+        let mut a_bests = None;
+        for (k, val) in aobj {
+            match k {
+                "id" => a_id = Some(val),
+                "title" => a_title = Some(val),
+                "year" => a_year = val.as_u64(),
+                "trackPosition" => a_pos = Some(val),
+                "bests" => a_bests = Some(val),
+                _ => {}
+            }
+        }
+        album_id = s(a_id);
+        album_title = s(a_title).unwrap_or_default();
+        year = a_year.map(|y| y as u32);
+        position = a_pos.and_then(|p| p.get("index")).and_then(Json::as_u64).map(|y| y as u32);
+        best = a_bests.and_then(Json::as_array).is_some_and(|b| b.iter().any(|x| json_eq_id(x, &id)));
+    }
+
+    let mut lyrics = false;
+    if let Some(lobj) = lyrics_info.and_then(Json::as_object) {
+        let (mut sync, mut text) = (false, false);
+        for (k, val) in lobj {
+            match k {
+                "hasAvailableSyncLyrics" => sync = val.as_bool().unwrap_or(false),
+                "hasAvailableTextLyrics" => text = val.as_bool().unwrap_or(false),
+                _ => {}
+            }
+        }
+        lyrics = sync || text;
+    }
+
+    let mood = track_params.and_then(|p| {
+        let f = |k: &str| p.get(k).and_then(Json::as_f64).map(|x| x as f32);
+        Some(Mood { hue: f("hue")?, energy: f("energy").unwrap_or(0.5) })
+    });
+
     Some(Track {
         queue_index: usize::MAX,
         manual: false,
         playlist_slot: None,
         id,
-        album_id: album.and_then(|a| s(a.get("id"))),
+        album_id,
         title,
         version,
         artists: join_names(&artist_list),
         artist_list,
-        duration_ms: v.get("durationMs").and_then(|d| d.as_u64()).unwrap_or(0),
-        cover: v.get("coverUri").and_then(|c| c.as_str()).map(String::from),
-        cutout: v.pointer("/cutoutCover/uri").and_then(|c| c.as_str()).map(String::from),
-        explicit: v.get("contentWarning").and_then(|c| c.as_str()) == Some("explicit")
-            || v.get("explicit").and_then(|c| c.as_bool()).unwrap_or(false),
-        lyrics: flag("hasAvailableSyncLyrics") || flag("hasAvailableTextLyrics"),
-        best: album
-            .and_then(|a| a.get("bests"))
-            .and_then(Json::as_array)
-            .is_some_and(|b| b.iter().any(|x| s(Some(x)) == s(v.get("id")))),
-        color: hex_color(v.pointer("/derivedColors/average")),
-        album_title: album.map(|a| str_of(a, "title")).unwrap_or_default(),
-        year: album.and_then(|a| a.get("year")).and_then(|y| y.as_u64()).map(|y| y as u32),
-        position: album.and_then(|a| a.pointer("/trackPosition/index")).and_then(|y| y.as_u64()).map(|y| y as u32),
+        duration_ms,
+        cover: cover_node.and_then(Json::as_str).map(String::from),
+        cutout: cutout_node.and_then(|c| c.get("uri")).and_then(Json::as_str).map(String::from),
+        explicit: content_warning == Some("explicit") || explicit_flag,
+        lyrics,
+        best,
+        color: hex_color(derived_colors.and_then(|c| c.get("average"))),
+        album_title,
+        year,
+        position,
         batch_id: String::new(),
-        mood: mood_of(v),
-        kind: str_of(v, "type"),
+        mood,
+        kind: s(kind_node).unwrap_or_default(),
         disk: None,
-        pub_date: v.get("pubDate").and_then(Json::as_str).and_then(local_day),
-        remember_position: v.get("rememberPosition").and_then(Json::as_bool).unwrap_or(false),
-        stream_progress: v.pointer("/streamProgress/endPositionSec").and_then(Json::as_f64).map(|s| s as f32),
+        pub_date: pub_date_node.and_then(Json::as_str).and_then(local_day),
+        remember_position,
+        stream_progress: stream_progress_node.and_then(|p| p.get("endPositionSec")).and_then(Json::as_f64).map(|s| s as f32),
     })
+}
+
+#[inline]
+fn digit2(b: &[u8]) -> Option<u32> {
+    let (a, c) = (b[0].wrapping_sub(b'0'), b[1].wrapping_sub(b'0'));
+    (a < 10 && c < 10).then(|| u32::from(a) * 10 + u32::from(c))
+}
+
+#[inline]
+fn parse_ymd(b: &[u8]) -> Option<chrono::NaiveDate> {
+    if b.len() < 10 || b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    let y = (digit2(&b[0..2])? * 100 + digit2(&b[2..4])?) as i32;
+    let m = digit2(&b[5..7])?;
+    let d = digit2(&b[8..10])?;
+    chrono::NaiveDate::from_ymd_opt(y, m, d)
+}
+
+fn parse_rfc3339_fast(b: &[u8]) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    use chrono::TimeZone;
+    let date = parse_ymd(b)?;
+    if b.len() < 20 || !matches!(b[10], b'T' | b't' | b' ') || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let hour = digit2(&b[11..13])?;
+    let min = digit2(&b[14..16])?;
+    let sec = digit2(&b[17..19])?;
+    let mut at = 19;
+    let mut nanos = 0u32;
+    if b.get(at) == Some(&b'.') {
+        at += 1;
+        let start = at;
+        let mut scale = 100_000_000u32;
+        while let Some(&ch) = b.get(at) {
+            if !ch.is_ascii_digit() {
+                break;
+            }
+            if scale > 0 {
+                nanos += u32::from(ch - b'0') * scale;
+                scale /= 10;
+            }
+            at += 1;
+        }
+        if at == start {
+            return None;
+        }
+    }
+    let offset_secs = match *b.get(at)? {
+        b'Z' | b'z' if at + 1 == b.len() => 0,
+        sign @ (b'+' | b'-') if at + 6 == b.len() && b[at + 3] == b':' => {
+            let oh = digit2(&b[at + 1..at + 3])?;
+            let om = digit2(&b[at + 4..at + 6])?;
+            if oh > 23 || om > 59 {
+                return None;
+            }
+            let secs = (oh * 3600 + om * 60) as i32;
+            if sign == b'-' { -secs } else { secs }
+        }
+        _ => return None,
+    };
+    let time = if sec == 60 {
+        chrono::NaiveTime::from_hms_nano_opt(hour, min, 59, nanos + 1_000_000_000)?
+    } else {
+        chrono::NaiveTime::from_hms_nano_opt(hour, min, sec, nanos)?
+    };
+    let offset = chrono::FixedOffset::east_opt(offset_secs)?;
+    offset.from_local_datetime(&date.and_time(time)).single()
 }
 
 /// День по местному времени из даты ISO 8601 с поясом; без времени как есть.
 #[inline(never)]
 fn local_day(iso: &str) -> Option<chrono::NaiveDate> {
-    match chrono::DateTime::parse_from_rfc3339(iso) {
-        Ok(t) => Some(t.with_timezone(&chrono::Local).date_naive()),
-        Err(_) => chrono::NaiveDate::parse_from_str(iso.get(..10)?, "%Y-%m-%d").ok(),
+    let bytes = iso.as_bytes();
+    if let Some(dt) = parse_rfc3339_fast(bytes) {
+        return Some(dt.with_timezone(&chrono::Local).date_naive());
+    }
+    if bytes.len() >= 10 && iso.is_char_boundary(10) {
+        parse_ymd(&bytes[..10])
+    } else {
+        None
     }
 }
 
@@ -714,12 +941,6 @@ pub(super) fn album_tracks(v: Json) -> Vec<Track> {
         }
     }
     tracks
-}
-
-fn mood_of(v: Json) -> Option<Mood> {
-    let p = v.get("trackParameters")?;
-    let f = |k: &str| p.get(k).and_then(|x| x.as_f64()).map(|x| x as f32);
-    Some(Mood { hue: f("hue")?, energy: f("energy").unwrap_or(0.5) })
 }
 
 pub(crate) fn parse_artist(v: Json) -> Option<Artist> {
@@ -1345,5 +1566,80 @@ mod tests {
         assert!(items[1].to_card().round);
         assert_eq!(items[2].to_card().target, "album:15");
         assert_eq!(items[2].to_card().kind, "podcast");
+    }
+
+    #[test]
+    fn fast_plain_text_and_local_day_match_reference() {
+        let ref_plain = |html: &str| {
+            let mut out = String::with_capacity(html.len());
+            let mut rest = html;
+            while let Some(i) = rest.find('<') {
+                out.push_str(&rest[..i]);
+                let Some(j) = rest[i..].find('>') else {
+                    out.push_str(&rest[i..]);
+                    rest = "";
+                    break;
+                };
+                let tag = rest[i + 1..i + j].trim_start_matches('/').to_ascii_lowercase();
+                let name = tag.split(|c: char| c.is_whitespace() || c == '/').next().unwrap_or("");
+                if matches!(name, "br" | "p" | "div" | "li") && !out.ends_with('\n') && !out.is_empty() {
+                    out.push('\n');
+                }
+                rest = &rest[i + j + 1..];
+            }
+            out.push_str(rest);
+            let out = out
+                .replace("&nbsp;", "\u{a0}")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&laquo;", "«")
+                .replace("&raquo;", "»")
+                .replace("&mdash;", "—")
+                .replace("&ndash;", "–")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&");
+            out.lines().map(str::trim_end).collect::<Vec<_>>().join("\n").trim().to_string()
+        };
+        for sample in [
+            "",
+            "  <p>Привет &amp;lt;мир&amp;gt; &mdash; &ndash; &quot;тест&quot; &#39;x&#39;</p>  ",
+            "A &nbsp; <BR class='x'>B  \r\n<div>C &unknown; &</div><li>D</li>",
+            "&lt;br&gt; не перенос <unclosed",
+        ] {
+            assert_eq!(plain_text(sample), ref_plain(sample), "{sample:?}");
+        }
+
+        let ref_day = |iso: &str| match chrono::DateTime::parse_from_rfc3339(iso) {
+            Ok(t) => Some(t.with_timezone(&chrono::Local).date_naive()),
+            Err(_) => chrono::NaiveDate::parse_from_str(iso.get(..10)?, "%Y-%m-%d").ok(),
+        };
+        for iso in [
+            "2026-11-24",
+            "2026-11-24T00:00:00Z",
+            "2026-11-24t23:59:59.123456789+03:00",
+            "2026-01-01T00:30:00-05:00",
+            "2026-12-31 23:30:00z",
+            "2026-11-24 extra",
+            "2026-02-30",
+            "2026-11-24T25:00:00Z",
+            "вчера",
+            "",
+        ] {
+            assert_eq!(local_day(iso), ref_day(iso), "{iso:?}");
+        }
+
+        // Single-pass parse_track keeps `or_beside` artists and zero-alloc `bests` matching.
+        let reply = crate::api::json::Reply::parse(
+            json!({
+                "artists": [{"id": 9, "name": "Beside Artist"}],
+                "track": {"id": 42, "title": "Song", "albums": [{"id": 7, "title": "Alb", "bests": [10, 42, "99"]}]}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let t = parse_track(reply.root().or_beside("track").unwrap()).unwrap();
+        assert_eq!(t.artists, "Beside Artist");
+        assert!(t.best);
     }
 }

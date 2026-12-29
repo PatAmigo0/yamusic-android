@@ -1,8 +1,9 @@
 //! Ответы API на диске: страница, которую уже открывали, показывается сразу, пока едет свежая.
 
 use super::disk::{file_name, DiskCache};
+use miniz_oxide::deflate::core::{compress, create_comp_flags_from_zip_params, CompressorOxide, TDEFLFlush, TDEFLStatus};
 use reqwest::blocking::Request;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 /// Сколько места занимают все ответы.
 const LIMIT: u64 = 32 << 20;
@@ -13,33 +14,64 @@ const MAGIC: [u8; 4] = [0x06, b'Y', b'M', 1];
 const HEADER: usize = 8;
 /// Предел распакованного ответа: испорченный заголовок не выделит гигабайты.
 const MAX_UNPACKED: usize = LIMIT as usize;
+/// Сколько компрессоров держим наготове для одновременной записи.
+const POOL_LIMIT: usize = 4;
+/// Верхний предел сохранённого буфера вывода, чтобы один огромный ответ не держал мегабайты.
+const KEEP_BUF: usize = 256 << 10;
 
-fn pack(mut input: &[u8]) -> Option<Vec<u8>> {
-    use miniz_oxide::deflate::core::{compress, create_comp_flags_from_zip_params, CompressorOxide, TDEFLFlush, TDEFLStatus};
-    let len = u32::try_from(input.len()).ok().filter(|_| input.len() <= MAX_UNPACKED)?;
+struct Packer {
+    compressor: Box<CompressorOxide>,
+    out: Vec<u8>,
+}
+
+static PACKERS: Mutex<Vec<Packer>> = Mutex::new(Vec::new());
+
+#[cold]
+#[inline(never)]
+fn new_packer() -> Packer {
     let flags = create_comp_flags_from_zip_params(LEVEL.into(), 0, 0);
-    let mut compressor = CompressorOxide::new(flags);
-    let mut out = vec![0u8; HEADER + (input.len() / 4).max(64)];
-    out[..4].copy_from_slice(&MAGIC);
-    out[4..HEADER].copy_from_slice(&len.to_le_bytes());
+    Packer { compressor: Box::new(CompressorOxide::new(flags)), out: Vec::new() }
+}
+
+fn with_packed<R>(mut input: &[u8], f: impl FnOnce(&[u8]) -> R) -> Option<R> {
+    let len = u32::try_from(input.len()).ok().filter(|_| input.len() <= MAX_UNPACKED)?;
+    let mut packer = PACKERS.lock().unwrap().pop().unwrap_or_else(new_packer);
+    packer.compressor.reset();
+    let want = HEADER + (input.len() / 4).max(64);
+    if packer.out.len() < want {
+        packer.out.resize(want, 0);
+    }
+    packer.out[..4].copy_from_slice(&MAGIC);
+    packer.out[4..HEADER].copy_from_slice(&len.to_le_bytes());
     let mut pos = HEADER;
+    let mut ok = false;
     loop {
-        let (status, read, written) = compress(&mut compressor, input, &mut out[pos..], TDEFLFlush::Finish);
+        let (status, read, written) = compress(&mut packer.compressor, input, &mut packer.out[pos..], TDEFLFlush::Finish);
         pos += written;
         match status {
             TDEFLStatus::Done => {
-                out.truncate(pos);
-                return Some(out);
+                ok = true;
+                break;
             }
             TDEFLStatus::Okay if read <= input.len() => {
                 input = &input[read..];
-                if out.len().saturating_sub(pos) < 30 {
-                    out.resize(out.len() * 2, 0);
+                if packer.out.len().saturating_sub(pos) < 30 {
+                    let next = packer.out.len() * 2;
+                    packer.out.resize(next, 0);
                 }
             }
-            _ => return None,
+            _ => break,
         }
     }
+    let result = ok.then(|| f(&packer.out[..pos]));
+    if packer.out.capacity() > KEEP_BUF {
+        packer.out = Vec::new();
+    }
+    let mut pool = PACKERS.lock().unwrap();
+    if pool.len() < POOL_LIMIT {
+        pool.push(packer);
+    }
+    result
 }
 
 fn unpack(packed: &[u8]) -> Option<Vec<u8>> {
@@ -67,6 +99,7 @@ fn cache() -> &'static DiskCache {
 
 /// Забыть всё сохранённое: при выходе из аккаунта.
 pub fn clear() {
+    PACKERS.lock().unwrap().clear();
     cache().clear();
 }
 
@@ -119,9 +152,7 @@ impl ReplyStore {
     }
 
     pub(crate) fn write(&self, key: &ReplyKey, text: &str) {
-        if let Some(packed) = pack(text.as_bytes()) {
-            self.cache.write(&key.0, &packed, self.epoch);
-        }
+        with_packed(text.as_bytes(), |packed| self.cache.write(&key.0, packed, self.epoch));
     }
 }
 
