@@ -1,0 +1,34 @@
+[package]
+name = "partial-check"
+version = "0.0.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+slint = { version = "~1.19", default-features = false, features = ["std", "compat-1-2", "unstable-fontique-012"] }
+i-slint-core = { version = "=1.19.1", default-features = false }
+i-slint-renderer-skia = { version = "=1.19.1", default-features = false }
+raw-window-handle = "0.6"
+skia-safe = "0.157"
+libc = "0.2"
+gbm = { version = "0.18", default-features = false }
+glutin = { version = "0.32", default-features = false, features = ["egl"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[build-dependencies]
+slint-build = "~1.19"
+
+[patch.crates-io]
+i-slint-core = { path = "../../vendor/i-slint-core" }
+i-slint-compiler = { path = "../../vendor/i-slint-compiler" }
+i-slint-renderer-skia = { path = "../../vendor/i-slint-renderer-skia" }
+
+[profile.dev]
+opt-level = 2
+debug = 1
+
+[profile.release]
+opt-level = 3
+codegen-units = 16
+panic = "abort"

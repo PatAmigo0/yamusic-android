@@ -2,4 +2,4 @@
 [workspace]
 resolver = "2"
 members = ["crates/core"]
-exclude = ["android", "vendor"]
+exclude = ["android", "vendor", "tools"]
