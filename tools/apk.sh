@@ -23,7 +23,7 @@ PLATFORM="$ANDROID_HOME/platforms/android-36"
 [ -d "$PLATFORM" ] || { echo "Нет платформы 36: sdkmanager \"platforms;android-36\"" >&2; exit 1; }
 
 # Свой id: форк встаёт рядом с Яндекс Музыка RS, а не вместо неё.
-APP_ID=io.github.patamigo0.yamusic
+APP_ID="${APP_ID:-io.github.patamigo0.yamusic}"
 ABI=arm64-v8a
 TRIPLE=aarch64-linux-android
 API=26
@@ -35,19 +35,26 @@ export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
 export ANDROID_NDK_ROOT="$NDK" ANDROID_NDK="$NDK" ANDROID_NDK_HOME="$NDK"
 
 TARGET="${CARGO_TARGET_DIR:-android/target}"
-cargo build --release --target "$TRIPLE" --manifest-path android/Cargo.toml --target-dir "$TARGET"
+PROFILE="${PROFILE:-release}"
+# Какой код горячий, компилятор знает из записи живого приложения: её делает tools/pgo.sh.
+if [ -z "${RUSTFLAGS:-}" ] && [ "$PROFILE" = release ]; then
+  mkdir -p target
+  xz -dc android/pgo.profdata.xz > target/pgo.profdata
+  export RUSTFLAGS="-Cprofile-use=$PWD/target/pgo.profdata"
+fi
+cargo build --profile "$PROFILE" --target "$TRIPLE" --manifest-path android/Cargo.toml --target-dir "$TARGET"
 
 OUT=target/apk
 STAGE="$OUT/stage"
 rm -rf "$OUT"
 mkdir -p "$STAGE/lib/$ABI"
-cp "$TARGET/$TRIPLE/release/libyamusic.so" "$STAGE/lib/$ABI/"
+cp "$TARGET/$TRIPLE/$PROFILE/libyamusic.so" "$STAGE/lib/$ABI/"
 # oboe собран с c++_shared: библиотеку надо положить рядом, без отладочных символов.
 "$LLVM/bin/llvm-strip" --strip-unneeded -o "$STAGE/lib/$ABI/libc++_shared.so" "$LLVM/sysroot/usr/lib/$TRIPLE/libc++_shared.so"
 
 UNSIGNED="$OUT/unsigned.apk"
 "$BT/aapt2" compile --dir android/res -o "$OUT/res.zip"
-"$BT/aapt2" link -o "$UNSIGNED" --rename-manifest-package "$APP_ID" --manifest android/AndroidManifest.xml -I "$PLATFORM/android.jar" --java "$OUT/gen" "$OUT/res.zip"
+"$BT/aapt2" link ${AAPT_FLAGS:-} -o "$UNSIGNED" --rename-manifest-package "$APP_ID" --manifest android/AndroidManifest.xml -I "$PLATFORM/android.jar" --java "$OUT/gen" "$OUT/res.zip"
 
 # Java нужен только сервису шторки: у NativeActivity своего кода нет.
 find android/java "$OUT/gen" -name '*.java' > "$OUT/sources.txt"

@@ -140,6 +140,10 @@ fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
         }
         _ => {}
     }
+    #[cfg(pgo_train)]
+    if let PollEvent::Main(MainEvent::Stop) = event {
+        write_profile();
+    }
     if let PollEvent::Main(stopped @ (MainEvent::Stop | MainEvent::LowMemory)) = event {
         IMAGES.with(|i| if matches!(stopped, MainEvent::Stop) { i.shrink() } else { i.clear() });
         // M_PURGE_ALL у scudo, Android 12+. На старых версиях вызов просто ничего не делает.
@@ -149,6 +153,17 @@ fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
         }
         unsafe { mallopt(M_PURGE_ALL, 0) };
     }
+}
+
+/// Сборка для обучения (tools/pgo.sh): Android не завершает приложение, а убивает, и сам профиль
+/// на диск не попал бы.
+#[cfg(pgo_train)]
+fn write_profile() {
+    unsafe extern "C" {
+        fn __llvm_profile_write_file() -> i32;
+    }
+    // SAFETY: функция из рантайма профиля, без аргументов; пишет счётчики в файл.
+    log(format!("профиль записан: {}", unsafe { __llvm_profile_write_file() }));
 }
 
 /// Отступ под статус-бар: лёжа и в другом масштабе экрана он свой.
