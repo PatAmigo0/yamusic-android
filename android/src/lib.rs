@@ -197,6 +197,9 @@ fn set_hidden(hidden: bool) {
     HIDDEN.set(hidden);
     if let Some(ui) = UI.get().and_then(|w| w.upgrade()) {
         ui.set_on_screen(!hidden);
+        if !hidden {
+            profile::check_updates_again(&ui);
+        }
         ui.invoke_refresh();
     }
 }
@@ -223,6 +226,17 @@ fn original_icons(mut apk: original::Apk) -> impl FnMut(&str) -> Option<slint::I
     }
 }
 
+/// Иконки первого экрана сразу, остальные после первого кадра: до него их никто не увидит.
+fn set_icons(ui: &App, mut icon: impl FnMut(&str) -> Option<slint::Image> + 'static) {
+    set_first_icons(ui, &mut icon);
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(OTHER_ICONS_DELAY, move || {
+        if let Some(ui) = weak.upgrade() {
+            set_other_icons(&ui, &mut icon);
+        }
+    });
+}
+
 fn run() -> Result<(), slint::PlatformError> {
     let ui = App::new()?;
     let _ = UI.set(ui.as_weak());
@@ -232,15 +246,7 @@ fn run() -> Result<(), slint::PlatformError> {
     match original::Apk::open_installed() {
         Some(mut apk) => {
             original::register_fonts(&mut apk);
-            let mut icon = original_icons(apk);
-            set_first_icons(&ui, &mut icon);
-            // До первого кадра их никто не увидит.
-            let weak = ui.as_weak();
-            slint::Timer::single_shot(OTHER_ICONS_DELAY, move || {
-                if let Some(ui) = weak.upgrade() {
-                    set_other_icons(&ui, &mut icon);
-                }
-            });
+            set_icons(&ui, original_icons(apk));
         }
         None => {
             log("Яндекс Музыка не установлена: шрифты и иконки с music.yandex.ru");

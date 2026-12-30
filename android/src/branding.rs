@@ -44,9 +44,7 @@ pub(super) fn show_web_assets(ui: &App) {
         log("спрайт иконок music.yandex.ru не скачался");
         return;
     };
-    let mut icon = |name: &str| web_icon(&sprite, name);
-    set_first_icons(ui, &mut icon);
-    set_other_icons(ui, &mut icon);
+    set_icons(ui, move |name| web_icon(&sprite, name));
 }
 
 /// Зарегистрировать шрифты YS Text из веб-кэша в fontique через отображение с диска.

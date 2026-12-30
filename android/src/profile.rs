@@ -597,9 +597,30 @@ pub fn apply_theme(ui: &App) {
     crate::look::apply(ui, ui.global::<Prof>().get_wallpaper_colors());
 }
 
+/// Когда спросить о новой версии снова; `None`: ещё не спрашивали или ответ в пути. Часы системные:
+/// остальные стоят, пока телефон спит.
+static NEXT_CHECK: std::sync::Mutex<Option<std::time::SystemTime>> = std::sync::Mutex::new(None);
+
+/// Приложение снова на экране. Процесс с музыкой живёт днями, и одной проверки при запуске мало.
+pub fn check_updates_again(ui: &App) {
+    let is_due = NEXT_CHECK.lock().unwrap().is_some_and(|at| std::time::SystemTime::now() >= at);
+    if is_due && ui.global::<Prof>().get_updates() {
+        check_updates(ui);
+    }
+}
+
 fn check_updates(ui: &App) {
+    *NEXT_CHECK.lock().unwrap() = None;
     let weak = ui.as_weak();
-    std::thread::spawn(move || match update::check(APP) {
+    std::thread::spawn(move || {
+        let found = update::check(APP);
+        *NEXT_CHECK.lock().unwrap() = Some(std::time::SystemTime::now() + update::next_check());
+        show_update(weak, found);
+    });
+}
+
+fn show_update(weak: slint::Weak<App>, found: Result<Option<update::Release>, String>) {
+    match found {
         Ok(Some(r)) => {
             let _ = slint::invoke_from_event_loop(move || {
                 RELEASE_PAGE.with(|p| *p.borrow_mut() = r.page);
@@ -624,7 +645,7 @@ fn check_updates(ui: &App) {
         }
         Ok(None) => {}
         Err(e) => log(format!("обновления: {e}")),
-    });
+    }
 }
 
 /// Положение ползунков на экране: на диск оно попадает с задержкой.
