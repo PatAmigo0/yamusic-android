@@ -36,15 +36,18 @@ thread_local! {
     /// Кэш настроек в UI-потоке, чтобы клики не читали и не `sync_all()` config.json на кадре.
     static UI_CFG: RefCell<Config> = RefCell::new(Config::default());
     static EQ_TIMER: slint::Timer = slint::Timer::default();
-    static EQ_PENDING: Cell<Option<[f32; 10]>> = const { Cell::new(None) };
 }
 
 static CFG_TX: std::sync::OnceLock<std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>> = std::sync::OnceLock::new();
+static CFG_PENDING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Отложенные полосы эквалайзера доступны и из UI-потока, и из `MediaService.onTaskRemoved`.
+static EQ_PENDING: std::sync::Mutex<Option<[f32; 10]>> = std::sync::Mutex::new(None);
 /// Сериализует запись и очистку `profile.json` и `profile-avatar.img` между фоном и `logout()`.
 static PROFILE_IO: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Записать правку `config.json` по порядку в отдельном потоке, не тормозя `sync_all()` поток окна.
 pub fn save_config_async(f: impl FnOnce(&mut Config) + Send + 'static) {
+    use std::sync::atomic::Ordering;
     let tx = CFG_TX.get_or_init(|| {
         let (tx, rx) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
         let _ = std::thread::Builder::new().name("cfg".into()).spawn(move || {
@@ -54,23 +57,34 @@ pub fn save_config_async(f: impl FnOnce(&mut Config) + Send + 'static) {
         });
         tx
     });
-    let _ = tx.send(Box::new(move || Config::update(f)));
+    CFG_PENDING.fetch_add(1, Ordering::Release);
+    if tx
+        .send(Box::new(move || {
+            Config::update(f);
+            CFG_PENDING.fetch_sub(1, Ordering::Release);
+        }))
+        .is_err()
+    {
+        CFG_PENDING.fetch_sub(1, Ordering::Release);
+    }
 }
 
-/// Отправить отложенную правку ползунков эквалайзера в очередь записи до ухода в фон.
+/// Отправить отложенную правку ползунков эквалайзера в очередь записи.
 pub fn flush_pending_eq() {
-    EQ_TIMER.with(|timer| timer.stop());
-    if let Some(gains) = EQ_PENDING.with(|pending| pending.take()) {
+    if let Some(gains) = EQ_PENDING.lock().unwrap_or_else(|e| e.into_inner()).take() {
         save_config_async(move |c| (c.eq_preset, c.eq_gains) = (0, gains));
     }
 }
 
-/// Дождаться завершения всех поставленных в очередь записей `config.json`.
-pub fn flush_config() {
+/// Дождаться завершения всех поставленных в очередь записей `config.json` не дольше `timeout`.
+pub fn flush_config(timeout: Duration) {
+    if CFG_PENDING.load(std::sync::atomic::Ordering::Acquire) == 0 {
+        return;
+    }
     let Some(tx) = CFG_TX.get() else { return };
     let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<()>(0);
     if tx.send(Box::new(move || { let _ = done_tx.send(()); })).is_ok() {
-        let _ = done_rx.recv_timeout(Duration::from_secs(2));
+        let _ = done_rx.recv_timeout(timeout);
     }
 }
 
@@ -271,7 +285,7 @@ pub fn bind(ui: &App, player: &Player) {
         });
         pl.eq.set(p.get_eq_on(), preamp, &gains);
         // Ползунок шлёт десятки значений в секунду, а на диск нужно последнее.
-        EQ_PENDING.with(|pending| pending.set(Some(gains)));
+        *EQ_PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some(gains);
         EQ_TIMER.with(|timer| timer.start(slint::TimerMode::SingleShot, EQ_SAVE_DELAY, flush_pending_eq));
     });
 
@@ -280,7 +294,7 @@ pub fn bind(ui: &App, player: &Player) {
         let Some(ui) = weak.upgrade() else { return };
         let i = (i.max(0) as usize).min(eq::PRESETS.len() - 1);
         // Отложенная запись ползунка затёрла бы пресет.
-        EQ_PENDING.with(|pending| pending.set(None));
+        *EQ_PENDING.lock().unwrap_or_else(|e| e.into_inner()) = None;
         EQ_TIMER.with(|timer| timer.stop());
         let mut gains = shown_gains(&ui.global::<Prof>());
         // «Своя настройка» оставляет то, что накручено руками.

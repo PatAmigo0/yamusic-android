@@ -285,6 +285,8 @@ pub struct Wave {
     mix: Tween,
     mood: Option<WaveMood>,
     audio: AudioMeter,
+    /// Прежний GL-контекст потерян без `RenderingTeardown`: удалять объекты в новом контексте нельзя.
+    abandoned: bool,
 }
 
 /// Состояние GL, которое Skia держит у себя в кэше: после волны его надо вернуть как было.
@@ -400,6 +402,7 @@ impl Wave {
             mix: Tween::new(1.0, now),
             mood: None,
             audio: AudioMeter::default(),
+            abandoned: false,
         })
     }
 
@@ -658,6 +661,9 @@ impl Wave {
 
 impl Drop for Wave {
     fn drop(&mut self) {
+        if self.abandoned {
+            return;
+        }
         // SAFETY: Slint зовёт RenderingTeardown, пока контекст ещё текущий.
         unsafe {
             if let Some(t) = self.target.take() {
@@ -764,16 +770,25 @@ struct Motion {
     each_frame: Cell<bool>,
     /// Волна на паузе: течёт медленнее.
     idle: Cell<bool>,
+    /// Нужен ли живой аудиопоток по настройкам и состоянию плеера.
+    want_tap: Cell<bool>,
+    /// Создан ли сейчас живой OpenGL-объект `Wave`.
+    gl_ready: Cell<bool>,
     /// Параметры окна, время и флаг перехода, уже снятые в `underlay_query` в этом же кадре.
     frame: Cell<Option<((u32, u32, i32), Instant, bool)>>,
 }
 
 impl Motion {
+    fn sync_tap(&self) {
+        TAP.listen(self.want_tap.get() && self.gl_ready.get());
+    }
+
     fn set(&self, ui: &crate::App, setting: i32) {
         self.each_frame.set(setting == 3);
         self.idle.set(setting < 0);
         self.due.set(setting != 0);
-        TAP.listen(setting > 0);
+        self.want_tap.set(setting > 0);
+        self.sync_tap();
         pulse::every(Beat::Wave, pulse::pace(setting));
         ui.window().request_redraw();
     }
@@ -795,8 +810,15 @@ fn setup_wave(
     api: &slint::GraphicsAPI<'_>,
     scene: &Rc<Scene>,
     wave: &RefCell<Option<Wave>>,
+    motion: &Motion,
     weak: &slint::Weak<crate::App>,
 ) {
+    // Если прошлый контекст пропал без RenderingTeardown, старые GL-имена трогать нельзя.
+    if let Some(mut old) = wave.borrow_mut().take() {
+        old.abandoned = true;
+    }
+    motion.gl_ready.set(false);
+    motion.sync_tap();
     let slint::GraphicsAPI::NativeOpenGL { get_proc_address } = api else {
         log("волна: рендерер не на OpenGL");
         return;
@@ -807,6 +829,8 @@ fn setup_wave(
     match unsafe { Wave::new(gl, scene.clone(), es2_attrib0) } {
         Ok(w) => {
             *wave.borrow_mut() = Some(w);
+            motion.gl_ready.set(true);
+            motion.sync_tap();
             // На паузе плеер не опрашивают: цвета трека новой сцене надо передать самим.
             let weak = weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
@@ -821,8 +845,9 @@ fn setup_wave(
 
 #[cold]
 #[inline(never)]
-fn teardown_wave(wave: &RefCell<Option<Wave>>) {
-    TAP.listen(false);
+fn teardown_wave(wave: &RefCell<Option<Wave>>, motion: &Motion) {
+    motion.gl_ready.set(false);
+    motion.sync_tap();
     *wave.borrow_mut() = None;
 }
 
@@ -863,29 +888,32 @@ pub fn install_wave(ui: &crate::App, scene: Rc<Scene>, wave: Rc<RefCell<Option<W
     });
 
     let weak = ui.as_weak();
+    let moves = motion.clone();
     let res = ui.window().set_rendering_notifier(move |state, api| match state {
-        slint::RenderingState::RenderingSetup => setup_wave(&api, &scene, &wave, &weak),
+        slint::RenderingState::RenderingSetup => setup_wave(&api, &scene, &wave, &moves, &weak),
         slint::RenderingState::BeforeRendering => {
             let Some(ui) = weak.upgrade() else { return };
             if let Some(w) = wave.borrow_mut().as_mut() {
                 let region = i_slint_renderer_skia::underlay_region();
-                let (p, now, animating) = motion.frame.take().unwrap_or_else(|| {
+                let (p, now, animating) = moves.frame.take().unwrap_or_else(|| {
                     let now = Instant::now();
                     (place(&ui), now, w.animating(now))
                 });
                 // SAFETY: в этом состоянии контекст GL окна текущий.
-                let unfinished = unsafe { w.draw(p, &region, motion.due.take(), motion.playing(), now, animating) };
-                let each_frame = motion.each_frame.get();
-                motion.due.set(each_frame);
+                let unfinished = unsafe { w.draw(p, &region, moves.due.take(), moves.playing(), now, animating) };
+                let each_frame = moves.each_frame.get();
+                moves.due.set(each_frame);
                 if unfinished || each_frame {
                     ui.window().request_redraw();
                 }
             }
         }
-        slint::RenderingState::RenderingTeardown => teardown_wave(&wave),
+        slint::RenderingState::RenderingTeardown => teardown_wave(&wave, &moves),
         _ => {}
     });
     if let Err(e) = res {
+        motion.gl_ready.set(false);
+        motion.sync_tap();
         log(format!("волна: {e:?}"));
     }
 }

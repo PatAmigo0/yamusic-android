@@ -12,7 +12,12 @@ pub fn set_uid(uid: &str) {
         if s.last_uid != uid {
             s.last_uid = uid.to_string();
             let uid = uid.to_string();
-            crate::profile::save_config_async(move |c| c.uid = uid);
+            let session = Session::now();
+            crate::profile::save_config_async(move |c| {
+                if session.is_current() {
+                    c.uid = uid;
+                }
+            });
         }
         load_playlists(s);
         load_marks(s.api.clone(), uid.to_string());

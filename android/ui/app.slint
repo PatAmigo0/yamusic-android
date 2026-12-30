@@ -648,7 +648,12 @@ export component App inherits EdgeSwipeGuard {
             property <int> center-slot: round(-self.content-x / root.wheel-spacing);
             property <int> last-slot: -1;
             changed center-slot => {
-                if self.last-slot >= 0 && abs(self.center-slot - self.last-slot) <= 2 && Prof.haptics && !root.calm {
+                if self.last-slot >= 0
+                    && abs(self.center-slot - self.last-slot) <= 2
+                    && Prof.haptics
+                    && root.wave-visible
+                    && !root.animations-off
+                {
                     root.wheel-tick();
                 }
                 self.last-slot = self.center-slot;

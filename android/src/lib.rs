@@ -143,7 +143,6 @@ fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
         PollEvent::Main(MainEvent::Stop) => {
             set_hidden(true);
             profile::flush_pending_eq();
-            profile::flush_config();
         }
         PollEvent::Main(MainEvent::InputAvailable) => rate::touched(),
         // Экономию заряда включают из шторки: окно при этом не прячется, а только теряет фокус.

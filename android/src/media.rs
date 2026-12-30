@@ -276,7 +276,8 @@ fn hide() {
 
 /// Запомнить на сервере, где остановились, и дописать настройки на диск: процесса сейчас не станет.
 pub fn leave() {
-    crate::profile::flush_config();
+    crate::profile::flush_pending_eq();
+    crate::profile::flush_config(std::time::Duration::from_millis(250));
     if let Some(p) = PLAYER.get() {
         p.leave();
     }
