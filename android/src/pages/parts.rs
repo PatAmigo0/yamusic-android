@@ -238,6 +238,60 @@ pub(super) fn keep_images(old: (&Block, &Range<usize>, &PBlock), new: (&Block, &
     }
 }
 
+/// Сторона обложки в строке трека.
+const ROW_DP: f32 = 52.0;
+
+fn head_dp(kind: i32) -> f32 {
+    match kind {
+        LIKES_HEAD => 84.0,
+        ALBUM_HEAD | LIST_HEAD => 240.0,
+        _ => 420.0,
+    }
+}
+
+fn card_url(kind: i32, uri: &str, size: u32) -> String {
+    if kind == BANNERS { api::pic_wide(uri) } else { api::pic(uri, size) }
+}
+
+/// Столько картинок с запасом занимают первый экран вкладки.
+const FIRST_SCREEN: usize = 12;
+
+/// Адреса и размеры картинок, с которых страница начинается.
+fn first_images(page: &PageData, scale: f32) -> Vec<(String, u32)> {
+    let px = |dp: f32| ((dp * scale).round() as u32).clamp(1, 1000);
+    let mut out = Vec::new();
+    let tab = page.tabs.get(page.tab).map(|(_, blocks)| blocks.as_slice()).unwrap_or_default();
+    for b in page.head.iter().chain(tab) {
+        if let Some(uri) = &b.image {
+            out.push((api::pic(uri, px(head_dp(b.kind))), px(head_dp(b.kind))));
+        }
+        let count = if is_split_by_cards(b.kind) { b.shown_cards().len() } else { b.tracks.len() };
+        let (cards, tracks) = shown_in(b, &(0..count.min(5)));
+        for c in cards.iter().filter(|c| !c.extra.starts_with("icon:")).take(4) {
+            for (slot, uri) in c.covers.iter().filter(|u| !u.is_empty()).take(2).enumerate() {
+                if let Some(size) = cover_dp(b.kind, slot).map(px) {
+                    out.push((card_url(b.kind, uri, size), size));
+                }
+            }
+        }
+        out.extend(tracks.iter().filter_map(|t| Some((api::pic(t.cover.as_ref()?, px(ROW_DP)), px(ROW_DP)))));
+        if out.len() >= FIRST_SCREEN {
+            break;
+        }
+    }
+    out.truncate(FIRST_SCREEN);
+    out
+}
+
+/// Приготовить картинки первого экрана ещё не открытой вкладки: она появится сразу целой.
+pub(super) fn warm(page: &PageData, scale: f32) {
+    IMAGES.with(|images| {
+        for (url, size) in first_images(page, scale) {
+            images.get(&url, size, |_| {});
+        }
+    });
+}
+
 /// Запрашивает только картинки, которых ещё нет: часть попадает на экран не один раз.
 pub(super) fn load_block_images(blocks: &Rc<VecModel<PBlock>>, bi: usize, b: &Block, shown_rows: Range<usize>, scale: f32) {
     let (shown_cards, shown_tracks) = shown_in(b, &shown_rows);
@@ -246,11 +300,7 @@ pub(super) fn load_block_images(blocks: &Rc<VecModel<PBlock>>, bi: usize, b: &Bl
     IMAGES.with(|images| {
         images.start_batch();
         if let Some(uri) = b.image.as_ref().filter(|_| !is_loaded(&pb.image)) {
-            let size = px(match b.kind {
-                LIKES_HEAD => 84.0,
-                ALBUM_HEAD | LIST_HEAD => 240.0,
-                _ => 420.0,
-            });
+            let size = px(head_dp(b.kind));
             let (m, url) = (Rc::downgrade(blocks), api::pic(uri, size));
             images.get_cancellable(&url, size, move |img| {
                 let Some(m) = m.upgrade() else { return };
@@ -272,7 +322,7 @@ pub(super) fn load_block_images(blocks: &Rc<VecModel<PBlock>>, bi: usize, b: &Bl
                 }
                 let size = px(dp);
                 let m = cards.clone();
-                let url = if b.kind == BANNERS { api::pic_wide(uri) } else { api::pic(uri, size) };
+                let url = card_url(b.kind, uri, size);
                 images.get_shown(&url, size, move |img| {
                     if let Some(mut row) = m.row_data(i) {
                         if slot == 0 {
@@ -286,7 +336,7 @@ pub(super) fn load_block_images(blocks: &Rc<VecModel<PBlock>>, bi: usize, b: &Bl
             }
         }
         let rows = pb.rows.clone();
-        let size = px(52.0);
+        let size = px(ROW_DP);
         for (i, t) in shown_tracks.iter().enumerate() {
             let Some(uri) = &t.cover else { continue };
             if rows.row_data(i).is_some_and(|r| is_loaded(&r.cover)) {
@@ -309,6 +359,26 @@ mod tests {
 
     fn card(title: &str, cover: &str) -> LCard {
         LCard { title: title.into(), covers: vec![cover.into()], ..Default::default() }
+    }
+
+    #[test]
+    fn a_tab_is_warmed_up_to_the_end_of_its_first_screen() {
+        let reply = api::json::Reply::parse(r#"{"id": 7, "title": "track"}"#.into()).ok().unwrap();
+        let plain = api::parse_track(reply.root()).unwrap();
+        let track = |cover: &str| {
+            let mut track = plain.clone();
+            track.cover = Some(cover.into());
+            track
+        };
+        let likes = Block { image: Some("heart".into()), ..Block::new(LIKES_HEAD, "Мне нравится") };
+        // Треков меньше, чем строк на экране.
+        let short = Block::tracks("", vec![track("a"), track("b")]);
+        let page = PageData::new("Коллекция", vec![likes, short]);
+        let found = first_images(&page, 2.0);
+        assert_eq!(found, [(api::pic("heart", 168), 168), (api::pic("a", 104), 104), (api::pic("b", 104), 104)]);
+
+        let long: Vec<_> = (0..9).map(|_| Block::tracks("", (0..9).map(|_| track("x")).collect())).collect();
+        assert_eq!(first_images(&PageData::new("", long), 2.0).len(), FIRST_SCREEN);
     }
 
     fn picture() -> Image {

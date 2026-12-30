@@ -61,6 +61,9 @@ pub(super) struct Ahead {
     at: Instant,
 }
 
+/// К этому времени волна и колесо уже на экране.
+const WARM_DELAY: Duration = Duration::from_millis(900);
+
 /// Дольше этого палец на карточке не держат: страница могла устареть.
 const AHEAD: Duration = Duration::from_secs(10);
 
@@ -90,7 +93,8 @@ pub(super) fn preload(api: &Api, session: u64) {
             let _ = slint::invoke_from_event_loop(move || {
                 with_session(session, |s| {
                     if !s.cache.contains(&key) {
-                        s.saved.insert(key, saved);
+                        s.saved.insert(key.clone(), saved);
+                        s.warm_later(key);
                     }
                 });
             });
@@ -122,6 +126,18 @@ fn act_later(id: u64, pending: Option<(usize, i32)>) {
 }
 
 impl St {
+    /// Картинки вкладки готовятся после первого кадра: запуск они не задерживают.
+    fn warm_later(&self, key: Key) {
+        let session = self.session;
+        slint::Timer::single_shot(WARM_DELAY, move || {
+            with_session(session, |s| {
+                if let Some((ui, saved)) = s.ui.upgrade().zip(s.saved.get(&key)) {
+                    parts::warm(saved, ui.window().scale_factor());
+                }
+            });
+        });
+    }
+
     /// Экраны профиля лежат поверх страниц: новая страница осталась бы под ними.
     pub(super) fn leave_profile(&self) {
         if let Some(ui) = self.ui.upgrade() {

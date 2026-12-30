@@ -28,7 +28,7 @@ const BASE_PLAY_SPEED: f32 = 0.36;
 const ENERGY_SPEED: f32 = 0.42;
 const AUDIO_SPEED: f32 = 0.40;
 /// Секунд времени шейдера за секунду на паузе: спокойное течение волны.
-const IDLE_MOTION_SPEED: f32 = 0.2;
+const IDLE_MOTION_SPEED: f32 = 0.3;
 /// За сколько секунд течение привыкает к новой скорости: на паузе волна тормозит, а не дёргается.
 const SPEED_EASE: f32 = 0.7;
 
