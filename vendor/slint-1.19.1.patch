@@ -1,6 +1,6 @@
-diff -ruN a/i-slint-compiler/builtin_elements.rs b/i-slint-compiler/builtin_elements.rs
---- i-slint-compiler/builtin_elements.rs
-+++ i-slint-compiler/builtin_elements.rs
+diff -ruN orig/i-slint-compiler/builtin_elements.rs new/i-slint-compiler/builtin_elements.rs
+--- i-slint-compiler/builtin_elements.rs	2026-12-30 01:53:27.797261303 +0100
++++ i-slint-compiler/builtin_elements.rs	2026-12-29 09:09:24.407200300 +0100
 @@ -896,6 +896,8 @@
          in property <ImageRendering> image-rendering;
  
@@ -41,9 +41,9 @@ diff -ruN a/i-slint-compiler/builtin_elements.rs b/i-slint-compiler/builtin_elem
  
          /// Selects the text between two UTF-8 byte offsets.
          /// `anchor` is the end of the selection that stays put and `focus` the end the cursor moves to,
-diff -ruN a/i-slint-compiler/expression_tree.rs b/i-slint-compiler/expression_tree.rs
---- i-slint-compiler/expression_tree.rs
-+++ i-slint-compiler/expression_tree.rs
+diff -ruN orig/i-slint-compiler/expression_tree.rs new/i-slint-compiler/expression_tree.rs
+--- i-slint-compiler/expression_tree.rs	2026-12-30 01:53:27.797685758 +0100
++++ i-slint-compiler/expression_tree.rs	2026-12-29 09:09:24.407200300 +0100
 @@ -1107,6 +1107,13 @@
              || ty == Type::Invalid
          {
@@ -58,9 +58,9 @@ diff -ruN a/i-slint-compiler/expression_tree.rs b/i-slint-compiler/expression_tr
          } else if ty.can_convert(&target_type) {
              let from = match (ty, &target_type) {
                  (Type::Brush, Type::Color) => match self {
-diff -ruN a/i-slint-compiler/passes/apply_default_properties_from_style.rs b/i-slint-compiler/passes/apply_default_properties_from_style.rs
---- i-slint-compiler/passes/apply_default_properties_from_style.rs
-+++ i-slint-compiler/passes/apply_default_properties_from_style.rs
+diff -ruN orig/i-slint-compiler/passes/apply_default_properties_from_style.rs new/i-slint-compiler/passes/apply_default_properties_from_style.rs
+--- i-slint-compiler/passes/apply_default_properties_from_style.rs	2026-12-30 01:53:27.797808031 +0100
++++ i-slint-compiler/passes/apply_default_properties_from_style.rs	2026-12-29 09:09:24.413372218 +0100
 @@ -79,6 +79,10 @@
                      });
                  }
@@ -72,9 +72,9 @@ diff -ruN a/i-slint-compiler/passes/apply_default_properties_from_style.rs b/i-s
                      elem.set_binding_if_not_set("default-color".into(), || Expression::Cast {
                          from: Expression::PropertyReference(NamedReference::new(
                              &palette.root_element,
-diff -ruN a/i-slint-core/animations.rs b/i-slint-core/animations.rs
---- i-slint-core/animations.rs
-+++ i-slint-core/animations.rs
+diff -ruN orig/i-slint-core/animations.rs new/i-slint-core/animations.rs
+--- i-slint-core/animations.rs	2026-12-30 01:53:27.797862557 +0100
++++ i-slint-core/animations.rs	2026-12-29 18:44:30.251109303 +0100
 @@ -514,9 +514,15 @@
  }
  
@@ -93,9 +93,9 @@ diff -ruN a/i-slint-core/animations.rs b/i-slint-core/animations.rs
 +    #[cfg(not(feature = "std"))]
      1
  }
-diff -ruN a/i-slint-core/graphics/image/discardable.rs b/i-slint-core/graphics/image/discardable.rs
---- i-slint-core/graphics/image/discardable.rs
-+++ i-slint-core/graphics/image/discardable.rs
+diff -ruN orig/i-slint-core/graphics/image/discardable.rs new/i-slint-core/graphics/image/discardable.rs
+--- i-slint-core/graphics/image/discardable.rs	2026-12-30 01:53:27.797877565 +0100
++++ i-slint-core/graphics/image/discardable.rs	2026-12-29 23:01:37.195595958 +0100
 @@ -0,0 +1,136 @@
 +// Copyright © SixtyFPS GmbH <info@slint.dev>
 +// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
@@ -233,9 +233,9 @@ diff -ruN a/i-slint-core/graphics/image/discardable.rs b/i-slint-core/graphics/i
 +        self.is_uploaded.get() || self.pixels.borrow().is_some()
 +    }
 +}
-diff -ruN a/i-slint-core/graphics/image.rs b/i-slint-core/graphics/image.rs
---- i-slint-core/graphics/image.rs
-+++ i-slint-core/graphics/image.rs
+diff -ruN orig/i-slint-core/graphics/image.rs new/i-slint-core/graphics/image.rs
+--- i-slint-core/graphics/image.rs	2026-12-30 01:53:27.798061138 +0100
++++ i-slint-core/graphics/image.rs	2026-12-29 17:16:52.364282410 +0100
 @@ -20,6 +20,8 @@
  use num_traits::Float;
  
@@ -257,9 +257,9 @@ diff -ruN a/i-slint-core/graphics/image.rs b/i-slint-core/graphics/image.rs
  #[cfg(any(feature = "unstable-wgpu-29", feature = "unstable-wgpu-30"))]
  OpaqueImageVTable_static! {
      /// VTable for RC wrapped WGPU textures.
-diff -ruN a/i-slint-core/input.rs b/i-slint-core/input.rs
---- i-slint-core/input.rs
-+++ i-slint-core/input.rs
+diff -ruN orig/i-slint-core/input.rs new/i-slint-core/input.rs
+--- i-slint-core/input.rs	2026-12-30 01:53:27.798322072 +0100
++++ i-slint-core/input.rs	2026-12-29 09:09:24.439200639 +0100
 @@ -1500,6 +1500,11 @@
  }
  
@@ -345,9 +345,9 @@ diff -ruN a/i-slint-core/input.rs b/i-slint-core/input.rs
      }
  
      #[test]
-diff -ruN a/i-slint-core/item_rendering.rs b/i-slint-core/item_rendering.rs
---- i-slint-core/item_rendering.rs
-+++ i-slint-core/item_rendering.rs
+diff -ruN orig/i-slint-core/item_rendering.rs new/i-slint-core/item_rendering.rs
+--- i-slint-core/item_rendering.rs	2026-12-30 01:53:27.798585505 +0100
++++ i-slint-core/item_rendering.rs	2026-12-29 23:25:39.378014290 +0100
 @@ -26,6 +26,48 @@
  use std::collections::HashMap;
  use vtable::VRc;
@@ -490,9 +490,9 @@ diff -ruN a/i-slint-core/item_rendering.rs b/i-slint-core/item_rendering.rs
      /// This is called before it is being rendered (before the draw_* function).
      /// Returns
      ///  - if the item needs to be drawn (false means it is clipped or doesn't need to be drawn)
-diff -ruN a/i-slint-core/items/flickable.rs b/i-slint-core/items/flickable.rs
---- i-slint-core/items/flickable.rs
-+++ i-slint-core/items/flickable.rs
+diff -ruN orig/i-slint-core/items/flickable.rs new/i-slint-core/items/flickable.rs
+--- i-slint-core/items/flickable.rs	2026-12-30 01:53:27.798717057 +0100
++++ i-slint-core/items/flickable.rs	2026-12-29 10:42:17.328950176 +0100
 @@ -486,7 +486,7 @@
  /// Time required before we stop caring about child event if the mouse hasn't been moved
  pub(super) const DURATION_THRESHOLD: Duration = Duration::from_millis(500);
@@ -502,9 +502,9 @@ diff -ruN a/i-slint-core/items/flickable.rs b/i-slint-core/items/flickable.rs
  /// Duration to filter scroll events from children after receiving a scroll event
  /// Note: This needs to be rather long, as that makes it more intuitive when scrolling with the
  /// mouse in concrete steps.
-diff -ruN a/i-slint-core/items/image.rs b/i-slint-core/items/image.rs
---- i-slint-core/items/image.rs
-+++ i-slint-core/items/image.rs
+diff -ruN orig/i-slint-core/items/image.rs new/i-slint-core/items/image.rs
+--- i-slint-core/items/image.rs	2026-12-30 01:53:27.798829480 +0100
++++ i-slint-core/items/image.rs	2026-12-29 09:09:24.441130766 +0100
 @@ -9,7 +9,7 @@
  */
  use super::{
@@ -613,9 +613,9 @@ diff -ruN a/i-slint-core/items/image.rs b/i-slint-core/items/image.rs
 +fn is_right_press(event: &MouseEvent) -> bool {
 +    matches!(event, MouseEvent::Pressed { button: PointerEventButton::Right, .. })
 +}
-diff -ruN a/i-slint-core/items/input_items.rs b/i-slint-core/items/input_items.rs
---- i-slint-core/items/input_items.rs
-+++ i-slint-core/items/input_items.rs
+diff -ruN orig/i-slint-core/items/input_items.rs new/i-slint-core/items/input_items.rs
+--- i-slint-core/items/input_items.rs	2026-12-30 01:53:27.798924838 +0100
++++ i-slint-core/items/input_items.rs	2026-12-29 09:09:24.441130766 +0100
 @@ -121,6 +121,14 @@
          if !self.enabled() {
              return InputEventResult::EventIgnored;
@@ -672,9 +672,9 @@ diff -ruN a/i-slint-core/items/input_items.rs b/i-slint-core/items/input_items.r
      fn is_over_threshold(self: Pin<&Self>, position: &LogicalPoint) -> bool {
          let pressed_pos = self.pressed_position();
          let dx = position.x - pressed_pos.x as Coord;
-diff -ruN a/i-slint-core/items/path.rs b/i-slint-core/items/path.rs
---- i-slint-core/items/path.rs
-+++ i-slint-core/items/path.rs
+diff -ruN orig/i-slint-core/items/path.rs new/i-slint-core/items/path.rs
+--- i-slint-core/items/path.rs	2026-12-30 01:53:27.799015298 +0100
++++ i-slint-core/items/path.rs	2026-12-29 10:34:28.818296574 +0100
 @@ -21,8 +21,8 @@
  use crate::items::ImageFit;
  use crate::layout::{LayoutInfo, Orientation};
@@ -754,9 +754,9 @@ diff -ruN a/i-slint-core/items/path.rs b/i-slint-core/items/path.rs
      fn sample_at(
          self: Pin<&Self>,
          self_rc: &ItemRc,
-diff -ruN a/i-slint-core/items/text.rs b/i-slint-core/items/text.rs
---- i-slint-core/items/text.rs
-+++ i-slint-core/items/text.rs
+diff -ruN orig/i-slint-core/items/text.rs new/i-slint-core/items/text.rs
+--- i-slint-core/items/text.rs	2026-12-30 01:53:27.799178776 +0100
++++ i-slint-core/items/text.rs	2026-12-30 01:00:41.279769416 +0100
 @@ -148,10 +148,20 @@
      fn bounding_rect(
          self: core::pin::Pin<&Self>,
@@ -1510,9 +1510,9 @@ diff -ruN a/i-slint-core/items/text.rs b/i-slint-core/items/text.rs
  /// The pointer over a link, an I-beam over the rest of selectable text.
  #[cfg(feature = "shared-parley")]
  fn selectable_text_cursor(over_link: bool) -> super::MouseCursorInner {
-diff -ruN a/i-slint-core/item_tree.rs b/i-slint-core/item_tree.rs
---- i-slint-core/item_tree.rs
-+++ i-slint-core/item_tree.rs
+diff -ruN orig/i-slint-core/item_tree.rs new/i-slint-core/item_tree.rs
+--- i-slint-core/item_tree.rs	2026-12-30 01:53:27.799622052 +0100
++++ i-slint-core/item_tree.rs	2026-12-29 21:39:15.851775564 +0100
 @@ -213,6 +213,7 @@
  
  /// Call init() on the ItemVTable for each item of the ItemTree.
@@ -1588,9 +1588,9 @@ diff -ruN a/i-slint-core/item_tree.rs b/i-slint-core/item_tree.rs
          }
          ItemTreeNode::DynamicTree { index, .. } => {
              if let Some(sub_idx) =
-diff -ruN a/i-slint-core/model/repeater.rs b/i-slint-core/model/repeater.rs
---- i-slint-core/model/repeater.rs
-+++ i-slint-core/model/repeater.rs
+diff -ruN orig/i-slint-core/model/repeater.rs new/i-slint-core/model/repeater.rs
+--- i-slint-core/model/repeater.rs	2026-12-30 01:53:27.799860576 +0100
++++ i-slint-core/model/repeater.rs	2026-12-30 01:00:58.786101303 +0100
 @@ -140,11 +140,25 @@
  #[derive(Default)]
  struct RepeaterInner {
@@ -1771,9 +1771,9 @@ diff -ruN a/i-slint-core/model/repeater.rs b/i-slint-core/model/repeater.rs
      }
  }
  
-diff -ruN a/i-slint-core/partial_renderer.rs b/i-slint-core/partial_renderer.rs
---- i-slint-core/partial_renderer.rs
-+++ i-slint-core/partial_renderer.rs
+diff -ruN orig/i-slint-core/partial_renderer.rs new/i-slint-core/partial_renderer.rs
+--- i-slint-core/partial_renderer.rs	2026-12-30 01:53:27.800041691 +0100
++++ i-slint-core/partial_renderer.rs	2026-12-30 00:58:30.716281368 +0100
 @@ -20,7 +20,10 @@
      ItemRenderer, ItemRendererFeatures, RenderBorderRectangle, RenderImage, RenderRectangle,
      RenderText,
@@ -2558,9 +2558,9 @@ diff -ruN a/i-slint-core/partial_renderer.rs b/i-slint-core/partial_renderer.rs
              partial_renderer.dirty_region = screen_region.into();
          }
  
-diff -ruN a/i-slint-core/properties.rs b/i-slint-core/properties.rs
---- i-slint-core/properties.rs
-+++ i-slint-core/properties.rs
+diff -ruN orig/i-slint-core/properties.rs new/i-slint-core/properties.rs
+--- i-slint-core/properties.rs	2026-12-30 01:53:27.800423004 +0100
++++ i-slint-core/properties.rs	2026-12-30 00:58:30.672280526 +0100
 @@ -27,6 +27,117 @@
          value: T,
      }
@@ -3038,9 +3038,9 @@ diff -ruN a/i-slint-core/properties.rs b/i-slint-core/properties.rs
      /// Sets the specified callback handler function, which will be called if any
      /// properties that this tracker depends on becomes dirty.
      ///
-diff -ruN a/i-slint-core/textlayout/sharedparley/cache.rs b/i-slint-core/textlayout/sharedparley/cache.rs
---- i-slint-core/textlayout/sharedparley/cache.rs
-+++ i-slint-core/textlayout/sharedparley/cache.rs
+diff -ruN orig/i-slint-core/textlayout/sharedparley/cache.rs new/i-slint-core/textlayout/sharedparley/cache.rs
+--- i-slint-core/textlayout/sharedparley/cache.rs	2026-12-30 01:53:27.800574775 +0100
++++ i-slint-core/textlayout/sharedparley/cache.rs	2026-12-29 09:09:24.444247007 +0100
 @@ -103,6 +103,16 @@
          self.content_widths.clear_all();
      }
@@ -3058,9 +3058,9 @@ diff -ruN a/i-slint-core/textlayout/sharedparley/cache.rs b/i-slint-core/textlay
      /// Returns the cached content widths of `item_rc`, computing them on a miss.
      ///
      /// The entry is invalidated by the properties `compute` reads, so it must read the
-diff -ruN a/i-slint-core/textlayout/sharedparley/draw.rs b/i-slint-core/textlayout/sharedparley/draw.rs
---- i-slint-core/textlayout/sharedparley/draw.rs
-+++ i-slint-core/textlayout/sharedparley/draw.rs
+diff -ruN orig/i-slint-core/textlayout/sharedparley/draw.rs new/i-slint-core/textlayout/sharedparley/draw.rs
+--- i-slint-core/textlayout/sharedparley/draw.rs	2026-12-30 01:53:27.800645655 +0100
++++ i-slint-core/textlayout/sharedparley/draw.rs	2026-12-30 01:00:49.918933245 +0100
 @@ -61,7 +61,7 @@
          font_size: PhysicalLength,
          normalized_coords: &[i16],
@@ -3183,9 +3183,9 @@ diff -ruN a/i-slint-core/textlayout/sharedparley/draw.rs b/i-slint-core/textlayo
                  PhysicalLength::zero(),
                  None,
              );
-diff -ruN a/i-slint-core/timers.rs b/i-slint-core/timers.rs
---- i-slint-core/timers.rs
-+++ i-slint-core/timers.rs
+diff -ruN orig/i-slint-core/timers.rs new/i-slint-core/timers.rs
+--- i-slint-core/timers.rs	2026-12-30 01:53:27.800780486 +0100
++++ i-slint-core/timers.rs	2026-12-30 00:58:30.593279013 +0100
 @@ -278,8 +278,10 @@
      running: bool,
      /// Set to true when it is removed when the callback is still running
@@ -3414,9 +3414,9 @@ diff -ruN a/i-slint-core/timers.rs b/i-slint-core/timers.rs
          });
      }
  
-diff -ruN a/i-slint-core/window.rs b/i-slint-core/window.rs
---- i-slint-core/window.rs
-+++ i-slint-core/window.rs
+diff -ruN orig/i-slint-core/window.rs new/i-slint-core/window.rs
+--- i-slint-core/window.rs	2026-12-30 01:53:27.801063878 +0100
++++ i-slint-core/window.rs	2026-12-29 18:58:28.557338629 +0100
 @@ -596,6 +596,9 @@
      menubar_shortcuts: Property<SharedVector<MenuEntry>>,
      #[pin]
@@ -3617,9 +3617,9 @@ diff -ruN a/i-slint-core/window.rs b/i-slint-core/window.rs
          self.window_adapter().request_redraw();
          Ok(())
      }
-diff -ruN a/i-slint-renderer-skia/cached_image.rs b/i-slint-renderer-skia/cached_image.rs
---- i-slint-renderer-skia/cached_image.rs
-+++ i-slint-renderer-skia/cached_image.rs
+diff -ruN orig/i-slint-renderer-skia/cached_image.rs new/i-slint-renderer-skia/cached_image.rs
+--- i-slint-renderer-skia/cached_image.rs	2026-12-30 01:53:27.801305497 +0100
++++ i-slint-renderer-skia/cached_image.rs	2026-12-29 22:53:10.793213079 +0100
 @@ -1,6 +1,7 @@
  // Copyright © SixtyFPS GmbH <info@slint.dev>
  // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
@@ -3789,9 +3789,9 @@ diff -ruN a/i-slint-renderer-skia/cached_image.rs b/i-slint-renderer-skia/cached
          }
      }
  
-diff -ruN a/i-slint-renderer-skia/font_cache.rs b/i-slint-renderer-skia/font_cache.rs
---- i-slint-renderer-skia/font_cache.rs
-+++ i-slint-renderer-skia/font_cache.rs
+diff -ruN orig/i-slint-renderer-skia/font_cache.rs new/i-slint-renderer-skia/font_cache.rs
+--- i-slint-renderer-skia/font_cache.rs	2026-12-30 01:53:27.801393265 +0100
++++ i-slint-renderer-skia/font_cache.rs	2026-12-29 23:25:39.621019753 +0100
 @@ -2,26 +2,83 @@
  // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
  
@@ -3926,9 +3926,9 @@ diff -ruN a/i-slint-renderer-skia/font_cache.rs b/i-slint-renderer-skia/font_cac
      }
  
      fn load_typeface_internal(&self, font: &parley::FontData) -> Option<skia_safe::Typeface> {
-diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemrenderer.rs
---- i-slint-renderer-skia/itemrenderer.rs
-+++ i-slint-renderer-skia/itemrenderer.rs
+diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/itemrenderer.rs
+--- i-slint-renderer-skia/itemrenderer.rs	2026-12-30 01:53:27.801404564 +0100
++++ i-slint-renderer-skia/itemrenderer.rs	2026-12-30 01:52:46.019358193 +0100
 @@ -3,6 +3,7 @@
  
  // cSpell: ignore rrect skpath
@@ -4835,7 +4835,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          let paint = Self::backdrop_layer_paint(self.current_state.alpha);
          let layer = skia_safe::canvas::SaveLayerRec::default()
              .bounds(&bounds)
-@@ -970,17 +1425,120 @@
+@@ -970,17 +1425,122 @@
      fn combine_clip(&mut self, rect: LogicalRect, radius: LogicalBorderRadius) -> bool {
          let rounded_rect =
              to_skia_rrect(&(rect * self.scale_factor), &(radius * self.scale_factor));
@@ -4892,14 +4892,16 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
 +                );
 +                if is_rect_clip {
 +                    if let Some(clipped) = self.current_state.clip.intersection(&outset_local) {
-+                        // Two +1px-outset intervals overlap by > 2px iff their inner device rects overlap.
-+                        if clipped.width() * sx > 2.01 && clipped.height() * sy > 2.01 {
++                        // Two +1px-outset intervals are guaranteed non-empty after subpixel rounding
++                        // only when overlap exceeds 3 device pixels (>1px inner height/width); thin
++                        // slivers fall through to Skia's exact local_clip_bounds().
++                        if clipped.width() * sx > 3.01 && clipped.height() * sy > 3.01 {
 +                            self.current_state.clip = clipped;
 +                            return true;
 +                        }
 +                    }
-+                } else if outset_local.width() * sx > 2.01
-+                    && outset_local.height() * sy > 2.01
++                } else if outset_local.width() * sx > 3.01
++                    && outset_local.height() * sy > 3.01
 +                    && outset_local.min_x() >= self.current_state.clip.min_x()
 +                    && outset_local.min_y() >= self.current_state.clip.min_y()
 +                    && outset_local.max_x() <= self.current_state.clip.max_x()
@@ -4959,7 +4961,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          self.canvas.translate(skia_safe::Vector::from((distance.x, distance.y)));
      }
  
-@@ -991,12 +1549,20 @@
+@@ -991,12 +1551,20 @@
      fn rotate(&mut self, angle_in_degrees: f32) {
          self.current_state.transform =
              self.current_state.transform.pre_rotate(euclid::Angle::degrees(angle_in_degrees));
@@ -4980,7 +4982,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
      }
  
      fn apply_opacity(&mut self, opacity: f32) {
-@@ -1004,13 +1570,27 @@
+@@ -1004,13 +1572,27 @@
      }
  
      fn save_state(&mut self) {
@@ -5012,7 +5014,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
      }
  
      fn scale_factor(&self) -> ScaleFactor {
-@@ -1065,6 +1645,7 @@
+@@ -1065,6 +1647,7 @@
              1.,
              self.canvas,
              self.surface,
@@ -5020,7 +5022,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          );
  
          let skia_image = match skia_image {
-@@ -1105,26 +1686,15 @@
+@@ -1105,26 +1688,15 @@
                  paint.set_alpha_f(opacity);
                  paint
              };
@@ -5051,7 +5053,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
      }
  
      fn visit_layer(
-@@ -1183,6 +1753,9 @@
+@@ -1183,6 +1755,9 @@
              self.text_layout_cache,
              self.box_shadow_cache,
          );
@@ -5061,7 +5063,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          sub_renderer.translate(-bounding_rect.origin.to_vector());
  
          i_slint_core::item_rendering::render_item_children(
-@@ -1191,37 +1764,56 @@
+@@ -1191,37 +1766,56 @@
              item_rc.index() as isize,
              &WindowInner::from_pub(self.window).window_adapter(),
          );
@@ -5131,7 +5133,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
      }
  
      fn platform_text_stroke_brush(
-@@ -1230,19 +1822,16 @@
+@@ -1230,19 +1824,16 @@
          physical_stroke_width: f32,
          size: LogicalSize,
      ) -> Option<Self::PlatformBrush> {
@@ -5155,7 +5157,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
              }
              None => None,
          }
-@@ -1264,15 +1853,28 @@
+@@ -1264,15 +1855,28 @@
          font_size: PhysicalLength,
          _normalized_coords: &[i16],
          synthesis: &fontique::Synthesis,
@@ -5186,7 +5188,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          let mut font = skia_safe::Font::from_typeface(type_face, font_size.get());
          font.set_subpixel(true);
          // The typeface itself is cached (keyed on blob + variation settings, not synthesis), so
-@@ -1284,20 +1886,29 @@
+@@ -1284,20 +1888,29 @@
          if let Some(skew_degrees) = synthesis.skew() {
              // Skia skews text left/right relative to the y-axis; a negative skew leans glyphs
              // to the right, matching the forward lean of real italic/oblique faces.
@@ -5225,7 +5227,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          );
      }
  
-@@ -1315,6 +1926,7 @@
+@@ -1315,6 +1928,7 @@
              physical_rect.height(),
          );
  
@@ -5233,7 +5235,7 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
          if radius.get() <= 0.0 && border.is_none() {
              self.canvas.draw_rect(rect, &paint);
              return;
-@@ -1323,9 +1935,10 @@
+@@ -1323,9 +1937,10 @@
          let rrect = skia_safe::RRect::new_rect_xy(rect, radius.get(), radius.get());
          self.canvas.draw_rrect(rrect, &paint);
  
@@ -5245,9 +5247,9 @@ diff -ruN a/i-slint-renderer-skia/itemrenderer.rs b/i-slint-renderer-skia/itemre
              stroke_paint.set_style(skia_safe::PaintStyle::Stroke);
              stroke_paint.set_stroke_width(width.get());
              stroke_paint.set_anti_alias(true);
-diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
---- i-slint-renderer-skia/lib.rs
-+++ i-slint-renderer-skia/lib.rs
+diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
+--- i-slint-renderer-skia/lib.rs	2026-12-30 01:53:27.802009930 +0100
++++ i-slint-renderer-skia/lib.rs	2026-12-30 01:00:17.584319592 +0100
 @@ -22,7 +22,7 @@
  use i_slint_core::graphics::{BorderRadius, SharedPixelBuffer};
  use i_slint_core::item_rendering::{ItemCache, ItemRenderer};
@@ -5989,9 +5991,9 @@ diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
  }
  
  pub trait SkiaRendererExt {
-diff -ruN a/i-slint-renderer-skia/opengl_surface.rs b/i-slint-renderer-skia/opengl_surface.rs
---- i-slint-renderer-skia/opengl_surface.rs
-+++ i-slint-renderer-skia/opengl_surface.rs
+diff -ruN orig/i-slint-renderer-skia/opengl_surface.rs new/i-slint-renderer-skia/opengl_surface.rs
+--- i-slint-renderer-skia/opengl_surface.rs	2026-12-30 01:53:27.802307280 +0100
++++ i-slint-renderer-skia/opengl_surface.rs	2026-12-30 01:00:17.517318319 +0100
 @@ -3,7 +3,7 @@
  
  // cSpell: ignore fboid multisampled renderbuffer Veri
@@ -6307,9 +6309,9 @@ diff -ruN a/i-slint-renderer-skia/opengl_surface.rs b/i-slint-renderer-skia/open
          })
      }
  
-diff -ruN a/i-slint-renderer-skia/software_surface.rs b/i-slint-renderer-skia/software_surface.rs
---- i-slint-renderer-skia/software_surface.rs
-+++ i-slint-renderer-skia/software_surface.rs
+diff -ruN orig/i-slint-renderer-skia/software_surface.rs new/i-slint-renderer-skia/software_surface.rs
+--- i-slint-renderer-skia/software_surface.rs	2026-12-30 01:53:27.802393939 +0100
++++ i-slint-renderer-skia/software_surface.rs	2026-12-29 09:09:24.445655645 +0100
 @@ -98,7 +98,15 @@
                      }
                  })
@@ -6327,9 +6329,9 @@ diff -ruN a/i-slint-renderer-skia/software_surface.rs b/i-slint-renderer-skia/so
          } else {
              target_buffer.present()
          }
-diff -ruN a/i-slint-renderer-skia/text_blobs.rs b/i-slint-renderer-skia/text_blobs.rs
---- i-slint-renderer-skia/text_blobs.rs
-+++ i-slint-renderer-skia/text_blobs.rs
+diff -ruN orig/i-slint-renderer-skia/text_blobs.rs new/i-slint-renderer-skia/text_blobs.rs
+--- i-slint-renderer-skia/text_blobs.rs	2026-12-30 01:53:27.802401052 +0100
++++ i-slint-renderer-skia/text_blobs.rs	2026-12-29 10:36:32.634357479 +0100
 @@ -0,0 +1,127 @@
 +// Copyright © SixtyFPS GmbH <info@slint.dev>
 +// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
@@ -6458,9 +6460,9 @@ diff -ruN a/i-slint-renderer-skia/text_blobs.rs b/i-slint-renderer-skia/text_blo
 +        self.0.borrow_mut().blobs.clear();
 +    }
 +}
-diff -ruN a/i-slint-renderer-skia/texture_cache.rs b/i-slint-renderer-skia/texture_cache.rs
---- i-slint-renderer-skia/texture_cache.rs
-+++ i-slint-renderer-skia/texture_cache.rs
+diff -ruN orig/i-slint-renderer-skia/texture_cache.rs new/i-slint-renderer-skia/texture_cache.rs
+--- i-slint-renderer-skia/texture_cache.rs	2026-12-30 01:53:27.802447984 +0100
++++ i-slint-renderer-skia/texture_cache.rs	2026-12-30 01:01:09.547305134 +0100
 @@ -0,0 +1,284 @@
 +// Copyright © SixtyFPS GmbH <info@slint.dev>
 +// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
@@ -6746,9 +6748,9 @@ diff -ruN a/i-slint-renderer-skia/texture_cache.rs b/i-slint-renderer-skia/textu
 +        inner.frame = inner.frame.wrapping_add(1);
 +    }
 +}
-diff -ruN a/i-slint-renderer-skia/wgpu_renderer.rs b/i-slint-renderer-skia/wgpu_renderer.rs
---- i-slint-renderer-skia/wgpu_renderer.rs
-+++ i-slint-renderer-skia/wgpu_renderer.rs
+diff -ruN orig/i-slint-renderer-skia/wgpu_renderer.rs new/i-slint-renderer-skia/wgpu_renderer.rs
+--- i-slint-renderer-skia/wgpu_renderer.rs	2026-12-30 01:53:27.802577394 +0100
++++ i-slint-renderer-skia/wgpu_renderer.rs	2026-12-29 22:53:10.875214923 +0100
 @@ -140,6 +140,7 @@
              Some(&*surface),
              window,

@@ -1476,14 +1476,16 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
                 );
                 if is_rect_clip {
                     if let Some(clipped) = self.current_state.clip.intersection(&outset_local) {
-                        // Two +1px-outset intervals overlap by > 2px iff their inner device rects overlap.
-                        if clipped.width() * sx > 2.01 && clipped.height() * sy > 2.01 {
+                        // Two +1px-outset intervals are guaranteed non-empty after subpixel rounding
+                        // only when overlap exceeds 3 device pixels (>1px inner height/width); thin
+                        // slivers fall through to Skia's exact local_clip_bounds().
+                        if clipped.width() * sx > 3.01 && clipped.height() * sy > 3.01 {
                             self.current_state.clip = clipped;
                             return true;
                         }
                     }
-                } else if outset_local.width() * sx > 2.01
-                    && outset_local.height() * sy > 2.01
+                } else if outset_local.width() * sx > 3.01
+                    && outset_local.height() * sy > 3.01
                     && outset_local.min_x() >= self.current_state.clip.min_x()
                     && outset_local.min_y() >= self.current_state.clip.min_y()
                     && outset_local.max_x() <= self.current_state.clip.max_x()
