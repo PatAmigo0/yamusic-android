@@ -10,6 +10,8 @@ pub(super) struct ReactionWrite {
     latest: u64,
     saved: Option<Reaction>,
     confirmed: bool,
+    in_flight: bool,
+    confirmed_epoch: Option<u64>,
 }
 
 impl Engine {
@@ -18,15 +20,30 @@ impl Engine {
         s.likes_revision = s.likes_revision.wrapping_add(1);
     }
 
-    pub(super) fn merge_reactions(&mut self, ids: Vec<String>, kind: Reaction) {
+    pub(super) fn prune_reaction_writes(&mut self) {
+        let oldest_read = [self.likes_read_epoch, self.dislikes_read_epoch, self.batch_read_epoch]
+            .into_iter()
+            .flatten()
+            .min();
+        self.reaction_writes.retain(|_, write| {
+            write.in_flight || oldest_read.is_some_and(|epoch| write.confirmed_epoch.is_some_and(|c| epoch < c))
+        });
+    }
+
+    pub(super) fn merge_reactions(&mut self, ids: Vec<String>, kind: Reaction, read_epoch: u64) {
         let mut likes = self.likes.lock().unwrap();
         let mut changed = false;
         for id in ids {
             if let Some(write) = self.reaction_writes.get_mut(&id) {
-                if !write.confirmed {
-                    write.saved = Some(kind);
+                if write.in_flight {
+                    if !write.confirmed {
+                        write.saved = Some(kind);
+                    }
+                    continue;
                 }
-                continue;
+                if write.confirmed_epoch.is_some_and(|c| read_epoch < c) {
+                    continue;
+                }
             }
             match kind {
                 Reaction::Like => {
@@ -82,10 +99,19 @@ impl Engine {
         };
         self.reaction_seq += 1;
         let seq = self.reaction_seq;
-        self.reaction_writes
+        let entry = self
+            .reaction_writes
             .entry(track.id.clone())
-            .or_insert(ReactionWrite { first: seq, latest: seq, saved: old, confirmed: false })
-            .latest = seq;
+            .or_insert(ReactionWrite {
+                first: seq,
+                latest: seq,
+                saved: old,
+                confirmed: false,
+                in_flight: true,
+                confirmed_epoch: None,
+            });
+        entry.latest = seq;
+        entry.in_flight = true;
         self.show_reaction(&track.id, kind.applied(old, remove));
         let (uid, track, tx) = (self.uid.clone(), track.clone(), self.tx.clone());
         let _ = self.bg.send(Box::new(move || {
@@ -121,13 +147,17 @@ impl Engine {
         if result.is_ok() {
             write.saved = kind.applied(write.saved, remove);
             write.confirmed = true;
+            self.reaction_epoch += 1;
+            write.confirmed_epoch = Some(self.reaction_epoch);
         }
         if seq == write.latest {
+            write.in_flight = false;
             let saved = write.saved;
             if !write.confirmed {
                 self.reaction_writes.remove(id);
             }
             self.show_reaction(id, saved);
+            self.prune_reaction_writes();
         }
         if let Err(e) = result {
             let name = if kind == Reaction::Like { "Лайк" } else { "Дизлайк" };

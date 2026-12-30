@@ -180,6 +180,17 @@ impl Ramp {
         Ramp { from: (None, value), to: VecDeque::new() }
     }
 
+    fn schedule(&mut self, now: u64, at: u64, value: f32) {
+        let current = self.at(now);
+        if self.to.is_empty() {
+            if current == value {
+                return;
+            }
+            self.from = (Some(now), current);
+        }
+        self.to.push_back((at, value));
+    }
+
     fn at(&mut self, frame: u64) -> f32 {
         while let Some(&(t, v)) = self.to.front() {
             if t > frame {
@@ -267,10 +278,10 @@ impl Eq {
         if self.on {
             let at = self.frame + (0.3 * self.rate) as u64;
             let preamp = f32::from_bits(self.params.preamp.load(Ordering::Relaxed));
-            self.preamp.to.push_back((at, preamp));
+            self.preamp.schedule(self.frame, at, preamp);
             for (i, band) in self.bands.iter_mut().enumerate() {
                 let gain = f32::from_bits(self.params.gains[i].load(Ordering::Relaxed));
-                band.gain.to.push_back((at, gain));
+                band.gain.schedule(self.frame, at, gain);
             }
         }
     }
@@ -404,12 +415,39 @@ mod tests {
         assert_eq!(eq.preamp.at(eq.frame), 0.5);
         assert!(eq.preamp.to.is_empty());
         eq.apply(&mut [0.1; 64]);
-        // Первая правка после старта трека идёт рампой от кадра 0, а не скачком.
+        // Первая правка после старта трека начинается от текущего кадра, без мгновенного скачка.
         eq.frame = 4_410;
         params.set(true, 1.5, &[0.0; 10]);
         eq.refresh();
-        let mid = eq.preamp.at(4_410);
-        assert!(mid > 0.5 && mid < 1.0, "expected smooth ramp, got {mid}");
+        assert_eq!(eq.preamp.at(4_410), 0.5);
+        let mid = eq.preamp.at(4_410 + 6_615);
+        assert!(mid > 0.9 && mid < 1.1, "expected smooth ramp, got {mid}");
+        assert_eq!(eq.preamp.at(4_410 + 13_230), 1.5);
+    }
+
+    #[test]
+    fn late_eq_edit_ramps_from_current_frame() {
+        let params = Arc::new(EqParams::default());
+        params.set(true, 1.0, &[0.0; 10]);
+        let mut eq = Eq::new(params.clone(), 2, 44_100);
+        // 3 минуты воспроизведения до правки ползунка.
+        let t = 3 * 60 * 44_100;
+        eq.frame = t;
+        let mut gains = [0.0; 10];
+        gains[3] = 6.0;
+        params.set(true, 1.4, &gains);
+        eq.refresh();
+        assert_eq!(eq.preamp.at(t), 1.0);
+        assert_eq!(eq.bands[3].gain.at(t), 0.0);
+        // Неизменённые полосы не заводят лишних событий в очереди.
+        assert!(eq.bands[0].gain.to.is_empty());
+        let half = t + 6_615;
+        let mid_preamp = eq.preamp.at(half);
+        let mid_band = eq.bands[3].gain.at(half);
+        assert!((mid_preamp - 1.2).abs() < 0.02, "got {mid_preamp}");
+        assert!((mid_band - 3.0).abs() < 0.1, "got {mid_band}");
+        assert_eq!(eq.preamp.at(t + 13_230), 1.4);
+        assert_eq!(eq.bands[3].gain.at(t + 13_230), 6.0);
     }
 
     #[test]

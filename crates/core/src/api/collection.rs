@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 use super::target;
-use super::client::{joined, now, Optional, short, Api};
+use super::client::{joined, now, Optional, Replies, short, Api};
 use super::types::{
     album_card, parse_album, parse_artist, parse_pin, parse_playlist, parse_top_artist, parse_track, playlist_card, playlist_entry_track,
     playlist_remove_index, parse_vibe_room, s, str_of, tabs, Artist, Card, Collection, CollectionOverview, Pin, Playlist, Res, Track, VibeRoom,
@@ -34,11 +34,16 @@ impl Api {
         v.pointer("/0/cover/uri").and_then(|u| u.as_str()).map(String::from)
     }
 
+    fn collection_likes_reply(&self) -> Res<Reply> {
+        let reply = self.get_raw("/landing-blocks/collection/playlist-with-likes?count=15");
+        if reply.is_err() && matches!(self.replies, Replies::Replay(_)) {
+            return self.get_raw("/landing-blocks/collection/playlist-with-likes?count=8").or(reply);
+        }
+        reply
+    }
+
     pub fn collection_likes(&self) -> Res<(u64, Vec<Track>)> {
-        let likes = self.get_raw("/landing-blocks/collection/playlist-with-likes?count=15")?;
-        let count = likes.pointer("/summary/count").and_then(|c| c.as_u64()).unwrap_or(0);
-        let tracks = likes.get("tracks").and_then(|t| t.as_array()).map(|a| a.iter().filter_map(parse_track).collect()).unwrap_or_default();
-        Ok((count, tracks))
+        Ok(parse_collection_likes(&self.collection_likes_reply()?))
     }
 
     /// Вся «Коллекция». `count` — сколько плейлистов и альбомов на вкладке.
@@ -66,12 +71,27 @@ impl Api {
     pub fn collection_overview(&self, count: u32) -> Res<CollectionOverview> {
         let page = Optional::default();
         std::thread::scope(|sc| {
-            let top = sc.spawn(|| page.part(self.get_raw("/personal/top/artists/month?count=5")));
-            let playlists = sc.spawn(|| page.part(self.collection_block("playlists-liked-and-playlists-created", count)));
-            let albums = sc.spawn(|| page.part(self.collection_block("albums-liked-and-albums-presaved", count)));
-            let (likes_count, likes_preview) = self.collection_likes()?;
-            let top_artists = joined(top)?.get("artists").and_then(Json::as_array).into_iter().flatten().filter_map(parse_top_artist).collect();
-            let (playlists, albums) = (joined(playlists)?, joined(albums)?);
+            let top = sc.spawn(|| self.get_raw("/personal/top/artists/month?count=5"));
+            let playlists = sc.spawn(|| self.collection_block("playlists-liked-and-playlists-created", count));
+            let albums = sc.spawn(|| self.collection_block("albums-liked-and-albums-presaved", count));
+            let likes_res = self.collection_likes_reply();
+            let (top_res, playlists_res, albums_res) = (joined(top), joined(playlists), joined(albums));
+            let fallback_err = if likes_res.is_err() && top_res.is_err() && playlists_res.is_err() && albums_res.is_err() {
+                likes_res.as_ref().err().cloned()
+            } else {
+                None
+            };
+            let (likes, top, playlists, albums) = (
+                page.part(likes_res)?,
+                page.part(top_res)?,
+                page.part(playlists_res)?,
+                page.part(albums_res)?,
+            );
+            if let Some(err) = fallback_err {
+                return Err(err);
+            }
+            let (likes_count, likes_preview) = parse_collection_likes(&likes);
+            let top_artists = top.get("artists").and_then(Json::as_array).into_iter().flatten().filter_map(parse_top_artist).collect();
             Ok(CollectionOverview {
                 likes_count,
                 likes_preview,
@@ -202,14 +222,15 @@ impl Api {
         let mut seen = std::collections::HashSet::new();
         for page in 0..PAGES {
             let v = self.get_raw(&format!("/users/{uid}/likes/albums/page?rich=true&page={page}&pageSize=100&metaType=podcast"))?;
-            let batch: Vec<Card> = v
-                .get("albums")
-                .and_then(|a| a.as_array())
-                .map(|a| a.iter().filter_map(|x| parse_album(x.get("album")?)).map(|a| album_card(&a)).collect())
-                .unwrap_or_default();
-            let (n, before) = (batch.len(), out.len());
-            out.extend(batch.into_iter().filter(|card| seen.insert(card.target.clone())));
-            if n < 100 || out.len() == before {
+            let Some(rows) = v.get("albums").and_then(Json::as_array) else { break };
+            let before = out.len();
+            out.extend(
+                rows.iter()
+                    .filter_map(|x| parse_album(x.get("album")?))
+                    .map(|a| album_card(&a))
+                    .filter(|card| seen.insert(card.target.clone())),
+            );
+            if rows.len() < 100 || out.len() == before {
                 break;
             }
         }
@@ -460,6 +481,12 @@ impl Api {
     }
 }
 
+fn parse_collection_likes(likes: &Reply) -> (u64, Vec<Track>) {
+    let count = likes.pointer("/summary/count").and_then(|c| c.as_u64()).unwrap_or(0);
+    let tracks = likes.get("tracks").and_then(|t| t.as_array()).map(|a| a.iter().filter_map(parse_track).collect()).unwrap_or_default();
+    (count, tracks)
+}
+
 /// MIME по расширению: браузер оригинала шлёт тип файла.
 fn audio_mime(name: &str) -> &'static str {
     match name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
@@ -666,4 +693,101 @@ fn recorded_page_opens_again_without_the_network() {
     let again = server.api.replaying_from(store).collection_overview(8).unwrap();
     assert_eq!(again.likes_count, 5);
     assert_eq!(server.paths().len(), asked);
+}
+
+#[cfg(test)]
+#[test]
+fn collection_likes_replay_falls_back_to_legacy_count_eight() {
+    use crate::data::{disk, replies::ReplyStore};
+    let dir = disk::TempDir::new("replay-legacy-likes");
+    let store = ReplyStore::of(disk::DiskCache::new(dir.0.clone(), 1 << 20));
+    let server = SlowServer::start(std::time::Duration::ZERO, |_, _| {
+        json!({"summary": {"count": 12}, "tracks": [{"id": 7, "title": "Old"}]})
+    });
+    server
+        .api
+        .recording_to(store.clone())
+        .get_raw("/landing-blocks/collection/playlist-with-likes?count=8")
+        .unwrap();
+    let (count, tracks) = server.api.replaying_from(store).collection_likes().unwrap();
+    assert_eq!(count, 12);
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].id, "7");
+}
+
+#[cfg(test)]
+#[test]
+fn collection_overview_survives_temporary_likes_block_error() {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let api = Api::local_server(format!("http://{}", listener.local_addr().unwrap()));
+    std::thread::spawn(move || {
+        for _ in 0..4 {
+            let (mut stream, _) = listener.accept().unwrap();
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let (mut first, mut line) = (String::new(), String::new());
+                reader.read_line(&mut first).unwrap();
+                while line != "\r\n" {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap() == 0 {
+                        break;
+                    }
+                }
+                let path = first.split(' ').nth(1).unwrap_or("");
+                if path.contains("playlist-with-likes") {
+                    let _ = write!(stream, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 3\r\nConnection: close\r\n\r\nbad");
+                } else if path.contains("top/artists") {
+                    let body = json!({"artists": [{"artist": {"id": 9, "name": "Art"}}]}).to_string();
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                } else {
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}");
+                }
+            });
+        }
+    });
+    let overview = api.collection_overview(8).unwrap();
+    assert!(overview.unsure);
+    assert_eq!(overview.likes_count, 0);
+    assert_eq!(overview.top_artists.len(), 1);
+}
+
+#[cfg(test)]
+#[test]
+fn liked_nonmusic_continues_when_one_row_fails_to_parse() {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let api = Api::local_server(format!("http://{}", listener.local_addr().unwrap()));
+    let server = std::thread::spawn(move || {
+        for page in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.contains(&format!("page={page}&pageSize=100")));
+            while line != "\r\n" {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            }
+            let rows: Vec<Value> = if page == 0 {
+                (0..100)
+                    .map(|i| {
+                        if i == 50 {
+                            json!({"broken": true})
+                        } else {
+                            json!({"album": {"id": i + 1, "title": format!("P{i}"), "type": "podcast"}})
+                        }
+                    })
+                    .collect()
+            } else {
+                vec![json!({"album": {"id": 201, "title": "Page2", "type": "podcast"}})]
+            };
+            let body = json!({"albums": rows}).to_string();
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    let cards = api.liked_nonmusic("user").unwrap();
+    assert_eq!(cards.len(), 100);
+    assert_eq!(cards.last().unwrap().target, "album:201");
+    server.join().unwrap();
 }

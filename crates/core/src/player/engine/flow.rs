@@ -51,6 +51,7 @@ impl Engine {
         let Some(station) = self.q.source.station().map(String::from) else { return };
         let Some(api) = self.api.clone() else { return };
         self.wave.fetching = true;
+        self.batch_read_epoch = Some(self.reaction_epoch);
         self.wave.retry.cancel();
         let replace = replace | std::mem::take(&mut self.wave.retry_replaces);
         let request = self.wave.next_batch_request(&station, &self.uid, replace, &self.q.history, self.q.current.as_ref());
@@ -65,7 +66,7 @@ impl Engine {
         });
     }
 
-    pub(super) fn on_batch(&mut self, b: Batch, replace: bool) {
+    pub(super) fn on_batch(&mut self, b: Batch, replace: bool, read_epoch: u64) {
         self.wave.batch_id = b.batch_id;
         let cloned = std::mem::take(&mut self.wave.clone_pending);
         self.wave.restore_last = None;
@@ -83,7 +84,8 @@ impl Engine {
                 self.wave.save_wave(&self.q.source, &self.uid, self.q.current.as_ref(), &self.bg);
             }
         }
-        self.merge_reactions(b.liked, Reaction::Like);
+        self.merge_reactions(b.liked, Reaction::Like, read_epoch);
+        self.prune_reaction_writes();
         if replace {
             self.drop_prefetch();
         }
@@ -177,6 +179,8 @@ impl Engine {
             self.wave.session.clear();
             self.wave.fetching = false;
             self.wave.batch_gen += 1;
+            self.batch_read_epoch = None;
+            self.prune_reaction_writes();
             let sent = self.wave.in_flight.take();
             self.wave.take_back(sent);
         }

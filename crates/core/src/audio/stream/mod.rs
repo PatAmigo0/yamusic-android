@@ -159,16 +159,15 @@ impl Buf {
             let mut meter = Meter::default();
             loop {
                 let held = b.wait_while_held();
-                if !held.is_zero() {
-                    meter.stop();
-                }
                 if b.is_abandoned() {
                     return;
                 }
                 let have = b.state.lock().unwrap().have;
                 let mut next_segment = false;
                 let stale = held >= IDLE;
-                if stale {
+                if !held.is_zero() {
+                    // После паузы префетча сбрасываем окно, чтобы байты из сокета прогрелись
+                    // вхолостую и дальше скорость снова считалась.
                     meter = Meter::default();
                 }
                 meter.start();

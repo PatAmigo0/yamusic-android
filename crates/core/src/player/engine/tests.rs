@@ -984,3 +984,45 @@ fn successful_load_resets_error_streak() {
     e.play_loaded((buf, src, "MP3".into()));
     assert_eq!(e.errors_in_row, 0);
 }
+
+#[test]
+fn confirmed_reaction_cleans_up_and_allows_future_server_sync() {
+    let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
+    let (bg, _jobs) = mpsc::channel();
+    e.bg = bg;
+    e.api = Some(Api::new(""));
+    e.uid = "account".into();
+    // Начальная синхронизация аккаунта завершилась.
+    e.handle(Msg::Likes("account".into(), Ok(vec![])));
+    e.handle(Msg::Dislikes("account".into(), Ok(vec![])));
+    let track = crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id": 7, "title": "Track"}).clone())).unwrap();
+    let reply = |seq, remove| Msg::ReactionFinished { uid: "account".into(), id: "7".into(), seq, kind: Reaction::Like, remove, result: Ok(()) };
+
+    // Лайк и снятие лайка при отсутствии фоновых чтений очищают reaction_writes сразу.
+    e.toggle_like(track.clone(), None);
+    e.handle(reply(1, false));
+    assert!(e.likes.lock().unwrap().contains("7"));
+    assert!(e.reaction_writes.is_empty());
+
+    e.toggle_like(track.clone(), None);
+    e.handle(reply(2, true));
+    assert!(!e.likes.lock().unwrap().contains("7"));
+    assert!(e.reaction_writes.is_empty());
+
+    // Следующая пачка волны, запрошенная позже, возвращает лайк с другого устройства.
+    let fresh_epoch = e.reaction_epoch;
+    e.merge_reactions(vec!["7".into()], Reaction::Like, fresh_epoch);
+    assert!(e.likes.lock().unwrap().contains("7"));
+
+    // Но если пачка волны уже летела до снятия лайка, её устаревший ответ игнорируется,
+    // а после завершения пачки запись удаляется.
+    e.batch_read_epoch = Some(e.reaction_epoch);
+    e.toggle_like(track, None);
+    e.handle(reply(3, true));
+    assert!(!e.reaction_writes.is_empty());
+    let stale_epoch = e.batch_read_epoch.take().unwrap();
+    e.merge_reactions(vec!["7".into()], Reaction::Like, stale_epoch);
+    e.prune_reaction_writes();
+    assert!(!e.likes.lock().unwrap().contains("7"));
+    assert!(e.reaction_writes.is_empty());
+}

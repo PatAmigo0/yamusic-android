@@ -548,6 +548,15 @@ pub fn plain_text(html: &str) -> String {
                 rest = &tail[1..];
                 continue;
             }
+            let looks_like_tag = tail
+                .as_bytes()
+                .get(1)
+                .is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'/' | b'!' | b'?'));
+            if !looks_like_tag {
+                out.push('<');
+                rest = &tail[1..];
+                continue;
+            }
             let Some(j) = tail.find('>') else {
                 has_gt = false;
                 out.push('<');
@@ -1594,6 +1603,9 @@ mod tests {
             "Гость «А»\nВедущие: Б & В\nСлушайте"
         );
         assert_eq!(plain_text("просто текст"), "просто текст");
+        assert_eq!(plain_text("Привет <3<br>пока"), "Привет <3\nпока");
+        assert_eq!(plain_text("2 < 3, а 5 > 4"), "2 < 3, а 5 > 4");
+        assert_eq!(plain_text("a < b > c <!-- note -->ok"), "a < b > c ok");
     }
 
     #[test]

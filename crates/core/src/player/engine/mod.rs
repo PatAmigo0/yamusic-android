@@ -77,9 +77,13 @@ pub(super) struct Engine {
     bg: Sender<Job>,
     shared: Arc<Mutex<Shared>>,
     likes: Likes,
-    // Запоминаем подтверждённые реакции, чтобы запоздалый список с сервера их не заменил.
+    // Запоминаем реакции на время полёта и пока идут запросы, начатые до подтверждения.
     reaction_writes: HashMap<String, ReactionWrite>,
     reaction_seq: u64,
+    reaction_epoch: u64,
+    likes_read_epoch: Option<u64>,
+    dislikes_read_epoch: Option<u64>,
+    batch_read_epoch: Option<u64>,
     pub(super) dislikes: Likes,
     notify: Notify,
     eq: Arc<EqParams>,
@@ -158,6 +162,10 @@ impl Engine {
             likes,
             reaction_writes: HashMap::new(),
             reaction_seq: 0,
+            reaction_epoch: 0,
+            likes_read_epoch: Some(0),
+            dislikes_read_epoch: Some(0),
+            batch_read_epoch: None,
             dislikes: Default::default(),
             notify,
             eq,
@@ -330,6 +338,8 @@ impl Engine {
         self.gen += 1;
         self.cancel_load();
         self.wave.reset(self.api.clone(), &self.bg);
+        self.batch_read_epoch = None;
+        self.prune_reaction_writes();
         self.q.reset();
         self.drop_prefetch();
         self.current_buf = None;
@@ -557,6 +567,8 @@ impl Engine {
                         self.feedback("radioStarted", None, None);
                     }
                     if let Some(api) = self.api.clone() {
+                        self.likes_read_epoch = Some(self.reaction_epoch);
+                        self.dislikes_read_epoch = Some(self.reaction_epoch);
                         let tx = self.tx.clone();
                         let uid = acc.uid;
                         thread::spawn(move || {
@@ -565,6 +577,10 @@ impl Engine {
                             let ids = api.disliked_ids(&uid);
                             let _ = tx.send(Msg::Dislikes(uid, ids));
                         });
+                    } else {
+                        self.likes_read_epoch = None;
+                        self.dislikes_read_epoch = None;
+                        self.prune_reaction_writes();
                     }
                 }
                 // Без ответа о токене он ещё хорош: публичный Wi-Fi и сбой сервера проходят.
@@ -577,6 +593,9 @@ impl Engine {
                     log(format!("account: {e}"));
                     self.account_retry.reset();
                     self.api = None;
+                    self.likes_read_epoch = None;
+                    self.dislikes_read_epoch = None;
+                    self.prune_reaction_writes();
                     self.sh().status = Status::Failed(e);
                 }
             },
@@ -597,15 +616,23 @@ impl Engine {
                 }
             },
             Msg::Likes(uid, _) if uid != self.uid => {}
-            Msg::Likes(_, res) => match res {
-                Ok(ids) => self.merge_reactions(ids, Reaction::Like),
-                Err(e) => log(format!("likes: {e}")),
-            },
+            Msg::Likes(_, res) => {
+                let read_epoch = self.likes_read_epoch.take().unwrap_or(self.reaction_epoch);
+                match res {
+                    Ok(ids) => self.merge_reactions(ids, Reaction::Like, read_epoch),
+                    Err(e) => log(format!("likes: {e}")),
+                }
+                self.prune_reaction_writes();
+            }
             Msg::Dislikes(uid, _) if uid != self.uid => {}
-            Msg::Dislikes(_, res) => match res {
-                Ok(ids) => self.merge_reactions(ids, Reaction::Dislike),
-                Err(e) => log(format!("dislikes: {e}")),
-            },
+            Msg::Dislikes(_, res) => {
+                let read_epoch = self.dislikes_read_epoch.take().unwrap_or(self.reaction_epoch);
+                match res {
+                    Ok(ids) => self.merge_reactions(ids, Reaction::Dislike, read_epoch),
+                    Err(e) => log(format!("dislikes: {e}")),
+                }
+                self.prune_reaction_writes();
+            }
             Msg::ReactionFinished { uid, id, seq, kind, remove, result } => {
                 if uid == self.uid {
                     self.finish_reaction(&id, seq, kind, remove, result);
@@ -616,14 +643,17 @@ impl Engine {
                     return;
                 }
                 self.wave.fetching = false;
+                let read_epoch = self.batch_read_epoch.take().unwrap_or(self.reaction_epoch);
                 let sent = self.wave.in_flight.take();
                 match res {
-                    Ok(b) => self.on_batch(b, replace),
+                    Ok(b) => self.on_batch(b, replace, read_epoch),
                     Err(e) if crate::api::is_auth_error(&e) => {
+                        self.prune_reaction_writes();
                         self.wave.take_back(sent);
                         self.fail_auth(e);
                     }
                     Err(e) => {
+                        self.prune_reaction_writes();
                         let (offline, first) = (e.contains(loading::NETWORK), self.wave.retry.tries() == 0);
                         log(format!("волна: {e}"));
                         if first && offline {
@@ -816,6 +846,10 @@ impl Engine {
                 self.account_retry.reset();
                 self.reset();
                 self.reaction_writes.clear();
+                self.reaction_epoch = 0;
+                self.likes_read_epoch = Some(0);
+                self.dislikes_read_epoch = Some(0);
+                self.batch_read_epoch = None;
                 self.dislikes.lock().unwrap().clear();
                 self.sh().disliked = false;
                 self.likes.lock().unwrap().clear();
@@ -840,6 +874,10 @@ impl Engine {
                 self.uid.clear();
                 self.likes.lock().unwrap().clear();
                 self.reaction_writes.clear();
+                self.reaction_epoch = 0;
+                self.likes_read_epoch = None;
+                self.dislikes_read_epoch = None;
+                self.batch_read_epoch = None;
                 self.dislikes.lock().unwrap().clear();
                 self.sh().disliked = false;
                 self.likes_changed();
