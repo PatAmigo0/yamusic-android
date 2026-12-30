@@ -18,7 +18,10 @@ struct Entry {
 
 pub struct Apk {
     file: File,
+    /// Только то, что отсюда читают: картинки, шрифты и код.
     entries: HashMap<String, Entry>,
+    /// Общий размер всех файлов: у другой версии приложения он другой.
+    size: u64,
 }
 
 impl Apk {
@@ -60,24 +63,27 @@ impl Apk {
         file.seek(SeekFrom::Start(dir_offset)).ok()?;
         file.read_exact(&mut dir).ok()?;
         let mut entries = HashMap::with_capacity(count);
+        let mut total = 0;
         let mut at = 0;
         while at + 46 <= dir.len() && u32_at(&dir, at) == 0x0201_4b50 {
             let name_len = u16_at(&dir, at + 28) as usize;
             let extra_len = u16_at(&dir, at + 30) as usize;
             let comment_len = u16_at(&dir, at + 32) as usize;
-            let name = String::from_utf8_lossy(dir.get(at + 46..at + 46 + name_len)?).into_owned();
-            entries.insert(
-                name,
-                Entry {
+            let name = dir.get(at + 46..at + 46 + name_len)?;
+            let size = u32_at(&dir, at + 24) as u64;
+            total += size;
+            if name.starts_with(b"res/") || name.starts_with(b"classes") {
+                let entry = Entry {
                     header: u32_at(&dir, at + 42) as u64,
                     method: u16_at(&dir, at + 10),
                     packed: u32_at(&dir, at + 20) as u64,
-                    size: u32_at(&dir, at + 24) as u64,
-                },
-            );
+                    size,
+                };
+                entries.insert(String::from_utf8_lossy(name).into_owned(), entry);
+            }
             at += 46 + name_len + extra_len + comment_len;
         }
-        Some(Apk { file, entries })
+        Some(Apk { file, entries, size: total })
     }
 
     pub fn read(&mut self, name: &str) -> Option<Vec<u8>> {
@@ -130,7 +136,7 @@ impl Apk {
     }
 
     fn stamp(&self) -> u64 {
-        self.entries.values().map(|e| e.size).sum()
+        self.size
     }
 }
 
