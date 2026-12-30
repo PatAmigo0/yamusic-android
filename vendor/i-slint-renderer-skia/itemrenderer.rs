@@ -122,6 +122,8 @@ pub struct SkiaItemRenderer<'a> {
     current_state: RenderState,
     cut_corners: Vec<CutCorners>,
     glyphs: (Vec<skia_safe::GlyphId>, Vec<skia_safe::Point>),
+    /// The blobs of a text that is being recorded, see [`GlyphRenderer::start_recording`].
+    recording: Option<Vec<skia_safe::TextBlob>>,
     return_buffers: Option<(
         &'a RefCell<Vec<SavedState>>,
         &'a RefCell<Vec<CutCorners>>,
@@ -359,6 +361,7 @@ impl<'a> SkiaItemRenderer<'a> {
             },
             cut_corners,
             glyphs,
+            recording: None,
             return_buffers,
             image_cache,
             layer_cache,
@@ -1890,6 +1893,7 @@ impl GlyphRenderer for SkiaItemRenderer<'_> {
         &mut self,
         color: &i_slint_core::Color,
     ) -> Option<Self::PlatformBrush> {
+        self.recording = None;
         self.text_paint(Brush::SolidColor(*color), LogicalSize::default())
     }
 
@@ -1924,6 +1928,36 @@ impl GlyphRenderer for SkiaItemRenderer<'_> {
         (origin.y + y).round() - origin.y
     }
 
+    fn start_recording(&mut self) {
+        self.recording = Some(Vec::new());
+    }
+
+    fn finish_recording(&mut self) -> Option<std::rc::Rc<dyn core::any::Any>> {
+        Some(std::rc::Rc::new(self.recording.take()?.into_boxed_slice()))
+    }
+
+    #[cfg(debug_assertions)]
+    fn assert_same_recording(&self, a: &dyn core::any::Any, b: &dyn core::any::Any) {
+        let blobs = |r: &dyn core::any::Any| {
+            let blobs = r.downcast_ref::<Box<[skia_safe::TextBlob]>>().unwrap();
+            // The id differs only after the blob left `TextBlobs`, and is the same for no other.
+            blobs.iter().map(|blob| (blob.unique_id(), *blob.bounds())).collect::<Vec<_>>()
+        };
+        let (a, b) = (blobs(a), blobs(b));
+        assert!(
+            a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| a.0 == b.0 || a.1 == b.1),
+            "a stale recording of a text: {a:?} and now {b:?}"
+        );
+    }
+
+    fn draw_recording(&mut self, recording: &dyn core::any::Any, brush: &TextPaint) {
+        let blobs = recording.downcast_ref::<Box<[skia_safe::TextBlob]>>().unwrap();
+        let canvas = self.canvas_in_place();
+        for blob in blobs {
+            canvas.draw_text_blob(blob, skia_safe::Point::default(), &brush.paint);
+        }
+    }
+
     fn draw_glyph_run(
         &mut self,
         font: &sharedparley::parley::FontData,
@@ -1937,9 +1971,13 @@ impl GlyphRenderer for SkiaItemRenderer<'_> {
         let Some(crate::font_cache::Font { typeface: type_face, has_colors }) = crate::font_cache::FONT_CACHE
             .with_borrow_mut(|font_cache| font_cache.font_with_variations(font, synthesis))
         else {
+            self.recording = None;
             return;
         };
         let colored_paint;
+        if has_colors {
+            self.recording = None;
+        }
         let paint = if has_colors && brush.colored.is_some() {
             colored_paint = brush.for_colored_glyphs();
             &colored_paint
@@ -1979,8 +2017,12 @@ impl GlyphRenderer for SkiaItemRenderer<'_> {
             self.text_blobs.and_then(|blobs| blobs.get(style, &font, ids, positions))
         {
             canvas.draw_text_blob(&blob, skia_safe::Point::default(), paint);
+            if let Some(recording) = &mut self.recording {
+                recording.push(blob);
+            }
             return;
         }
+        self.recording = None;
         canvas.draw_glyphs_at(
             ids,
             skia_safe::canvas::GlyphPositions::Points(positions),
@@ -1997,6 +2039,7 @@ impl GlyphRenderer for SkiaItemRenderer<'_> {
         radius: sharedparley::PhysicalLength,
         border: Option<sharedparley::RectangleBorder<Self::PlatformBrush>>,
     ) {
+        self.recording = None;
         let rect = skia_safe::Rect::from_xywh(
             physical_rect.min_x(),
             physical_rect.min_y(),

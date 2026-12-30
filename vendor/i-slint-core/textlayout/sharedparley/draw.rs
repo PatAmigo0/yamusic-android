@@ -66,6 +66,21 @@ pub trait GlyphRenderer: crate::item_rendering::ItemRenderer {
         glyphs_it: &mut dyn Iterator<Item = parley::layout::Glyph>,
     );
 
+    /// Remembers the glyphs drawn from here on. A renderer without this never gives a recording.
+    fn start_recording(&mut self) {}
+
+    /// Returns what [`Self::draw_recording`] draws again, unless there was something else than
+    /// glyphs in the brush of the text.
+    fn finish_recording(&mut self) -> Option<Rc<dyn core::any::Any>> {
+        None
+    }
+
+    fn draw_recording(&mut self, _recording: &dyn core::any::Any, _brush: &Self::PlatformBrush) {}
+
+    /// Checks that two recordings of one text draw the same.
+    #[cfg(debug_assertions)]
+    fn assert_same_recording(&self, _a: &dyn core::any::Any, _b: &dyn core::any::Any) {}
+
     /// Convenience wrapper around `fill_rectangle` that resolves `color` to a platform
     /// brush and fills `physical_rect` with sharp corners and no outline.
     fn fill_rectangle_with_color(&mut self, physical_rect: PhysicalRect, color: Color) {
@@ -184,11 +199,13 @@ impl TextParagraph {
             if para_y + PhysicalLength::new(metrics.block_max_coord) + line_height
                 < visible_band.start
             {
+                layout.is_culled.set(true);
                 continue;
             }
             if para_y + PhysicalLength::new(metrics.block_min_coord) - line_height
                 > visible_band.end
             {
+                layout.is_culled.set(true);
                 break;
             }
 
@@ -241,9 +258,11 @@ impl TextParagraph {
                             let run_end =
                                 PhysicalLength::new(glyph_run.offset() + glyph_run.advance());
                             if run_end < x_range.start || run_start > x_range.end {
+                                layout.is_culled.set(true);
                                 continue;
                             }
                             if run_start < x_range.start || run_end > x_range.end {
+                                layout.is_culled.set(true);
                                 glyph_x_range = Some(x_range);
                             }
                         }
@@ -749,9 +768,11 @@ impl Layout {
                 self.y_offset + p.y + PhysicalLength::new(p.layout.height()) < visible_band.start
             })
             .saturating_sub(1);
+        self.is_culled.set(first > 0);
         let mut past_band = false;
         for (paragraph_index, paragraph) in self.paragraphs.iter().enumerate().skip(first) {
             if past_band {
+                self.is_culled.set(true);
                 break;
             }
             past_band = self.y_offset + paragraph.y > visible_band.end;

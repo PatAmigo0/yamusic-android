@@ -97,6 +97,16 @@ pub(super) struct RetainedLineBreaking {
     max_width: PhysicalLength,
     height: PhysicalLength,
     elision_info: Option<ElisionInfo>,
+    recording: Option<Recording>,
+}
+
+/// The glyphs of the whole layout as the renderer drew them last.
+pub(super) struct Recording {
+    /// What they depend on besides the line breaking.
+    y_offset: PhysicalLength,
+    max_physical_height: Option<PhysicalLength>,
+    /// `None` when the renderer can't repeat it: there is more to the text than plain glyphs.
+    drawing: Option<Rc<dyn core::any::Any>>,
 }
 
 /// Where vertical alignment puts the text within the box. Per call, not retained: it depends on
@@ -142,6 +152,8 @@ pub(super) fn layout(
             line_limit_cut: line_breaking.line_limit_cut,
             line_breaking_inputs: inputs,
             broke_lines: false,
+            is_culled: Default::default(),
+            recording: core::cell::RefCell::new(line_breaking.recording),
         };
     }
 
@@ -238,6 +250,8 @@ pub(super) fn layout(
         line_limit_cut,
         line_breaking_inputs: inputs,
         broke_lines: true,
+        is_culled: Default::default(),
+        recording: Default::default(),
     }
 }
 
@@ -302,9 +316,29 @@ pub(super) struct Layout {
     /// Whether this layout ran the full breaking pass rather than reusing a [`RetainedLineBreaking`].
     /// Read by the `layout_miss_count` test counter.
     pub(super) broke_lines: bool,
+    /// Something outside of the clip was left out when it was drawn.
+    pub(super) is_culled: core::cell::Cell<bool>,
+    recording: core::cell::RefCell<Option<Recording>>,
 }
 
 impl Layout {
+    /// What was recorded for this very place of the text. The inner `None`: it can't be repeated.
+    pub(super) fn recording(&self) -> Option<Option<Rc<dyn core::any::Any>>> {
+        let recording = self.recording.borrow();
+        let known = recording.as_ref().filter(|known| {
+            known.y_offset == self.y_offset && known.max_physical_height == self.max_physical_height
+        });
+        known.map(|known| known.drawing.clone())
+    }
+
+    pub(super) fn record(&self, drawing: Option<Rc<dyn core::any::Any>>) {
+        self.recording.replace(Some(Recording {
+            y_offset: self.y_offset,
+            max_physical_height: self.max_physical_height,
+            drawing,
+        }));
+    }
+
     /// Takes the layout apart into what the cache entry retains: the paragraphs (holding their
     /// broken lines and y positions) and the [`RetainedLineBreaking`] that lets the next [`layout`] call
     /// with equal inputs skip the breaking.
@@ -317,6 +351,7 @@ impl Layout {
                 max_width: self.max_width,
                 height: self.height,
                 elision_info: self.elision_info,
+                recording: self.recording.into_inner(),
             },
         )
     }

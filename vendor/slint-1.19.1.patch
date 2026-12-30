@@ -3888,9 +3888,9 @@ diff -ruN orig/i-slint-core/textlayout/sharedparley/cache.rs new/i-slint-core/te
      ///
      /// The entry is invalidated by the properties `compute` reads, so it must read the
 diff -ruN orig/i-slint-core/textlayout/sharedparley/draw.rs new/i-slint-core/textlayout/sharedparley/draw.rs
---- i-slint-core/textlayout/sharedparley/draw.rs	2026-12-30 01:53:27.800645655 +0100
-+++ i-slint-core/textlayout/sharedparley/draw.rs	2026-12-30 01:00:49.918933245 +0100
-@@ -61,7 +61,7 @@
+--- i-slint-core/textlayout/sharedparley/draw.rs
++++ i-slint-core/textlayout/sharedparley/draw.rs
+@@ -61,11 +61,26 @@
          font_size: PhysicalLength,
          normalized_coords: &[i16],
          synthesis: &fontique::Synthesis,
@@ -3899,7 +3899,52 @@ diff -ruN orig/i-slint-core/textlayout/sharedparley/draw.rs new/i-slint-core/tex
          y_offset: PhysicalLength,
          glyphs_it: &mut dyn Iterator<Item = parley::layout::Glyph>,
      );
-@@ -288,7 +288,7 @@
+ 
++    /// Remembers the glyphs drawn from here on. A renderer without this never gives a recording.
++    fn start_recording(&mut self) {}
++
++    /// Returns what [`Self::draw_recording`] draws again, unless there was something else than
++    /// glyphs in the brush of the text.
++    fn finish_recording(&mut self) -> Option<Rc<dyn core::any::Any>> {
++        None
++    }
++
++    fn draw_recording(&mut self, _recording: &dyn core::any::Any, _brush: &Self::PlatformBrush) {}
++
++    /// Checks that two recordings of one text draw the same.
++    #[cfg(debug_assertions)]
++    fn assert_same_recording(&self, _a: &dyn core::any::Any, _b: &dyn core::any::Any) {}
++
+     /// Convenience wrapper around `fill_rectangle` that resolves `color` to a platform
+     /// brush and fills `physical_rect` with sharp corners and no outline.
+     fn fill_rectangle_with_color(&mut self, physical_rect: PhysicalRect, color: Color) {
+@@ -184,11 +199,13 @@
+             if para_y + PhysicalLength::new(metrics.block_max_coord) + line_height
+                 < visible_band.start
+             {
++                layout.is_culled.set(true);
+                 continue;
+             }
+             if para_y + PhysicalLength::new(metrics.block_min_coord) - line_height
+                 > visible_band.end
+             {
++                layout.is_culled.set(true);
+                 break;
+             }
+ 
+@@ -241,9 +258,11 @@
+                             let run_end =
+                                 PhysicalLength::new(glyph_run.offset() + glyph_run.advance());
+                             if run_end < x_range.start || run_start > x_range.end {
++                                layout.is_culled.set(true);
+                                 continue;
+                             }
+                             if run_start < x_range.start || run_end > x_range.end {
++                                layout.is_culled.set(true);
+                                 glyph_x_range = Some(x_range);
+                             }
+                         }
+@@ -288,7 +307,7 @@
                                  // "…" layout, so it always renders upright regardless of the
                                  // elided run's style.
                                  &fontique::Synthesis::default(),
@@ -3908,7 +3953,7 @@ diff -ruN orig/i-slint-core/textlayout/sharedparley/draw.rs new/i-slint-core/tex
                                  para_y,
                                  &mut core::iter::once(ellipsis_glyph),
                              );
-@@ -579,24 +579,39 @@
+@@ -579,24 +598,39 @@
          let synthesis = run.synthesis();
          let brush = &glyph_run.style().brush;
  
@@ -3952,7 +3997,7 @@ diff -ruN orig/i-slint-core/textlayout/sharedparley/draw.rs new/i-slint-core/tex
              },
          };
  
-@@ -604,7 +619,7 @@
+@@ -604,7 +638,7 @@
              Some(TextStrokeStyle::Outside) => {
                  let glyphs = glyphs_it.collect::<alloc::vec::Vec<_>>();
  
@@ -3961,7 +4006,7 @@ diff -ruN orig/i-slint-core/textlayout/sharedparley/draw.rs new/i-slint-core/tex
                      item_renderer.draw_glyph_run(
                          run.font(),
                          PhysicalLength::new(run.font_size()),
-@@ -621,7 +636,7 @@
+@@ -621,7 +655,7 @@
                      PhysicalLength::new(run.font_size()),
                      normalized_coords,
                      &synthesis,
@@ -3970,7 +4015,7 @@ diff -ruN orig/i-slint-core/textlayout/sharedparley/draw.rs new/i-slint-core/tex
                      para_y,
                      &mut glyphs.into_iter(),
                  );
-@@ -634,12 +649,12 @@
+@@ -634,12 +668,12 @@
                      PhysicalLength::new(run.font_size()),
                      normalized_coords,
                      &synthesis,
@@ -3985,7 +4030,7 @@ diff -ruN orig/i-slint-core/textlayout/sharedparley/draw.rs new/i-slint-core/tex
                      item_renderer.draw_glyph_run(
                          run.font(),
                          PhysicalLength::new(run.font_size()),
-@@ -657,7 +672,7 @@
+@@ -657,7 +691,7 @@
                      PhysicalLength::new(run.font_size()),
                      normalized_coords,
                      &synthesis,
@@ -3994,7 +4039,7 @@ diff -ruN orig/i-slint-core/textlayout/sharedparley/draw.rs new/i-slint-core/tex
                      para_y,
                      glyphs_it,
                  );
-@@ -685,7 +700,7 @@
+@@ -685,7 +719,7 @@
          if glyph_run.style().underline.is_some() {
              item_renderer.fill_rectangle(
                  decoration(item_renderer, metrics.underline_offset, metrics.underline_size),
@@ -4003,7 +4048,7 @@ diff -ruN orig/i-slint-core/textlayout/sharedparley/draw.rs new/i-slint-core/tex
                  PhysicalLength::zero(),
                  None,
              );
-@@ -694,7 +709,7 @@
+@@ -694,7 +728,7 @@
          if glyph_run.style().strikethrough.is_some() {
              item_renderer.fill_rectangle(
                  decoration(item_renderer, metrics.strikethrough_offset, metrics.strikethrough_size),
@@ -4012,6 +4057,18 @@ diff -ruN orig/i-slint-core/textlayout/sharedparley/draw.rs new/i-slint-core/tex
                  PhysicalLength::zero(),
                  None,
              );
+@@ -734,9 +768,11 @@
+                 self.y_offset + p.y + PhysicalLength::new(p.layout.height()) < visible_band.start
+             })
+             .saturating_sub(1);
++        self.is_culled.set(first > 0);
+         let mut past_band = false;
+         for (paragraph_index, paragraph) in self.paragraphs.iter().enumerate().skip(first) {
+             if past_band {
++                self.is_culled.set(true);
+                 break;
+             }
+             past_band = self.y_offset + paragraph.y > visible_band.end;
 diff -ruN orig/i-slint-core/timers.rs new/i-slint-core/timers.rs
 --- i-slint-core/timers.rs
 +++ i-slint-core/timers.rs
@@ -4919,7 +4976,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
  use std::pin::Pin;
  
  use super::{PhysicalBorderRadius, PhysicalLength, PhysicalPoint, PhysicalRect, PhysicalSize};
-@@ -26,31 +27,231 @@
+@@ -26,31 +27,233 @@
  
  pub type SkiaBoxShadowCache = BoxShadowCache<skia_safe::Image>;
  
@@ -5020,6 +5077,8 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
      current_state: RenderState,
 +    cut_corners: Vec<CutCorners>,
 +    glyphs: (Vec<skia_safe::GlyphId>, Vec<skia_safe::Point>),
++    /// The blobs of a text that is being recorded, see [`GlyphRenderer::start_recording`].
++    recording: Option<Vec<skia_safe::TextBlob>>,
 +    return_buffers: Option<(
 +        &'a RefCell<Vec<SavedState>>,
 +        &'a RefCell<Vec<CutCorners>>,
@@ -5155,7 +5214,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
      }
  
      pub fn new(
-@@ -63,21 +264,111 @@
+@@ -63,21 +266,112 @@
          text_layout_cache: &'a sharedparley::TextLayoutCache,
          box_shadow_cache: &'a SkiaBoxShadowCache,
      ) -> Self {
@@ -5256,6 +5315,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
              },
 +            cut_corners,
 +            glyphs,
++            recording: None,
 +            return_buffers,
              image_cache,
              layer_cache,
@@ -5269,7 +5329,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          }
      }
  
-@@ -103,7 +394,13 @@
+@@ -103,7 +397,13 @@
      /// Skia leaves anti-aliasing off by default, which keeps an upright rectangle's edges crisp.
      /// A transform that tilts the rectangle turns those edges into stair steps instead.
      fn needs_anti_alias(&self) -> bool {
@@ -5284,7 +5344,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
      }
  
      fn render_drop_shadow_image(
-@@ -154,13 +451,16 @@
+@@ -154,13 +454,16 @@
          let pad = shadow_options.blur.get() + shadow_options.spread.get();
          source_canvas.translate((pad, pad));
          let paint_for = |brush: Brush| {
@@ -5303,7 +5363,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
              paint.set_shader(shader);
              paint.set_anti_alias(true);
              Some(paint)
-@@ -275,31 +575,65 @@
+@@ -275,31 +578,65 @@
          Some(surface.image_snapshot())
      }
  
@@ -5381,7 +5441,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          let resolved = i_slint_core::graphics::resolve_brush(
              &brush,
              euclid::Size2D::from_lengths(width, height),
-@@ -321,53 +655,45 @@
+@@ -321,53 +658,45 @@
          }
  
          match resolved {
@@ -5448,7 +5508,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
      }
  
      fn colorize_image(
-@@ -381,27 +707,28 @@
+@@ -381,27 +710,28 @@
              skia_safe::AlphaType::Premul,
          );
  
@@ -5494,7 +5554,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
      }
  
      fn draw_image_impl(
-@@ -411,53 +738,156 @@
+@@ -411,53 +741,156 @@
          dest_rect: PhysicalRect,
      ) {
          let tiling = item.tiling();
@@ -5689,7 +5749,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
  
          let Some(skia_image) = skia_image else { return };
          let source_size = source.size();
-@@ -467,37 +897,24 @@
+@@ -467,37 +900,24 @@
              // source size.
              return;
          }
@@ -5743,7 +5803,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
              let src = skia_safe::IRect::from_xywh(
                  skia_image.width() * fit.clip_rect.origin.x / source_size.width as i32,
                  skia_image.height() * fit.clip_rect.origin.y / source_size.height as i32,
-@@ -505,14 +922,9 @@
+@@ -505,14 +925,9 @@
                  skia_image.height() * fit.clip_rect.size.height / source_size.height as i32,
              );
  
@@ -5760,7 +5820,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
                  let matrix = Matrix::translate(((fit.offset.x as i32), (fit.offset.y as i32)))
                      * Matrix::scale((
                          fit.source_to_target_x * source_size.width as f32
-@@ -530,7 +942,7 @@
+@@ -530,7 +945,7 @@
                  } else {
                      skia_image
                          .make_subset(
@@ -5769,7 +5829,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
                                  .recording_context()
                                  .as_mut()
                                  .map(|c| c.as_recorder() as &mut dyn skia_safe::Recorder),
-@@ -540,7 +952,7 @@
+@@ -540,7 +955,7 @@
                          .or_else(|| {
                              skia_image
                                  .make_raster_image(
@@ -5778,7 +5838,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
                                      skia_safe::image::CachingHint::Allow,
                                  )?
                                  .make_subset(
-@@ -553,33 +965,55 @@
+@@ -553,33 +968,55 @@
                  if let Some(shader) = tile.and_then(|i| {
                      i.to_shader((TileMode::Repeat, TileMode::Repeat), filter_mode, &matrix)
                  }) {
@@ -5849,7 +5909,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
                  layer_image,
                  skia_safe::Point::default(),
                  skia_safe::sampling_options::FilterMode::Linear,
-@@ -589,43 +1023,89 @@
+@@ -589,43 +1026,89 @@
          RenderingResult::ContinueRenderingWithoutChildren
      }
  
@@ -5967,7 +6027,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
      }
  }
  
-@@ -646,16 +1126,18 @@
+@@ -646,16 +1129,18 @@
              return;
          }
  
@@ -5991,7 +6051,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
      }
  
      fn draw_border_rectangle(
-@@ -671,28 +1153,38 @@
+@@ -671,28 +1156,38 @@
          let brush_width = layout.brush_size.width_length();
          let brush_height = layout.brush_size.height_length();
  
@@ -6047,7 +6107,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          }
      }
  
-@@ -736,11 +1228,9 @@
+@@ -736,11 +1231,9 @@
              horizontal,
              vertical,
          );
@@ -6061,7 +6121,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
      }
  
      fn draw_text_input(
-@@ -754,11 +1244,9 @@
+@@ -754,11 +1247,9 @@
              text_input.horizontal_alignment(),
              text_input.vertical_alignment(),
          );
@@ -6075,7 +6135,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
      }
  
      fn draw_path(
-@@ -824,7 +1312,7 @@
+@@ -824,7 +1315,7 @@
                  None => return,
              };
  
@@ -6084,7 +6144,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
  
          let anti_alias = path.anti_alias();
  
-@@ -832,38 +1320,57 @@
+@@ -832,38 +1323,57 @@
          let viewbox_width = path.viewbox_width();
          let viewbox_height = path.viewbox_height();
  
@@ -6171,7 +6231,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
              border_paint.set_anti_alias(anti_alias);
              border_paint.set_stroke_width((path.stroke_width() * self.scale_factor).get());
              border_paint.set_stroke_cap(match path.stroke_line_cap() {
-@@ -877,17 +1384,27 @@
+@@ -877,17 +1387,27 @@
                  i_slint_core::items::LineJoin::Miter | _ => skia_safe::PaintJoin::Miter,
              });
              border_paint.set_stroke_miter(path.stroke_miter_limit());
@@ -6208,7 +6268,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          }
      }
  
-@@ -923,7 +1440,7 @@
+@@ -923,7 +1443,7 @@
  
          if inset {
              // Inset image is sized exactly to the geometry; blit at origin.
@@ -6217,7 +6277,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
                  cached_shadow_image,
                  skia_safe::Point::new(0., 0.),
                  self.default_paint().as_ref(),
-@@ -932,7 +1449,7 @@
+@@ -932,7 +1452,7 @@
              let blur = box_shadow.blur() * self.scale_factor;
              let pad = blur.get() + spread.get();
  
@@ -6226,7 +6286,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
                  cached_shadow_image,
                  to_skia_point(offset - PhysicalPoint::new(pad, pad).to_vector()),
                  self.default_paint().as_ref(),
-@@ -955,33 +1472,146 @@
+@@ -955,33 +1475,146 @@
          let Some(filter) = skia_safe::image_filters::blur((sigma, sigma), None, None, None) else {
              return;
          };
@@ -6382,7 +6442,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
      }
  
      fn current_transform(&self) -> i_slint_core::lengths::ItemTransform {
-@@ -991,12 +1621,14 @@
+@@ -991,12 +1624,14 @@
      fn rotate(&mut self, angle_in_degrees: f32) {
          self.current_state.transform =
              self.current_state.transform.pre_rotate(euclid::Angle::degrees(angle_in_degrees));
@@ -6399,7 +6459,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
      }
  
      fn apply_opacity(&mut self, opacity: f32) {
-@@ -1004,13 +1636,36 @@
+@@ -1004,13 +1639,36 @@
      }
  
      fn save_state(&mut self) {
@@ -6440,7 +6500,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
      }
  
      fn scale_factor(&self) -> ScaleFactor {
-@@ -1042,8 +1697,9 @@
+@@ -1042,8 +1700,9 @@
              Some(img) => img,
              None => return,
          };
@@ -6452,7 +6512,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
      }
  
      fn draw_string(&mut self, string: &str, color: i_slint_core::Color) {
-@@ -1065,6 +1721,7 @@
+@@ -1065,6 +1724,7 @@
              1.,
              self.canvas,
              self.surface,
@@ -6460,7 +6520,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          );
  
          let skia_image = match skia_image {
-@@ -1072,7 +1729,7 @@
+@@ -1072,7 +1732,7 @@
              None => return,
          };
  
@@ -6469,7 +6529,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
              skia_image,
              skia_safe::Point::default(),
              self.default_paint().as_ref(),
-@@ -1105,26 +1762,15 @@
+@@ -1105,26 +1765,15 @@
                  paint.set_alpha_f(opacity);
                  paint
              };
@@ -6501,7 +6561,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
      }
  
      fn visit_layer(
-@@ -1183,6 +1829,10 @@
+@@ -1183,6 +1832,10 @@
              self.text_layout_cache,
              self.box_shadow_cache,
          );
@@ -6512,7 +6572,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          sub_renderer.translate(-bounding_rect.origin.to_vector());
  
          i_slint_core::item_rendering::render_item_children(
-@@ -1191,37 +1841,56 @@
+@@ -1191,37 +1844,57 @@
              item_rc.index() as isize,
              &WindowInner::from_pub(self.window).window_adapter(),
          );
@@ -6578,11 +6638,12 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
 -            paint.set_shader(crate::color_shader(color));
 -            Some(paint)
 -        }
++        self.recording = None;
 +        self.text_paint(Brush::SolidColor(*color), LogicalSize::default())
      }
  
      fn platform_text_stroke_brush(
-@@ -1230,19 +1899,16 @@
+@@ -1230,19 +1903,16 @@
          physical_stroke_width: f32,
          size: LogicalSize,
      ) -> Option<Self::PlatformBrush> {
@@ -6606,7 +6667,43 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
              }
              None => None,
          }
-@@ -1264,15 +1930,28 @@
+@@ -1258,21 +1928,68 @@
+         (origin.y + y).round() - origin.y
+     }
+ 
++    fn start_recording(&mut self) {
++        self.recording = Some(Vec::new());
++    }
++
++    fn finish_recording(&mut self) -> Option<std::rc::Rc<dyn core::any::Any>> {
++        Some(std::rc::Rc::new(self.recording.take()?.into_boxed_slice()))
++    }
++
++    #[cfg(debug_assertions)]
++    fn assert_same_recording(&self, a: &dyn core::any::Any, b: &dyn core::any::Any) {
++        let blobs = |r: &dyn core::any::Any| {
++            let blobs = r.downcast_ref::<Box<[skia_safe::TextBlob]>>().unwrap();
++            // The id differs only after the blob left `TextBlobs`, and is the same for no other.
++            blobs.iter().map(|blob| (blob.unique_id(), *blob.bounds())).collect::<Vec<_>>()
++        };
++        let (a, b) = (blobs(a), blobs(b));
++        assert!(
++            a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| a.0 == b.0 || a.1 == b.1),
++            "a stale recording of a text: {a:?} and now {b:?}"
++        );
++    }
++
++    fn draw_recording(&mut self, recording: &dyn core::any::Any, brush: &TextPaint) {
++        let blobs = recording.downcast_ref::<Box<[skia_safe::TextBlob]>>().unwrap();
++        let canvas = self.canvas_in_place();
++        for blob in blobs {
++            canvas.draw_text_blob(blob, skia_safe::Point::default(), &brush.paint);
++        }
++    }
++
+     fn draw_glyph_run(
+         &mut self,
+         font: &sharedparley::parley::FontData,
          font_size: PhysicalLength,
          _normalized_coords: &[i16],
          synthesis: &fontique::Synthesis,
@@ -6619,9 +6716,13 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
 +        let Some(crate::font_cache::Font { typeface: type_face, has_colors }) = crate::font_cache::FONT_CACHE
              .with_borrow_mut(|font_cache| font_cache.font_with_variations(font, synthesis))
          else {
++            self.recording = None;
              return;
          };
 +        let colored_paint;
++        if has_colors {
++            self.recording = None;
++        }
 +        let paint = if has_colors && brush.colored.is_some() {
 +            colored_paint = brush.for_colored_glyphs();
 +            &colored_paint
@@ -6637,7 +6738,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          let mut font = skia_safe::Font::from_typeface(type_face, font_size.get());
          font.set_subpixel(true);
          // The typeface itself is cached (keyed on blob + variation settings, not synthesis), so
-@@ -1284,20 +1963,30 @@
+@@ -1284,20 +2001,34 @@
          if let Some(skew_degrees) = synthesis.skew() {
              // Skia skews text left/right relative to the y-axis; a negative skew leans glyphs
              // to the right, matching the forward lean of real italic/oblique faces.
@@ -6666,8 +6767,12 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
 +            self.text_blobs.and_then(|blobs| blobs.get(style, &font, ids, positions))
 +        {
 +            canvas.draw_text_blob(&blob, skia_safe::Point::default(), paint);
++            if let Some(recording) = &mut self.recording {
++                recording.push(blob);
++            }
 +            return;
 +        }
++        self.recording = None;
 +        canvas.draw_glyphs_at(
 +            ids,
 +            skia_safe::canvas::GlyphPositions::Points(positions),
@@ -6678,7 +6783,15 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          );
      }
  
-@@ -1315,21 +2004,23 @@
+@@ -1308,6 +2039,7 @@
+         radius: sharedparley::PhysicalLength,
+         border: Option<sharedparley::RectangleBorder<Self::PlatformBrush>>,
+     ) {
++        self.recording = None;
+         let rect = skia_safe::Rect::from_xywh(
+             physical_rect.min_x(),
+             physical_rect.min_y(),
+@@ -1315,21 +2047,23 @@
              physical_rect.height(),
          );
  
@@ -6706,7 +6819,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          }
      }
  }
-@@ -1374,6 +2065,28 @@
+@@ -1374,6 +2108,28 @@
  }
  
  /// The result is gamma encoded sRGB, like the `slint::Color` it comes from.
@@ -8429,3 +8542,135 @@ diff -ruN orig/i-slint-core/items/image/animation.rs new/i-slint-core/items/imag
          frame
      }
  }
+diff -ruN orig/i-slint-core/textlayout/sharedparley/layout.rs new/i-slint-core/textlayout/sharedparley/layout.rs
+--- i-slint-core/textlayout/sharedparley/layout.rs
++++ i-slint-core/textlayout/sharedparley/layout.rs
+@@ -97,6 +97,16 @@
+     max_width: PhysicalLength,
+     height: PhysicalLength,
+     elision_info: Option<ElisionInfo>,
++    recording: Option<Recording>,
++}
++
++/// The glyphs of the whole layout as the renderer drew them last.
++pub(super) struct Recording {
++    /// What they depend on besides the line breaking.
++    y_offset: PhysicalLength,
++    max_physical_height: Option<PhysicalLength>,
++    /// `None` when the renderer can't repeat it: there is more to the text than plain glyphs.
++    drawing: Option<Rc<dyn core::any::Any>>,
+ }
+ 
+ /// Where vertical alignment puts the text within the box. Per call, not retained: it depends on
+@@ -142,6 +152,8 @@
+             line_limit_cut: line_breaking.line_limit_cut,
+             line_breaking_inputs: inputs,
+             broke_lines: false,
++            is_culled: Default::default(),
++            recording: core::cell::RefCell::new(line_breaking.recording),
+         };
+     }
+ 
+@@ -238,6 +250,8 @@
+         line_limit_cut,
+         line_breaking_inputs: inputs,
+         broke_lines: true,
++        is_culled: Default::default(),
++        recording: Default::default(),
+     }
+ }
+ 
+@@ -302,9 +316,29 @@
+     /// Whether this layout ran the full breaking pass rather than reusing a [`RetainedLineBreaking`].
+     /// Read by the `layout_miss_count` test counter.
+     pub(super) broke_lines: bool,
++    /// Something outside of the clip was left out when it was drawn.
++    pub(super) is_culled: core::cell::Cell<bool>,
++    recording: core::cell::RefCell<Option<Recording>>,
+ }
+ 
+ impl Layout {
++    /// What was recorded for this very place of the text. The inner `None`: it can't be repeated.
++    pub(super) fn recording(&self) -> Option<Option<Rc<dyn core::any::Any>>> {
++        let recording = self.recording.borrow();
++        let known = recording.as_ref().filter(|known| {
++            known.y_offset == self.y_offset && known.max_physical_height == self.max_physical_height
++        });
++        known.map(|known| known.drawing.clone())
++    }
++
++    pub(super) fn record(&self, drawing: Option<Rc<dyn core::any::Any>>) {
++        self.recording.replace(Some(Recording {
++            y_offset: self.y_offset,
++            max_physical_height: self.max_physical_height,
++            drawing,
++        }));
++    }
++
+     /// Takes the layout apart into what the cache entry retains: the paragraphs (holding their
+     /// broken lines and y positions) and the [`RetainedLineBreaking`] that lets the next [`layout`] call
+     /// with equal inputs skip the breaking.
+@@ -317,6 +351,7 @@
+                 max_width: self.max_width,
+                 height: self.height,
+                 elision_info: self.elision_info,
++                recording: self.recording.into_inner(),
+             },
+         )
+     }
+diff -ruN orig/i-slint-core/textlayout/sharedparley.rs new/i-slint-core/textlayout/sharedparley.rs
+--- i-slint-core/textlayout/sharedparley.rs
++++ i-slint-core/textlayout/sharedparley.rs
+@@ -301,13 +301,45 @@
+                         &mut selection_spans,
+                     )
+                 });
+-                layout.draw(
+-                    item_renderer,
+-                    platform_fill_brush,
+-                    platform_stroke_brush,
+-                    text_color,
+-                    selection.as_ref(),
+-                );
++                let is_plain = selection.is_none() && platform_stroke_brush.is_none();
++                #[cfg(debug_assertions)]
++                if is_plain && let Some(Some(known)) = layout.recording() {
++                    item_renderer.start_recording();
++                    let brush = platform_fill_brush.clone();
++                    layout.draw(item_renderer, brush, None, text_color, None);
++                    let now = item_renderer.finish_recording().expect("it was recorded once");
++                    if !layout.is_culled.get() {
++                        item_renderer.assert_same_recording(&*known, &*now);
++                    }
++                    if text_overflow == TextOverflow::Clip || clip_overflowing_first_line {
++                        item_renderer.restore_state();
++                    }
++                    return;
++                }
++                match layout.recording().filter(|_| is_plain) {
++                    Some(Some(recording)) => {
++                        item_renderer.draw_recording(&*recording, &platform_fill_brush);
++                    }
++                    known => {
++                        let records = is_plain && known.is_none() && cache.is_some();
++                        if records {
++                            item_renderer.start_recording();
++                        }
++                        layout.draw(
++                            item_renderer,
++                            platform_fill_brush,
++                            platform_stroke_brush,
++                            text_color,
++                            selection.as_ref(),
++                        );
++                        if records {
++                            let recording = item_renderer.finish_recording();
++                            if !layout.is_culled.get() {
++                                layout.record(recording);
++                            }
++                        }
++                    }
++                }
+             }
+ 
+             if text_overflow == TextOverflow::Clip || clip_overflowing_first_line {

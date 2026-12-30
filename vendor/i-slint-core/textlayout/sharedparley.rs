@@ -301,13 +301,45 @@ pub fn draw_text(
                         &mut selection_spans,
                     )
                 });
-                layout.draw(
-                    item_renderer,
-                    platform_fill_brush,
-                    platform_stroke_brush,
-                    text_color,
-                    selection.as_ref(),
-                );
+                let is_plain = selection.is_none() && platform_stroke_brush.is_none();
+                #[cfg(debug_assertions)]
+                if is_plain && let Some(Some(known)) = layout.recording() {
+                    item_renderer.start_recording();
+                    let brush = platform_fill_brush.clone();
+                    layout.draw(item_renderer, brush, None, text_color, None);
+                    let now = item_renderer.finish_recording().expect("it was recorded once");
+                    if !layout.is_culled.get() {
+                        item_renderer.assert_same_recording(&*known, &*now);
+                    }
+                    if text_overflow == TextOverflow::Clip || clip_overflowing_first_line {
+                        item_renderer.restore_state();
+                    }
+                    return;
+                }
+                match layout.recording().filter(|_| is_plain) {
+                    Some(Some(recording)) => {
+                        item_renderer.draw_recording(&*recording, &platform_fill_brush);
+                    }
+                    known => {
+                        let records = is_plain && known.is_none() && cache.is_some();
+                        if records {
+                            item_renderer.start_recording();
+                        }
+                        layout.draw(
+                            item_renderer,
+                            platform_fill_brush,
+                            platform_stroke_brush,
+                            text_color,
+                            selection.as_ref(),
+                        );
+                        if records {
+                            let recording = item_renderer.finish_recording();
+                            if !layout.is_culled.get() {
+                                layout.record(recording);
+                            }
+                        }
+                    }
+                }
             }
 
             if text_overflow == TextOverflow::Clip || clip_overflowing_first_line {
