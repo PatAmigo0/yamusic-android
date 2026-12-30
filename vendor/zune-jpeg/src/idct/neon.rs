@@ -48,13 +48,31 @@ unsafe fn condense_bottom_16(a: int32x4x2_t, b: int32x4x2_t) -> int16x8x2_t {
     unsafe { int16x8x2_t(pack_16(a), pack_16(b)) }
 }
 
+/// Eight rows of eight points `stride` apart fit the buffer.
+#[inline]
+fn block_fits(out_vector: &[i16], stride: usize) -> bool {
+    // The shift rules out overflow cheaper than `checked_mul`.
+    stride >> 32 == 0 && out_vector.len() >= stride * 7 + 8
+}
+
+/// A block with only the DC coefficient: one value for all 64 points.
+#[target_feature(enable = "neon")]
+pub unsafe fn idct_neon_1x1(in_vector: &mut [i32; 64], out_vector: &mut [i16], stride: usize) {
+    if !block_fits(out_vector, stride) {
+        return super::scalar::idct_int_1x1(in_vector, out_vector, stride);
+    }
+    let coeff = (in_vector[0].wrapping_add(4).wrapping_add(1024) >> 3).clamp(0, 255) as i16;
+    let row = vdupq_n_s16(coeff);
+    for i in 0..8 {
+        // SAFETY: `block_fits` checked `7 * stride + 8 <= out_vector.len()`.
+        unsafe { vst1q_s16(out_vector.as_mut_ptr().add(i * stride), row) };
+    }
+}
+
 #[inline]
 #[target_feature(enable = "neon")]
 unsafe fn store_rows_neon(rows: [YmmRegister; 8], out_vector: &mut [i16], stride: usize) {
-    let fits = stride
-        .checked_mul(7)
-        .and_then(|s| s.checked_add(8))
-        .is_some_and(|need| out_vector.len() >= need);
+    let fits = block_fits(out_vector, stride);
     let b01 = unsafe { clamp256_neon(condense_bottom_16(rows[0].mm256, rows[1].mm256)) };
     let b23 = unsafe { clamp256_neon(condense_bottom_16(rows[2].mm256, rows[3].mm256)) };
     let b45 = unsafe { clamp256_neon(condense_bottom_16(rows[4].mm256, rows[5].mm256)) };
@@ -62,7 +80,7 @@ unsafe fn store_rows_neon(rows: [YmmRegister; 8], out_vector: &mut [i16], stride
 
     if fits {
         let out_ptr = out_vector.as_mut_ptr();
-        // SAFETY: `fits` checked `7 * stride + 8 <= out_vector.len()` without overflow,
+        // SAFETY: `block_fits` checked `7 * stride + 8 <= out_vector.len()` without overflow,
         // so each 8-element `i16` store stays inside `out_vector`.
         unsafe {
             vst1q_s16(out_ptr, b01.0);

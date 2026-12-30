@@ -37,7 +37,7 @@ use zune_core::log::debug;
 use zune_core::options::DecoderOptions;
 
 use crate::decoder::IDCTPtr;
-use crate::idct::scalar::{idct_int, idct_int_1x1};
+use crate::idct::scalar::idct_int;
 
 #[cfg(feature = "x86")]
 pub mod avx2;
@@ -108,8 +108,16 @@ pub fn choose_idct_4x4_func(_options: &DecoderOptions) -> IDCTPtr {
 }
 
 pub fn choose_idct_1x1_func(_: &DecoderOptions) -> IDCTPtr {
-    // These are simple stores, no alternative implementation for now
-    idct_int_1x1
+    #[cfg(all(target_arch = "aarch64", feature = "neon"))]
+    {
+        return |a: &mut [i32; 64], b: &mut [i16], c: usize| {
+            // SAFETY: NEON is mandatory on AArch64.
+            unsafe { neon::idct_neon_1x1(a, b, c) }
+        };
+    }
+
+    #[cfg(not(all(target_arch = "aarch64", feature = "neon")))]
+    scalar::idct_int_1x1
 }
 
 #[cfg(test)]

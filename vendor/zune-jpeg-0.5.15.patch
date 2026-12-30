@@ -404,17 +404,35 @@ diff -ruN a/zune-jpeg/src/idct/neon.rs b/zune-jpeg/src/idct/neon.rs
  
  const SCALE_BITS: i32 = 512 + 65536 + (128 << 17);
  
-@@ -48,6 +48,52 @@
+@@ -48,6 +48,70 @@
      unsafe { int16x8x2_t(pack_16(a), pack_16(b)) }
  }
  
++/// Eight rows of eight points `stride` apart fit the buffer.
++#[inline]
++fn block_fits(out_vector: &[i16], stride: usize) -> bool {
++    // The shift rules out overflow cheaper than `checked_mul`.
++    stride >> 32 == 0 && out_vector.len() >= stride * 7 + 8
++}
++
++/// A block with only the DC coefficient: one value for all 64 points.
++#[target_feature(enable = "neon")]
++pub unsafe fn idct_neon_1x1(in_vector: &mut [i32; 64], out_vector: &mut [i16], stride: usize) {
++    if !block_fits(out_vector, stride) {
++        return super::scalar::idct_int_1x1(in_vector, out_vector, stride);
++    }
++    let coeff = (in_vector[0].wrapping_add(4).wrapping_add(1024) >> 3).clamp(0, 255) as i16;
++    let row = vdupq_n_s16(coeff);
++    for i in 0..8 {
++        // SAFETY: `block_fits` checked `7 * stride + 8 <= out_vector.len()`.
++        unsafe { vst1q_s16(out_vector.as_mut_ptr().add(i * stride), row) };
++    }
++}
++
 +#[inline]
 +#[target_feature(enable = "neon")]
 +unsafe fn store_rows_neon(rows: [YmmRegister; 8], out_vector: &mut [i16], stride: usize) {
-+    let fits = stride
-+        .checked_mul(7)
-+        .and_then(|s| s.checked_add(8))
-+        .is_some_and(|need| out_vector.len() >= need);
++    let fits = block_fits(out_vector, stride);
 +    let b01 = unsafe { clamp256_neon(condense_bottom_16(rows[0].mm256, rows[1].mm256)) };
 +    let b23 = unsafe { clamp256_neon(condense_bottom_16(rows[2].mm256, rows[3].mm256)) };
 +    let b45 = unsafe { clamp256_neon(condense_bottom_16(rows[4].mm256, rows[5].mm256)) };
@@ -422,7 +440,7 @@ diff -ruN a/zune-jpeg/src/idct/neon.rs b/zune-jpeg/src/idct/neon.rs
 +
 +    if fits {
 +        let out_ptr = out_vector.as_mut_ptr();
-+        // SAFETY: `fits` checked `7 * stride + 8 <= out_vector.len()` without overflow,
++        // SAFETY: `block_fits` checked `7 * stride + 8 <= out_vector.len()` without overflow,
 +        // so each 8-element `i16` store stays inside `out_vector`.
 +        unsafe {
 +            vst1q_s16(out_ptr, b01.0);
@@ -457,7 +475,7 @@ diff -ruN a/zune-jpeg/src/idct/neon.rs b/zune-jpeg/src/idct/neon.rs
  #[target_feature(enable = "neon")]
  #[allow(
      clippy::too_many_lines,
-@@ -59,8 +105,6 @@
+@@ -59,8 +123,6 @@
  )]
  pub unsafe fn idct_neon(in_vector: &mut [i32; 64], out_vector: &mut [i16], stride: usize) {
      unsafe {
@@ -466,7 +484,7 @@ diff -ruN a/zune-jpeg/src/idct/neon.rs b/zune-jpeg/src/idct/neon.rs
          // load into registers
          //
          // We sign extend i16's to i32's and calculate them with extended precision and
-@@ -98,35 +142,37 @@
+@@ -98,35 +160,37 @@
              // Round by adding 0.5 * (1 << 3) and offset by adding (128 << 3) before scaling
              let coeff = ((in_vector[0] + 4 + 1024) >> 3).clamp(0, 255) as i16;
              let idct_value = vdupq_n_s16(coeff);
@@ -531,7 +549,7 @@ diff -ruN a/zune-jpeg/src/idct/neon.rs b/zune-jpeg/src/idct/neon.rs
              return;
          }
  
-@@ -199,48 +245,93 @@
+@@ -199,48 +263,93 @@
              &mut row0, &mut row1, &mut row2, &mut row3, &mut row4, &mut row5, &mut row6, &mut row7,
          );
  
@@ -547,7 +565,8 @@ diff -ruN a/zune-jpeg/src/idct/neon.rs b/zune-jpeg/src/idct/neon.rs
 +        store_rows_neon([row0, row1, row2, row3, row4, row5, row6, row7], out_vector, stride);
 +    }
 +}
-+
+ 
+-                let mut tmp = [0;8];
 +/// NEON IDCT assuming only the upper-left 4x4 of `in_vector` is non-zero.
 +/// Leaves `in_vector` untouched, upholding the zeroed-tail contract.
 +#[target_feature(enable = "neon")]
@@ -567,7 +586,8 @@ diff -ruN a/zune-jpeg/src/idct/neon.rs b/zune-jpeg/src/idct/neon.rs
 +        let p1 = vmulq_n_s32(r2, 2217);
 +        let p3 = vmulq_n_s32(r2, 5352);
  
--                let mut tmp = [0;8];
+-                // Clamp the values after packing, we can clamp more values at once
+-                let b = clamp256_neon(a);
 +        let x0 = vaddq_s32(i0, p3);
 +        let x1 = vaddq_s32(i0, p1);
 +        let x2 = vsubq_s32(i0, p1);
@@ -627,12 +647,6 @@ diff -ruN a/zune-jpeg/src/idct/neon.rs b/zune-jpeg/src/idct/neon.rs
 +        let mut row6 = (x1 - t2).const_shra::<17>();
 +        let mut row7 = (x0 - t3).const_shra::<17>();
  
--                // Clamp the values after packing, we can clamp more values at once
--                let b = clamp256_neon(a);
-+        transpose(
-+            &mut row0, &mut row1, &mut row2, &mut row3, &mut row4, &mut row5, &mut row6, &mut row7,
-+        );
- 
 -                // store first vector
 -                vst1q_s16(
 -                    ($out)
@@ -660,11 +674,15 @@ diff -ruN a/zune-jpeg/src/idct/neon.rs b/zune-jpeg/src/idct/neon.rs
 -        permute_store!((row2.mm256), (row3.mm256), pos, out_vector);
 -        permute_store!((row4.mm256), (row5.mm256), pos, out_vector);
 -        permute_store!((row6.mm256), (row7.mm256), pos, out_vector);
++        transpose(
++            &mut row0, &mut row1, &mut row2, &mut row3, &mut row4, &mut row5, &mut row6, &mut row7,
++        );
++
 +        store_rows_neon([row0, row1, row2, row3, row4, row5, row6, row7], out_vector, stride);
      }
  }
  
-@@ -281,4 +372,36 @@
+@@ -281,4 +390,36 @@
              )
          }
      }
@@ -704,7 +722,16 @@ diff -ruN a/zune-jpeg/src/idct/neon.rs b/zune-jpeg/src/idct/neon.rs
 diff -ruN a/zune-jpeg/src/idct.rs b/zune-jpeg/src/idct.rs
 --- zune-jpeg/src/idct.rs
 +++ zune-jpeg/src/idct.rs
-@@ -95,6 +95,15 @@
+@@ -37,7 +37,7 @@
+ use zune_core::options::DecoderOptions;
+ 
+ use crate::decoder::IDCTPtr;
+-use crate::idct::scalar::{idct_int, idct_int_1x1};
++use crate::idct::scalar::idct_int;
+ 
+ #[cfg(feature = "x86")]
+ pub mod avx2;
+@@ -95,12 +95,29 @@
          }
      }
  
@@ -719,6 +746,69 @@ diff -ruN a/zune-jpeg/src/idct.rs b/zune-jpeg/src/idct.rs
 +    #[cfg(not(all(target_arch = "aarch64", feature = "neon")))]
      scalar::idct4x4
  }
+ 
+ pub fn choose_idct_1x1_func(_: &DecoderOptions) -> IDCTPtr {
+-    // These are simple stores, no alternative implementation for now
+-    idct_int_1x1
++    #[cfg(all(target_arch = "aarch64", feature = "neon"))]
++    {
++        return |a: &mut [i32; 64], b: &mut [i16], c: usize| {
++            // SAFETY: NEON is mandatory on AArch64.
++            unsafe { neon::idct_neon_1x1(a, b, c) }
++        };
++    }
++
++    #[cfg(not(all(target_arch = "aarch64", feature = "neon")))]
++    scalar::idct_int_1x1
+ }
+ 
+ #[cfg(test)]
+diff -ruN a/zune-jpeg/src/mcu_prog.rs b/zune-jpeg/src/mcu_prog.rs
+--- zune-jpeg/src/mcu_prog.rs
++++ zune-jpeg/src/mcu_prog.rs
+@@ -124,7 +124,7 @@
+         let mut marker = stream
+             .marker
+             .take()
+-            .ok_or(DecodeErrors::FormatStatic("Marker missing where expected"))?;
++            .ok_or_else(|| DecodeErrors::FormatStatic("Marker missing where expected"))?;
+ 
+         // if marker is EOI, we are done, otherwise continue scanning.
+         //
+@@ -264,7 +264,7 @@
+                             .get_mut(k)
+                             .unwrap()
+                             .get_mut(start..start + 64)
+-                            .ok_or(DecodeErrors::FormatStatic("Slice to Small"))?
++                            .ok_or_else(|| DecodeErrors::FormatStatic("Slice to Small"))?
+                             .try_into()
+                             .unwrap();
+ 
+@@ -273,11 +273,11 @@
+                             let dc_table = self
+                                 .dc_huffman_tables
+                                 .get(pos)
+-                                .ok_or(DecodeErrors::FormatStatic(
++                                .ok_or_else(|| DecodeErrors::FormatStatic(
+                                     "No huffman table for DC component"
+                                 ))?
+                                 .as_ref()
+-                                .ok_or(DecodeErrors::FormatStatic(
++                                .ok_or_else(|| DecodeErrors::FormatStatic(
+                                     "Huffman table at index  {} not initialized"
+                                 ))?;
+ 
+@@ -384,9 +384,9 @@
+                         let huff_table = self
+                             .dc_huffman_tables
+                             .get(component.dc_huff_table)
+-                            .ok_or(DecodeErrors::FormatStatic("No huffman table for component"))?
++                            .ok_or_else(|| DecodeErrors::FormatStatic("No huffman table for component"))?
+                             .as_ref()
+-                            .ok_or(DecodeErrors::FormatStatic(
++                            .ok_or_else(|| DecodeErrors::FormatStatic(
+                                 "Huffman table at index not initialized"
+                             ))?;
  
 diff -ruN a/zune-jpeg/src/mcu.rs b/zune-jpeg/src/mcu.rs
 --- zune-jpeg/src/mcu.rs
@@ -762,6 +852,20 @@ diff -ruN a/zune-jpeg/src/mcu.rs b/zune-jpeg/src/mcu.rs
          // For non-interleaved scans (PROGRESSIVE=true), each scan contains a single component
          // and we iterate over that component's actual data unit count, not the interleaved MCU
          // width multiplied by sampling factor.
+@@ -482,11 +493,11 @@
+ 
+                 let dc_table = self.dc_huffman_tables[component.dc_huff_table % MAX_COMPONENTS]
+                     .as_ref()
+-                    .ok_or(DecodeErrors::FormatStatic("DC table not found"))?;
++                    .ok_or_else(|| DecodeErrors::FormatStatic("DC table not found"))?;
+ 
+                 let ac_table = self.ac_huffman_tables[component.ac_huff_table % MAX_COMPONENTS]
+                     .as_ref()
+-                    .ok_or(DecodeErrors::FormatStatic("AC table not found"))?;
++                    .ok_or_else(|| DecodeErrors::FormatStatic("AC table not found"))?;
+ 
+                 let qt_table = &component.quantization_table;
+                 let channel = if PROGRESSIVE {
 @@ -521,17 +532,8 @@
  
                      for h_samp in h_step {
