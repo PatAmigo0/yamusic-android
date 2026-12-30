@@ -13,4 +13,5 @@ mod ring;
 #[cfg(test)]
 mod speed;
 pub mod stream;
+pub mod tap;
 pub mod track;

@@ -27,6 +27,9 @@ mod rate_choice;
 #[path = "../../../android/src/pulse.rs"]
 mod pulse;
 #[allow(dead_code)]
+#[path = "../../../android/src/wave_audio.rs"]
+mod wave_audio;
+#[allow(dead_code)]
 #[path = "../../../android/src/wave_gl.rs"]
 mod wave_gl;
 #[allow(dead_code)]

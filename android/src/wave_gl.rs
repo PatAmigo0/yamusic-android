@@ -6,13 +6,14 @@
 
 use crate::mood::{self, Palette, WaveMood};
 use crate::pulse::{self, Beat};
+use crate::wave_audio::AudioMeter;
 use glow::HasContext;
 use i_slint_renderer_skia::Underlay;
 use slint::ComponentHandle;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
-use yamusic_core::audio::output::TAP;
+use yamusic_core::audio::tap::TAP;
 use yamusic_core::config::log;
 
 /// Во сколько раз текстура волны меньше экрана по каждой стороне.
@@ -27,64 +28,6 @@ const ENERGY_SPEED: f32 = 0.42;
 const AUDIO_SPEED: f32 = 0.40;
 /// Секунд времени шейдера за секунду на паузе: спокойное течение волны.
 const IDLE_MOTION_SPEED: f32 = 0.2;
-
-/// Сглаженный трёхполосный отклик волны на живой поток звука из `TAP` без аллокаций.
-#[derive(Default)]
-struct AudioMeter {
-    last_writes: u32,
-    bands: [f32; 3],
-}
-
-impl AudioMeter {
-    fn sample(&mut self, playing: bool, dt: f32) -> [f32; 3] {
-        let dt = dt.clamp(0.0, 0.1);
-        if !playing {
-            let decay = (-dt * 8.0).exp();
-            for b in &mut self.bands {
-                *b *= decay;
-                if *b < 1e-4 {
-                    *b = 0.0;
-                }
-            }
-            return self.bands;
-        }
-        let (writes, s, _) = TAP.snapshot();
-        if writes == self.last_writes {
-            let decay = (-dt * 5.0).exp();
-            for b in &mut self.bands {
-                *b *= decay;
-            }
-            return self.bands;
-        }
-        self.last_writes = writes;
-        // 32 сэмпла (~0,7 мс): среднее по 8 сэмплам ловит низ/громкость, разности 4-сэмпловых блоков — середину, соседние — верх.
-        let mut block8 = [0.0f32; 4];
-        for (k, chunk) in s.chunks_exact(8).enumerate() {
-            block8[k] = chunk.iter().sum::<f32>() * 0.125;
-        }
-        let low = (block8.iter().map(|v| v.abs()).sum::<f32>() * 0.25 * 2.4).clamp(0.0, 1.0);
-
-        let mut block4 = [0.0f32; 8];
-        for (k, chunk) in s.chunks_exact(4).enumerate() {
-            block4[k] = chunk.iter().sum::<f32>() * 0.25;
-        }
-        let mid_sq: f32 = block4.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum::<f32>() / 7.0;
-        let mid = (mid_sq.sqrt() * 3.2).clamp(0.0, 1.0);
-
-        let high_sq: f32 = s.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum::<f32>() / 31.0;
-        let high = (high_sq.sqrt() * 3.6).clamp(0.0, 1.0);
-
-        let target = [low, mid, high];
-        let attack = 1.0 - (-dt * 18.0).exp();
-        let release = 1.0 - (-dt * 6.0).exp();
-        for (cur, tgt) in self.bands.iter_mut().zip(target) {
-            let t = if tgt.is_finite() { tgt } else { 0.0 };
-            let k = if t > *cur { attack } else { release };
-            *cur += (t - *cur) * k;
-        }
-        self.bands
-    }
-}
 
 /// Шейдер волны.
 pub struct Scene {
@@ -478,7 +421,7 @@ impl Wave {
         if moves && dt > 0.0 {
             let speed = if playing {
                 let energy = self.mood.map_or(0.5, |m| m.energy);
-                BASE_PLAY_SPEED + ENERGY_SPEED * energy + AUDIO_SPEED * audio[0]
+                BASE_PLAY_SPEED + ENERGY_SPEED * energy + AUDIO_SPEED * self.audio.flow()
             } else {
                 IDLE_MOTION_SPEED
             };

@@ -2,65 +2,13 @@
 
 use super::deck::{mixer, Deck, Entrance, Mixer};
 use super::limit::soft_limit;
+use super::tap::Meter;
 use crate::config::log;
 use rodio::cpal::traits::{DeviceTrait, StreamTrait};
 use rodio::cpal::{self, FromSample, SampleFormat, SizedSample, StreamConfig, SupportedStreamConfig};
 use rodio::StreamError;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
-
-/// Сколько последних сэмплов помнит [`Tap`]: окно анализатора пятна «Моей волны»
-/// (`analyser.fftSize = 32` у оригинала).
-pub const TAP_LEN: usize = 32;
-
-/// Последние сэмплы, ушедшие в звуковую карту, сведённые в моно: по ним пятно «Моей волны»
-/// откликается на музыку. У оригинала анализатор стоит в конце цепочки деки, после громкости
-/// и кроссфейда (`gainNode → analyser → destination`), — здесь это выход микшера. Звуковой
-/// поток пишет только атомики и только пока кто-то слушает.
-pub struct Tap {
-    on: AtomicBool,
-    ring: [AtomicU32; TAP_LEN],
-    pos: AtomicUsize,
-    /// Сколько раз звуковой поток писал: не растёт — звук не идёт и в кольце старые сэмплы.
-    writes: AtomicU32,
-    rate: AtomicU32,
-}
-
-pub static TAP: Tap = Tap {
-    on: AtomicBool::new(false),
-    ring: [const { AtomicU32::new(0) }; TAP_LEN],
-    pos: AtomicUsize::new(0),
-    writes: AtomicU32::new(0),
-    rate: AtomicU32::new(44_100),
-};
-
-// Слушает только пятно на ПК, на Android его нет.
-#[cfg_attr(target_os = "android", allow(dead_code))]
-impl Tap {
-    pub fn listen(&self, on: bool) {
-        self.on.store(on, Ordering::Relaxed);
-    }
-
-    /// Последние [`TAP_LEN`] кадров: среднее по каналам, как сводит в моно анализатор.
-    fn write(&self, sound: &[f32], channels: usize) {
-        let mut pos = self.pos.load(Ordering::Relaxed);
-        let from = (sound.len() / channels).saturating_sub(TAP_LEN) * channels;
-        for frame in sound[from..].chunks_exact(channels) {
-            let mono = frame.iter().sum::<f32>() / channels as f32;
-            self.ring[pos].store(mono.to_bits(), Ordering::Relaxed);
-            pos = (pos + 1) % TAP_LEN;
-        }
-        self.pos.store(pos, Ordering::Relaxed);
-        self.writes.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// Счётчик записей, последние сэмплы от старых к новым и частота выхода.
-    pub fn snapshot(&self) -> (u32, [f32; TAP_LEN], u32) {
-        let pos = self.pos.load(Ordering::Relaxed);
-        let samples = std::array::from_fn(|i| f32::from_bits(self.ring[(pos + i) % TAP_LEN].load(Ordering::Relaxed)));
-        (self.writes.load(Ordering::Relaxed), samples, self.rate.load(Ordering::Relaxed))
-    }
-}
 
 /// Место под самый большой буфер, который просят звуковые карты: выделять память в их потоке нельзя.
 pub(super) const BUFFER: usize = 1 << 14;
@@ -81,11 +29,12 @@ pub(super) struct Feed {
     mixer: Mixer,
     channels: usize,
     sound: Vec<f32>,
+    meter: Meter,
 }
 
 impl Feed {
-    pub(super) fn new(mixer: Mixer, channels: u16) -> Self {
-        Feed { mixer, channels: usize::from(channels.max(1)), sound: Vec::with_capacity(BUFFER) }
+    pub(super) fn new(mixer: Mixer, channels: u16, rate: u32) -> Self {
+        Feed { mixer, channels: usize::from(channels.max(1)), sound: Vec::with_capacity(BUFFER), meter: Meter::new(rate) }
     }
 
     pub(super) fn fill<T: SizedSample + FromSample<f32>>(&mut self, data: &mut [T]) {
@@ -98,9 +47,7 @@ impl Feed {
         for (to, x) in data.iter_mut().zip(&self.sound) {
             *to = T::from_sample(*x);
         }
-        if TAP.on.load(Ordering::Relaxed) {
-            TAP.write(&self.sound, self.channels);
-        }
+        self.meter.hear(&self.sound, self.channels);
     }
 }
 
@@ -164,7 +111,7 @@ impl Output {
         let cfg = config.config();
         let sample_rate = cfg.sample_rate.0;
         let (entrance, mixer) = mixer(cfg.channels, sample_rate);
-        let out = Feed::new(mixer, cfg.channels);
+        let out = Feed::new(mixer, cfg.channels, sample_rate);
         let broken = Arc::new(AtomicBool::new(false));
         let stream = match config.sample_format() {
             SampleFormat::F32 => build::<f32>(dev, &cfg, out, &broken),
@@ -181,7 +128,7 @@ impl Output {
         }
         .map_err(StreamError::BuildStreamError)?;
         stream.play().map_err(StreamError::PlayStreamError)?;
-        TAP.rate.store(sample_rate, Ordering::Relaxed);
+
         #[cfg(test)]
         let stream = Some(stream);
         Ok(Output { _stream: stream, entrance, sample_rate, broken })

@@ -40,7 +40,7 @@ fn audio_speed() {
             let (entrance, mixer) = deck::mixer(2, RATE);
             let deck = entrance.deck();
             deck.load(Track::new(ready, params.clone(), Duration::ZERO, Arc::default()));
-            let mut feed = Feed::new(mixer, 2);
+            let mut feed = Feed::new(mixer, 2, RATE);
             std::thread::sleep(Duration::from_millis(300));
             let mut data = vec![0i16; 960];
             let started = Instant::now();

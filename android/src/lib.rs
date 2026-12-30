@@ -20,6 +20,7 @@ mod rate;
 mod session;
 mod sys;
 mod vector;
+mod wave_audio;
 mod wave_gl;
 
 use branding::*;
