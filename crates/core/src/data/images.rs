@@ -217,6 +217,57 @@ fn shrink<const C: usize>(mut src: Vec<u8>, (mut w, mut h): (usize, usize), (nw,
     let squeeze = |y: usize, row: &mut [u16]| {
         let line = &src[y * w * C..][..w * C];
         let ptr = line.as_ptr();
+        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+        {
+            use std::arch::aarch64::*;
+            // SAFETY: caller guarantees `p` points to at least 6 bytes for C=3 or 8 bytes for C=4.
+            #[inline(always)]
+            unsafe fn pair64<const C: usize>(p: *const u8) -> u64 {
+                if C == 3 {
+                    let lo = p.cast::<u32>().read_unaligned();
+                    let hi = p.add(4).cast::<u16>().read_unaligned();
+                    let raw = u64::from(lo) | (u64::from(hi) << 32);
+                    let a_rgba = (lo & 0x00FF_FFFF) | 0xFF00_0000;
+                    let b_rgba = (((raw >> 24) as u32) & 0x00FF_FFFF) | 0xFF00_0000;
+                    u64::from(a_rgba) | (u64::from(b_rgba) << 32)
+                } else {
+                    p.cast::<u64>().read_unaligned()
+                }
+            }
+            let mut out_chunks = row.chunks_exact_mut(8);
+            let mut col_pairs = columns.chunks_exact(2);
+            for (o, taps) in (&mut out_chunks).zip(&mut col_pairs) {
+                let (t0, t1) = (taps[0], taps[1]);
+                let (left0, left1) = ((t0 >> 9) as usize, (t1 >> 9) as usize);
+                let (k0, k1) = ((t0 & 0x1ff) as u16, (t1 & 0x1ff) as u16);
+                debug_assert!(left0 + 2 <= w && left1 + 2 <= w);
+                // SAFETY: `neighbours(w, nw)` clamps `left <= w - 2` with `w >= 2`, so both
+                // `[left * C .. (left + 2) * C]` pairs stay in `line`, and `o` has 8 `u16`s.
+                unsafe {
+                    let q0 = pair64::<C>(ptr.add(left0 * C));
+                    let q1 = pair64::<C>(ptr.add(left1 * C));
+                    let a = vmovl_u8(vreinterpret_u8_u64(vcreate_u64((q0 & 0xFFFF_FFFF) | ((q1 & 0xFFFF_FFFF) << 32))));
+                    let b = vmovl_u8(vreinterpret_u8_u64(vcreate_u64((q0 >> 32) | (q1 & 0xFFFF_FFFF_0000_0000))));
+                    let iv = vcombine_u16(vdup_n_u16(256 - k0), vdup_n_u16(256 - k1));
+                    let kv = vcombine_u16(vdup_n_u16(k0), vdup_n_u16(k1));
+                    vst1q_u16(o.as_mut_ptr(), vmlaq_u16(vmulq_u16(a, iv), b, kv));
+                }
+            }
+            if let (Some(&tap), o) = (col_pairs.remainder().first(), out_chunks.into_remainder()) {
+                let left = (tap >> 9) as usize;
+                let k = (tap & 0x1ff) as u16;
+                let inv = 256 - k;
+                debug_assert!(left + 2 <= w && o.len() >= 4);
+                // SAFETY: `left <= w - 2` with `w >= 2`, and `o` holds the remaining 4 `u16`s.
+                unsafe {
+                    let pair = vreinterpret_u8_u64(vcreate_u64(pair64::<C>(ptr.add(left * C))));
+                    let wide = vmovl_u8(pair);
+                    let res = vmla_n_u16(vmul_n_u16(vget_low_u16(wide), inv), vget_high_u16(wide), k);
+                    vst1_u16(o.as_mut_ptr(), res);
+                }
+            }
+        }
+        #[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
         for (o, &tap) in row.chunks_exact_mut(4).zip(&columns) {
             let left = (tap >> 9) as usize;
             let k = (tap & 0x1ff) as u16;
@@ -226,24 +277,6 @@ fn shrink<const C: usize>(mut src: Vec<u8>, (mut w, mut h): (usize, usize), (nw,
             // `[left * C .. (left + 2) * C]` (6 bytes for C=3, 8 bytes for C=4) stays within `line`.
             unsafe {
                 let p = ptr.add(left * C);
-                #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
-                {
-                    use std::arch::aarch64::*;
-                    let pair = if C == 3 {
-                        let lo = p.cast::<u32>().read_unaligned();
-                        let hi = p.add(4).cast::<u16>().read_unaligned();
-                        let raw = u64::from(lo) | (u64::from(hi) << 32);
-                        let a_rgba = (lo & 0x00FF_FFFF) | 0xFF00_0000;
-                        let b_rgba = (((raw >> 24) as u32) & 0x00FF_FFFF) | 0xFF00_0000;
-                        vreinterpret_u8_u64(vcreate_u64(u64::from(a_rgba) | (u64::from(b_rgba) << 32)))
-                    } else {
-                        vld1_u8(p)
-                    };
-                    let wide = vmovl_u8(pair);
-                    let res = vmla_n_u16(vmul_n_u16(vget_low_u16(wide), inv), vget_high_u16(wide), k);
-                    vst1_u16(o.as_mut_ptr(), res);
-                }
-                #[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
                 if C == 3 {
                     o[0] = *p as u16 * inv + *p.add(3) as u16 * k;
                     o[1] = *p.add(1) as u16 * inv + *p.add(4) as u16 * k;

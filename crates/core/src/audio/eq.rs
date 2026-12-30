@@ -77,20 +77,28 @@ struct Biquad {
     a2: f32,
 }
 
+#[derive(Clone, Copy)]
+struct Peak {
+    cos: f32,
+    alpha: f32,
+}
+
+fn peak(freq: f32, rate: f32) -> Peak {
+    let w0 = 2.0 * std::f32::consts::PI * (freq.min(rate * 0.45)) / rate;
+    Peak { cos: w0.cos(), alpha: w0.sin() / (2.0 * 1.4) }
+}
+
 impl Biquad {
     /// Пиковый фильтр по RBJ Audio EQ Cookbook, добротность 1,4 — примерно октава.
-    fn peaking(freq: f32, gain_db: f32, rate: f32) -> Biquad {
+    fn peaking(p: Peak, gain_db: f32) -> Biquad {
         let a = 10f32.powf(gain_db / 40.0);
-        let w0 = 2.0 * std::f32::consts::PI * (freq.min(rate * 0.45)) / rate;
-        let alpha = w0.sin() / (2.0 * 1.4);
-        let cos = w0.cos();
-        let a0 = 1.0 + alpha / a;
+        let a0 = 1.0 + p.alpha / a;
         Biquad {
-            b0: (1.0 + alpha * a) / a0,
-            b1: -2.0 * cos / a0,
-            b2: (1.0 - alpha * a) / a0,
-            a1: -2.0 * cos / a0,
-            a2: (1.0 - alpha / a) / a0,
+            b0: (1.0 + p.alpha * a) / a0,
+            b1: -2.0 * p.cos / a0,
+            b2: (1.0 - p.alpha * a) / a0,
+            a1: -2.0 * p.cos / a0,
+            a2: (1.0 - p.alpha / a) / a0,
         }
     }
 
@@ -219,14 +227,16 @@ impl Ramp {
 /// Одна полоса: усиление в децибелах едет той же рампой 0,3 с, что и предусиление.
 /// Коэффициенты считаются заново от текущего значения рампы, а не подменяются скачком.
 struct Band {
+    peak: Peak,
     gain: Ramp,
     filter: Biquad,
     built: f32,
 }
 
 impl Band {
-    fn new() -> Band {
+    fn new(freq: f32, rate: f32) -> Band {
         Band {
+            peak: peak(freq, rate),
             gain: Ramp::new(0.0),
             filter: Biquad { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0 },
             built: 0.0,
@@ -252,14 +262,15 @@ pub struct Eq {
 
 impl Eq {
     pub fn new(params: Arc<EqParams>, channels: u16, rate: u32) -> Self {
+        let rate = rate.max(8000) as f32;
         let mut eq = Eq {
             params,
             version: 0,
             on: false,
-            rate: rate.max(8000) as f32,
+            rate,
             preamp: Ramp::new(1.0),
             frame: 0,
-            bands: std::array::from_fn(|_| Band::new()),
+            bands: std::array::from_fn(|i| Band::new(FREQS[i], rate)),
             state: vec![[[0.0; 4]; 10]; usize::from(channels.max(1))],
         };
         eq.refresh();
@@ -297,23 +308,21 @@ impl Eq {
     /// Поставить полосы на текущие децибелы. Якорь рампы — этот кадр, поэтому
     /// следующая правка ползунка едет 0,3 с, а не начинается «давним» скачком.
     fn snap_bands(&mut self) {
-        let rate = self.rate;
         for (i, band) in self.bands.iter_mut().enumerate() {
             let gain = f32::from_bits(self.params.gains[i].load(Ordering::Relaxed));
             band.gain = Ramp { from: (Some(self.frame), gain), to: VecDeque::new() };
-            band.filter = Biquad::peaking(FREQS[i], gain, rate);
+            band.filter = Biquad::peaking(band.peak, gain);
             band.built = gain;
         }
     }
 
     fn update_bands(&mut self) {
-        let rate = self.rate;
-        for (i, band) in self.bands.iter_mut().enumerate() {
+        for band in &mut self.bands {
             let gain = band.gain.at(self.frame);
             if (gain - band.built).abs() < 1e-3 {
                 continue;
             }
-            band.filter = Biquad::peaking(FREQS[i], gain, rate);
+            band.filter = Biquad::peaking(band.peak, gain);
             band.built = gain;
         }
     }
@@ -545,7 +554,7 @@ mod tests {
     /// До бита: своя дорога для стерео не должна менять звук.
     #[test]
     fn stereo_filters_give_exactly_what_each_channel_gives_alone() {
-        let filter = Biquad::peaking(600.0, 5.0, 48_000.0);
+        let filter = Biquad::peaking(peak(600.0, 48_000.0), 5.0);
         let mut both: Vec<f32> = (0..2000).map(|n| 0.4 * (n as f32 * 0.13).sin() + 0.1 * (n as f32 * 1.7).cos()).collect();
         let mut alone = both.clone();
         let (mut l, mut r) = ([0.1, -0.2, 0.3, 0.0], [0.0; 4]);

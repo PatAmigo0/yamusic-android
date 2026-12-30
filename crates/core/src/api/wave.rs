@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 
 use super::json::{Json, Reply};
 
-use super::client::{iso_now, lang, now, short, Api};
+use super::client::{iso_now, lang_header, now, short, Api};
 use super::types::{
     hex_color, parse_batch, pic, radio_list, s, str_of, Batch, RadioStation, Res, WaveSession, WaveSettingGroup, WaveSettingOption, WheelItem, WAVE,
 };
@@ -230,13 +230,15 @@ impl Api {
 
     /// Станции, которые «Радио» предлагает пользователю.
     pub fn radio_dashboard(&self) -> Res<Vec<RadioStation>> {
-        let v = self.get("/rotor/stations/dashboard", &[("language", lang().as_str())])?;
+        let lang = lang_header();
+        let v = self.get("/rotor/stations/dashboard", &[("language", lang.to_str().unwrap_or("ru"))])?;
         Ok(v.get("stations").map(radio_list).unwrap_or_default())
     }
 
     /// Все станции радио: жанры с поджанрами, занятия, настроения, эпохи.
     pub fn radio_stations(&self) -> Res<Vec<RadioStation>> {
-        self.get("/rotor/stations/list", &[("language", lang().as_str())]).map(|v| radio_list(v.root()))
+        let lang = lang_header();
+        self.get("/rotor/stations/list", &[("language", lang.to_str().unwrap_or("ru"))]).map(|v| radio_list(v.root()))
     }
 
     /// Доступные группы настроек «Моей волны» с сервера.

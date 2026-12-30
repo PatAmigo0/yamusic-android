@@ -46,16 +46,22 @@ const USER_AGENT: &str = "Yandex-Music-API";
 pub static QUALITY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 
-static LANG: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
+static LANG: std::sync::RwLock<reqwest::header::HeaderValue> =
+    std::sync::RwLock::new(reqwest::header::HeaderValue::from_static("ru"));
 
 /// Язык ответов сервера (названия блоков, описания).
 pub fn set_lang(l: &str) {
-    *LANG.write().unwrap() = l.to_string();
+    let val = if l.is_empty() {
+        reqwest::header::HeaderValue::from_static("ru")
+    } else {
+        reqwest::header::HeaderValue::from_str(l)
+            .unwrap_or_else(|_| reqwest::header::HeaderValue::from_static("ru"))
+    };
+    *LANG.write().unwrap() = val;
 }
 
-pub(super) fn lang() -> String {
-    let l = LANG.read().unwrap();
-    if l.is_empty() { "ru".into() } else { l.clone() }
+pub(super) fn lang_header() -> reqwest::header::HeaderValue {
+    LANG.read().unwrap().clone()
 }
 
 /// Заголовок десктопного клиента для лендингов и блоков.
@@ -99,7 +105,7 @@ pub fn token_allowed(url: &reqwest::Url) -> bool {
         return false;
     }
     let Some(host) = url.host_str() else { return false };
-    ["yandex.net", "yandex.ru"].iter().any(|d| host == *d || host.ends_with(&format!(".{d}")))
+    host == "yandex.net" || host == "yandex.ru" || host.ends_with(".yandex.net") || host.ends_with(".yandex.ru")
 }
 
 /// Адрес, безопасный для открытия в системном браузере (только https с хостом без логина).
@@ -349,6 +355,7 @@ pub struct Api {
     stream_http: Option<Client>,
     timeout: Duration,
     token: String,
+    auth: Option<reqwest::header::HeaderValue>,
     pub(super) replies: Replies,
 }
 
@@ -385,11 +392,20 @@ fn stream_http() -> &'static Client {
 
 impl Api {
     pub fn new(token: &str) -> Self {
+        let token = token.trim().to_string();
+        let auth = (!token.is_empty())
+            .then(|| {
+                let mut v = reqwest::header::HeaderValue::from_str(&format!("OAuth {token}")).ok()?;
+                v.set_sensitive(true);
+                Some(v)
+            })
+            .flatten();
         Api {
             http: http().clone(),
             stream_http: None,
             timeout: API_TIMEOUT,
-            token: token.trim().to_string(),
+            token,
+            auth,
             replies: Replies::Network,
             #[cfg(test)]
             test_base: None,
@@ -432,6 +448,7 @@ impl Api {
             stream_http: Some(Client::builder().no_proxy().timeout(timeout).build().unwrap()),
             timeout: Duration::from_secs(5),
             token: String::new(),
+            auth: None,
             replies: Replies::Network,
         }
     }
@@ -453,24 +470,32 @@ impl Api {
     }
 
     fn req_as(&self, method: Method, path_or_url: &str, client: &str) -> RequestBuilder {
-        let url = if path_or_url.starts_with("https://") || path_or_url.starts_with("http://") {
-            path_or_url.to_string()
+        let joined;
+        let raw = if path_or_url.starts_with("https://") || path_or_url.starts_with("http://") {
+            path_or_url
         } else {
             let base = API_BASE;
             #[cfg(test)]
             let base = self.test_base.as_deref().unwrap_or(base);
-            format!("{base}{path_or_url}")
+            joined = format!("{base}{path_or_url}");
+            &joined
         };
-        let trusted = reqwest::Url::parse(&url).is_ok_and(|u| token_allowed(&u));
-        let mut rb = self
-            .http
-            .request(method, url)
-            .timeout(self.timeout)
-            .header(reqwest::header::USER_AGENT, USER_AGENT)
-            .header("X-Yandex-Music-Client", client)
-            .header("Accept-Language", lang());
-        if trusted && !self.token.is_empty() {
-            rb = rb.header("Authorization", format!("OAuth {}", self.token));
+        let parsed = reqwest::Url::parse(raw).ok();
+        let trusted = parsed.as_ref().is_some_and(token_allowed);
+        let mut rb = match parsed {
+            Some(u) => self.http.request(method, u),
+            None => self.http.request(method, raw),
+        }
+        .timeout(self.timeout)
+        .header(reqwest::header::USER_AGENT, reqwest::header::HeaderValue::from_static(USER_AGENT))
+        .header("X-Yandex-Music-Client", client)
+        .header(reqwest::header::ACCEPT_LANGUAGE, lang_header());
+        if trusted {
+            if let Some(auth) = &self.auth {
+                rb = rb.header(reqwest::header::AUTHORIZATION, auth.clone());
+            } else if !self.token.is_empty() {
+                rb = rb.header(reqwest::header::AUTHORIZATION, format!("OAuth {}", self.token));
+            }
         }
         rb
     }

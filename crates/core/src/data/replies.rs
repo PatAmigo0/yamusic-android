@@ -2,6 +2,8 @@
 
 use super::disk::{file_name, DiskCache};
 use miniz_oxide::deflate::core::{compress, create_comp_flags_from_zip_params, CompressorOxide, TDEFLFlush, TDEFLStatus};
+use miniz_oxide::inflate::core::{decompress, inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF, DecompressorOxide};
+use miniz_oxide::inflate::TINFLStatus;
 use reqwest::blocking::Request;
 use std::sync::{Mutex, OnceLock};
 
@@ -25,6 +27,13 @@ struct Packer {
 }
 
 static PACKERS: Mutex<Vec<Packer>> = Mutex::new(Vec::new());
+static INFLATERS: Mutex<Vec<Box<DecompressorOxide>>> = Mutex::new(Vec::new());
+
+#[cold]
+#[inline(never)]
+fn new_inflater() -> Box<DecompressorOxide> {
+    Box::default()
+}
 
 #[cold]
 #[inline(never)]
@@ -75,8 +84,6 @@ fn with_packed<R>(mut input: &[u8], f: impl FnOnce(&[u8]) -> R) -> Option<R> {
 }
 
 fn unpack(packed: &[u8]) -> Option<Vec<u8>> {
-    use miniz_oxide::inflate::core::{decompress, inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF, DecompressorOxide};
-    use miniz_oxide::inflate::TINFLStatus;
     let Some(rest) = packed.strip_prefix(&MAGIC) else {
         // Сырой поток deflate без заголовка длины.
         return miniz_oxide::inflate::decompress_to_vec_with_limit(packed, MAX_UNPACKED).ok();
@@ -87,8 +94,13 @@ fn unpack(packed: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let mut out = vec![0u8; len];
-    let mut state = Box::<DecompressorOxide>::default();
+    let mut state = INFLATERS.lock().unwrap().pop().unwrap_or_else(new_inflater);
+    state.init();
     let (status, _, written) = decompress(&mut state, payload, &mut out, 0, TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+    let mut pool = INFLATERS.lock().unwrap();
+    if pool.len() < POOL_LIMIT {
+        pool.push(state);
+    }
     (status == TINFLStatus::Done && written == len).then_some(out)
 }
 
@@ -100,6 +112,7 @@ fn cache() -> &'static DiskCache {
 /// Забыть всё сохранённое: при выходе из аккаунта.
 pub fn clear() {
     PACKERS.lock().unwrap().clear();
+    INFLATERS.lock().unwrap().clear();
     cache().clear();
 }
 
