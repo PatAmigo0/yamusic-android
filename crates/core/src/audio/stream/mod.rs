@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use reqwest::blocking::Response;
 
 use meter::Meter;
-pub(crate) use range::Segment;
+pub(crate) use range::{is_same_version, strong_etag, Segment};
 
 /// Сколько раз подряд переподключаться, если байты после этого так и не пошли: вместе с паузами
 /// около десяти минут. Всё это время скачанное остаётся на месте.
@@ -144,8 +144,7 @@ impl Buf {
     {
         let buf = Arc::new(Buf::new().map_err(|e| format!("временный файл: {e}"))?);
         let mut segment = Segment::from_response(&resp, 0, None)?;
-        let mut etag = resp.headers().get(reqwest::header::ETAG)
-            .filter(|v| v.as_bytes().starts_with(b"\"")).cloned();
+        let mut etag = strong_etag(&resp);
         buf.state.lock().unwrap().len = segment.total;
         {
             let mut live = LIVE.lock().unwrap();
@@ -196,12 +195,11 @@ impl Buf {
                             let next = reopen(from)?;
                             let mut part = Segment::from_response(&next, from, segment.total)?;
                             if segment.total.zip(part.total).is_some_and(|(a, b)| a != b)
-                                || etag.as_ref().is_some_and(|tag| next.headers().get(reqwest::header::ETAG) != Some(tag)) {
+                                || !is_same_version(etag.as_ref(), &next) {
                                 return Err("версия файла изменилась".into());
                             }
                             if etag.is_none() {
-                                etag = next.headers().get(reqwest::header::ETAG)
-                                    .filter(|v| v.as_bytes().starts_with(b"\"")).cloned();
+                                etag = strong_etag(&next);
                             }
                             part.total = part.total.or(segment.total);
                             Ok((next, part))

@@ -1,6 +1,17 @@
-//! Какую часть файла прислал сервер. Нужно и плееру, и скачиванию.
+//! Какую часть файла прислал сервер и какой версии. Нужно и плееру, и скачиванию.
 
 use reqwest::blocking::Response;
+use reqwest::header::{HeaderValue, ETAG};
+
+/// Метка версии файла. Слабая (`W/`) не обещает тех же байтов.
+pub(crate) fn strong_etag(resp: &Response) -> Option<HeaderValue> {
+    resp.headers().get(ETAG).filter(|v| v.as_bytes().starts_with(b"\"")).cloned()
+}
+
+/// Тот ли это файл, начало которого пришло с меткой `known`. Без метки сказать нечего.
+pub(crate) fn is_same_version(known: Option<&HeaderValue>, resp: &Response) -> bool {
+    known.is_none_or(|tag| resp.headers().get(ETAG) == Some(tag))
+}
 
 pub(crate) struct Segment {
     pub(crate) total: Option<u64>,

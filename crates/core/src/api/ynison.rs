@@ -79,17 +79,25 @@ pub struct Device {
     pub active: bool,
 }
 
+/// Второе имя этого же устройства для коротких соединений: списка, перевода и вопроса, что играет.
+const CONTROLLER: &str = "-ctl";
+
+pub(crate) fn controller_id(device_id: &str) -> String {
+    format!("{device_id}{CONTROLLER}")
+}
+
 /// Список других доступных устройств воспроизведения в аккаунте.
 pub fn devices(token: &str, my_id: &str) -> Res<Vec<Device>> {
-    let ctl = format!("{my_id}-ctl");
+    let ctl = controller_id(my_id);
     let (mut ws, state) = connect_with(token, &ctl, None, true)?;
     let _ = ws.close(None);
     Ok(parse_devices(&state, my_id))
 }
 
-/// Перевести активное воспроизведение на устройство `target_id`.
+/// Перевести активное воспроизведение на устройство `target_id`. `now` уходит перед переводом тем
+/// же соединением: порядок между двумя сокетами сервер не обещает.
 pub fn transfer(token: &str, my_id: &str, target_id: &str, now: Option<Now>) -> Res<()> {
-    let ctl = format!("{my_id}-ctl");
+    let ctl = controller_id(my_id);
     let (mut ws, state) = connect_with(token, &ctl, None, true)?;
     let mut ts = session::now_ms().max(session::server_floor(&state).saturating_add(1));
     let active = state["active_device_id_optional"].as_str().unwrap_or_default();

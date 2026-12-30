@@ -100,6 +100,21 @@ fn ignores_echoes_duplicates_and_late_events() {
 }
 
 #[test]
+fn own_snapshot_before_a_transfer_is_not_a_command() {
+    let mut pending = Pending::default();
+    pending.push(Update::Queue(queue()));
+    let mut versions = Versions::default();
+    let mut from = |device: &str, time: &str| {
+        let mut state = pending.player_request(device, 20, true).unwrap()["update_player_state"].take();
+        state["active_device_id_optional"] = json!("pc");
+        state["timestamp_ms"] = json!(time);
+        versions.observe(&state, "pc", false)
+    };
+    assert!(from("pc-ctl", "100").is_empty(), "плеер перемотал бы сам себя");
+    assert!(matches!(from("tv-ctl", "101").as_slice(), [Event::Player(_, Change::Both)]));
+}
+
+#[test]
 fn stale_local_updates_cannot_overwrite_phone_after_disconnect() {
     let (mut session, updates, events) = Session::channel();
     let mut worker = Worker::new("pc".into(), events, updates, 0.5, 50);

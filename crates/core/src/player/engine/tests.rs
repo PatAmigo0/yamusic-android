@@ -162,6 +162,56 @@ fn lost_network_keeps_the_track_and_tries_again() {
 }
 
 #[test]
+fn a_refusing_server_does_not_burn_the_queue() {
+    for refusal in ["HTTP 503 Service Unavailable", "HTTP 429 Too Many Requests: ", "HTTP 502 Bad Gateway: ; download-info: HTTP 502"] {
+        let mut e = engine_with(&[1, 2]);
+        e.on_load_error(refusal.into());
+        assert_eq!((e.q.current.as_ref().unwrap().id.as_str(), e.errors_in_row), ("1", 0), "{refusal}");
+        assert!(e.sh().loading && e.load_retry.due().is_some() && !e.paused);
+        assert_eq!(e.sh().error.as_ref().unwrap().0, "Трек ждёт: сервер сейчас не отвечает");
+        // Отказывает только этот трек: минуту спустя играет следующий.
+        for _ in 1..5 {
+            e.on_load_error(refusal.into());
+        }
+        assert_eq!((e.q.current.as_ref().unwrap().id.as_str(), e.errors_in_row), ("1", 0));
+        e.on_load_error(refusal.into());
+        assert_eq!((e.q.current.as_ref().unwrap().id.as_str(), e.errors_in_row), ("2", 1));
+    }
+}
+
+#[test]
+fn leafing_through_a_stalled_network_keeps_two_loaders() {
+    let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let mut e = Engine::new(tx, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
+    e.api = Some(Api::local_server(format!("http://{}", server.local_addr().unwrap())));
+    e.paused = false;
+    for id in 1..=10 {
+        e.q.current = engine_with(&[id]).q.current;
+        // Каждый трек успели послушать: иначе загрузка и так подождала бы.
+        e.started_at = None;
+        e.start_current();
+        // Двое первых уже качают, остальные застают оба места занятыми.
+        while id <= 2 && e.loaders.state().1.is_some() {
+            thread::yield_now();
+        }
+    }
+    let last = e.gen;
+    assert_eq!(e.loaders.state(), (2, Some(last)));
+    // Сервер ответил, хоть и отказом: свободный поток берёт последний трек, а не третий.
+    drop(server);
+    let mut heard: Vec<_> = (0..3).map(|_| rx.recv_timeout(Duration::from_secs(10)).unwrap())
+        .map(|msg| if let Msg::Audio { gen, .. } = msg { gen } else { 0 }).collect();
+    heard.sort_unstable();
+    assert_eq!(heard, [last - 9, last - 8, last]);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while e.loaders.state() != (0, None) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(e.loaders.state(), (0, None), "потоки ушли");
+}
+
+#[test]
 fn superseded_prefetch_starts_a_new_worker() {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
@@ -666,7 +716,7 @@ fn wave_drops_list_repeat_and_keeps_track_repeat() {
 #[ignore]
 fn stream_and_decode() {
     let api = Api::new("");
-    let link = api.stream_url("57703", 0).expect("stream url");
+    let link = api.stream_url("57703", 0, &|| false).expect("stream url");
     let bytes = api.fetch_bytes(&link.url).expect("download");
     assert!(bytes.len() > 50_000);
     let dec = Decoded::open(Cursor::new(bytes)).expect("decode");

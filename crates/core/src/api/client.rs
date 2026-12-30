@@ -1,6 +1,6 @@
 //! HTTP-клиент API Яндекс Музыки: заголовки, подписи запросов, потоки скачивания.
 
-use crate::audio::stream::Segment;
+use crate::audio::stream::{is_same_version, strong_etag, Segment};
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
 use md5::{Digest, Md5};
@@ -33,7 +33,7 @@ pub const ANDROID_CLIENT: &str = "YandexMusicAndroid/24023621";
 /// Версия десктопного клиента, если официальное приложение не установлено.
 const DESKTOP_VERSION_FALLBACK: &str = "5.126.1";
 
-/// Ошибка `download_to`, когда загрузку остановили.
+/// Ошибка `download_to` и ссылок на трек, когда загрузку остановили.
 pub const STOPPED: &str = "остановлено";
 const API_TIMEOUT: Duration = Duration::from_secs(120);
 const STREAM_TIMEOUT: Duration = Duration::from_secs(30);
@@ -335,6 +335,16 @@ impl Optional {
 pub struct Partial {
     have: u64,
     total: Option<u64>,
+    /// Версия файла: у новой размер бывает тот же.
+    etag: Option<reqwest::header::HeaderValue>,
+}
+
+/// Между запросами ссылки: нужна ли она ещё.
+fn check_stop(is_stopped: &dyn Fn() -> bool) -> Res<()> {
+    if is_stopped() {
+        return Err(STOPPED.into());
+    }
+    Ok(())
 }
 
 /// Откуда берутся ответы.
@@ -634,7 +644,8 @@ impl Api {
     // ---------- аудио ----------
 
     /// Что играть и его формат («FLAC», «MP3 320»). При «Превосходном» качестве — lossless.
-    pub(crate) fn stream_url(&self, track_id: &str, quality: u8) -> Res<StreamUrl> {
+    /// `is_stopped` проверяется перед каждым следующим запросом.
+    pub(crate) fn stream_url(&self, track_id: &str, quality: u8, is_stopped: &dyn Fn() -> bool) -> Res<StreamUrl> {
         if quality == 0 {
             match self.file_info(track_id, "lossless", "flac-mp4,flac") {
                 Ok(FileInfo { codec, url, .. }) if codec.starts_with("flac") => {
@@ -646,12 +657,13 @@ impl Api {
                 Err(e) => crate::config::log(format!("flac {track_id}: {e}")),
             }
         }
-        self.mp3_url(track_id, quality)
+        check_stop(is_stopped)?;
+        self.mp3_url(track_id, quality, is_stopped)
     }
 
     /// Прямая ссылка на mp3 и его формат («MP3 320»). Get-file-info отвечает одним запросом и даёт
     /// ближний сервер, download-info нужен, когда он отказал.
-    pub(crate) fn mp3_url(&self, track_id: &str, quality: u8) -> Res<StreamUrl> {
+    pub(crate) fn mp3_url(&self, track_id: &str, quality: u8, is_stopped: &dyn Fn() -> bool) -> Res<StreamUrl> {
         let name = match quality {
             1 => "nq",
             2 => "lq",
@@ -664,7 +676,14 @@ impl Api {
             }
             // Сервер тот же: без сети и без входа он откажет и во второй раз.
             Err(e) if is_network_error(&e) || is_auth_error(&e) => Err(e),
-            Err(e1) => self.stream_url_legacy(track_id, quality).map_err(|e2| format!("get-file-info: {e1}; download-info: {e2}")),
+            Err(e1) => {
+                check_stop(is_stopped)?;
+                self.stream_url_legacy(track_id, quality, is_stopped).map_err(|e2| {
+                    // Временный отказ узнают по началу строки.
+                    let of = if is_temporary(&e1) && is_temporary(&e2) { "" } else { "get-file-info: " };
+                    format!("{of}{e1}; download-info: {e2}")
+                })
+            }
         }
     }
 
@@ -695,13 +714,14 @@ impl Api {
         Ok(codec.starts_with("flac").then_some(url))
     }
 
-    fn stream_url_legacy(&self, track_id: &str, quality: u8) -> Res<StreamUrl> {
+    fn stream_url_legacy(&self, track_id: &str, quality: u8, is_stopped: &dyn Fn() -> bool) -> Res<StreamUrl> {
         let v = self.get(&format!("/tracks/{track_id}/download-info"), &[])?;
         let arr = v.as_array().ok_or("пустой download-info")?;
         let pick = pick_variant(arr, quality).ok_or("нет вариантов загрузки")?;
         let key = variant_key(pick);
         let format = named_format(&key.codec.to_uppercase(), key.bitrate);
         let info_url = pick.get("downloadInfoUrl").and_then(|u| u.as_str()).ok_or("нет downloadInfoUrl")?;
+        check_stop(is_stopped)?;
         Ok(StreamUrl { url: self.mp3_from_info(info_url)?, format, again: Again::Variant(key) })
     }
 
@@ -712,7 +732,7 @@ impl Api {
         }
         let (status, xml) = self.send_text(self.req(Method::GET, info_url))?;
         if !status.is_success() {
-            return Err(format!("download-info HTTP {status}"));
+            return Err(format!("HTTP {status}: download-info"));
         }
         direct_mp3(&xml)
     }
@@ -763,13 +783,18 @@ impl Api {
             resp => resp?,
         };
         // По новой ссылке лежит другой файл, или прислали не ту часть: склеивать их нельзя.
-        let fits = |r: &reqwest::blocking::Response| Segment::from_response(r, part.have, part.total).is_ok_and(|s| s.total == part.total);
+        let fits = |r: &reqwest::blocking::Response| {
+            is_same_version(part.etag.as_ref(), r) && Segment::from_response(r, part.have, part.total).is_ok_and(|s| s.total == part.total)
+        };
         if part.have > 0 && !fits(&resp) {
             resp = self.open_from(url, 0)?;
             *part = Partial::default();
         }
         if part.have == 0 {
             part.total = resp.content_length();
+        }
+        if part.etag.is_none() {
+            part.etag = strong_etag(&resp);
         }
         let mut file = std::fs::File::options().write(true).create(true).truncate(false).open(path).map_err(|e| format!("файл: {e}"))?;
         // Оборвавшаяся запись могла оставить лишнее после последнего учтённого байта.
@@ -1028,6 +1053,53 @@ mod tests {
             assert_eq!(asked.join().unwrap(), ["", "bytes=3-", ""][..count]);
         }
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_new_version_of_the_same_size_is_downloaded_from_the_start() {
+        let reply = |status: &str, tag: &str, extra: &str, body: &str, len: usize| {
+            format!("HTTP/1.1 {status}\r\n{tag}{extra}Content-Length: {len}\r\nConnection: close\r\n\r\n{body}")
+        };
+        let range = "Content-Range: bytes 3-5/6\r\n";
+        let path = std::env::temp_dir().join(format!("yamusic-etag-{}", std::process::id()));
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        // Слабая метка те же байты не обещает, и по ней версии не сверяют.
+        for (first, second, is_same) in [
+            ("ETag: \"a\"\r\n", "ETag: \"a\"\r\n", true),
+            ("ETag: \"a\"\r\n", "ETag: \"b\"\r\n", false),
+            ("ETag: \"a\"\r\n", "", false),
+            ("ETag: W/\"a\"\r\n", "ETag: W/\"b\"\r\n", true),
+        ] {
+            let mut replies = vec![reply("200 OK", first, "", "abc", 6), reply("206 Partial Content", second, range, "def", 3)];
+            if !is_same {
+                replies.push(reply("200 OK", second, "", "other!", 6));
+            }
+            let (base, asked) = serve(replies);
+            let (api, mut part) = (Api::local_server(base.clone()), Partial::default());
+            assert!(api.download_to(&base, &path, &mut part, &stop).is_err());
+            assert_eq!(api.download_to(&base, &path, &mut part, &stop).unwrap(), 6);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), if is_same { "abcdef" } else { "other!" }, "{first}{second}");
+            asked.join().unwrap();
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn two_temporary_refusals_of_a_link_stay_temporary() {
+        let refuse = |status: &str| format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        for (first, second, is_passing) in [
+            ("503 Service Unavailable", "429 Too Many Requests", true),
+            ("503 Service Unavailable", "404 Not Found", false),
+        ] {
+            let (base, asked) = serve(vec![refuse(first), refuse(second)]);
+            let err = Api::local_server(base).mp3_url("7", 0, &|| false).err().unwrap();
+            assert_eq!(is_temporary(&err), is_passing, "{err}");
+            asked.join().unwrap();
+        }
+        let (base, asked) = serve(vec![refuse("503 Service Unavailable")]);
+        // Трек пролистали, пока ждали первый ответ: второго запроса уже нет.
+        assert_eq!(Api::local_server(base).mp3_url("7", 0, &|| true).err().as_deref(), Some(STOPPED));
+        asked.join().unwrap();
     }
 
     #[test]

@@ -172,6 +172,18 @@ impl Engine {
         }
     }
 
+    /// Что получит другое устройство. `None`: пока здесь выполняют чужую команду, на сервере новее.
+    pub(super) fn transfer_snapshot(&self) -> Option<Now> {
+        if self.ynison.remote_pending {
+            return None;
+        }
+        let mut now = self.ynison_now()?;
+        // Без сессии музыка на паузе давно, и выбор устройства её включает. Трек, который ещё
+        // грузится, паузой не считается.
+        now.playback.paused = self.ynison.session.is_some() && self.paused;
+        Some(now)
+    }
+
     pub(super) fn transfer_device(&mut self, target: Option<String>, done: Done) {
         if self.ynison.transfer.busy {
             if let Some((_, forgotten)) = self.ynison.transfer.next.replace((target, done)) {
@@ -184,15 +196,12 @@ impl Engine {
             return;
         };
         if let Some(target_id) = target {
-            let now = if self.ynison.session.is_some() {
-                self.publish_status();
-                None
-            } else {
-                self.ynison_now().map(|mut n| {
-                    n.playback.paused = false;
-                    n
-                })
-            };
+            let now = self.transfer_snapshot();
+            if self.ynison.session.is_some() {
+                self.remember_place();
+                self.ynison.seek_due = None;
+                self.ynison.published = Some(Instant::now());
+            }
             self.ynison.transfer.busy = true;
             let (tx, auth_gen) = (self.tx.clone(), self.auth_gen);
             std::thread::spawn(move || {
@@ -208,7 +217,7 @@ impl Engine {
         }
         let (tx, auth_gen, request) = (self.tx.clone(), self.auth_gen, self.ynison.remote_request);
         std::thread::spawn(move || {
-            let ctl = format!("{}-ctl", crate::api::ynison::device_id());
+            let ctl = crate::api::ynison::controller_id(&crate::api::ynison::device_id());
             let res = crate::api::ynison::playing(api.token(), &ctl).and_then(|p| resolve_playing(&api, p));
             let _ = tx.send(Msg::Claimed { auth_gen, request, res, done });
         });

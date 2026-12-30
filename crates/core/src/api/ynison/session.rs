@@ -19,7 +19,7 @@ use crate::config::log;
 use bell::{Bell, Sleeper};
 use clock::uptime;
 
-use super::{connect, device_id, num, parse, player_request, request, send_json, version, Now, Playback, Playing, Res, Socket};
+use super::{connect, device_id, num, parse, player_request, request, send_json, version, Now, Playback, Playing, Res, Socket, CONTROLLER};
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
@@ -165,6 +165,11 @@ fn foreign(version: &Value, id: &str) -> bool {
     version["device_id"].as_str().is_some_and(|v| !v.is_empty() && v != id)
 }
 
+/// Снимок перед переводом музыки наш же плеер и прислал: выполнять его как чужую команду нельзя.
+fn from_own_controller(version: &Value, id: &str) -> bool {
+    version["device_id"].as_str().and_then(|v| v.strip_suffix(CONTROLLER)) == Some(id)
+}
+
 impl Versions {
     /// Версии сравниваем на равенство, порядок определяем по времени ответа.
     fn observe(&mut self, state: &Value, id: &str, initial: bool) -> Vec<Event> {
@@ -177,8 +182,9 @@ impl Versions {
         let player = &state["player_state"];
         let status = &player["status"]["version"];
         let queue = &player["player_queue"]["version"];
-        let change_status = foreign(status, id) && status != &self.status;
-        let change_queue = foreign(queue, id) && queue != &self.queue;
+        let is_command = |version: &Value| foreign(version, id) && !from_own_controller(version, id);
+        let change_status = is_command(status) && status != &self.status;
+        let change_queue = is_command(queue) && queue != &self.queue;
         if !status.is_null() {
             self.status = status.clone();
         }

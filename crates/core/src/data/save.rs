@@ -150,7 +150,8 @@ pub fn save_track(api: &Api, dir: &std::path::Path, t: &Track, naming: Naming, f
                 }
             }
             // Без «Скачивать в FLAC» файл — mp3, даже если плеер играет lossless.
-            api.mp3_url(&t.id, crate::api::QUALITY.load(std::sync::atomic::Ordering::Relaxed)).map(|link| link.url)
+            let quality = crate::api::QUALITY.load(Ordering::Relaxed);
+            api.mp3_url(&t.id, quality, &|| stop.load(Ordering::Relaxed)).map(|link| link.url)
         };
         match url().and_then(|u| api.download_to(&u, &part, &mut partial, stop)) {
             Ok(n) if n > 0 => {

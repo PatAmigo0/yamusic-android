@@ -1,5 +1,6 @@
 //! Загрузка треков: скачивание, префетч следующего и запуск загруженного.
 
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -57,6 +58,66 @@ impl Cancel {
     }
 }
 
+/// Загрузка текущего трека: что скачать и для какого поколения.
+struct Load {
+    gen: u64,
+    api: Api,
+    track: Track,
+    quality: u8,
+    cancel: Cancel,
+}
+
+#[derive(Default)]
+struct Slots {
+    running: usize,
+    /// Новая просьба вытесняет прежнюю: пролистанный трек никто не ждёт.
+    waiting: Option<Load>,
+}
+
+/// Потоки загрузки текущего трека. Запрос ссылки не прервать, и без предела каждое «Дальше» на
+/// медленной сети оставляло бы за собой поток с соединением.
+#[derive(Clone, Default)]
+pub(super) struct Loaders(Arc<Mutex<Slots>>);
+
+impl Loaders {
+    fn start(&self, load: Load, tx: &Sender<Msg>) {
+        {
+            let mut slots = self.0.lock().unwrap();
+            slots.waiting = Some(load);
+            if slots.running >= LOADERS {
+                return;
+            }
+            slots.running += 1;
+        }
+        let (loaders, tx) = (self.clone(), tx.clone());
+        thread::spawn(move || {
+            while let Some(Load { gen, api, track, quality, cancel }) = loaders.next() {
+                let res = load_track(&api, &track, quality, &cancel);
+                let _ = tx.send(Msg::Audio { gen, res });
+            }
+        });
+    }
+
+    /// Следующая загрузка для освободившегося потока; `None`: поток уходит, и место уже свободно.
+    fn next(&self) -> Option<Load> {
+        let mut slots = self.0.lock().unwrap();
+        let load = slots.waiting.take().filter(|load| !load.cancel.is_cancelled());
+        if load.is_none() {
+            slots.running -= 1;
+        }
+        load
+    }
+
+    #[cfg(test)]
+    pub(super) fn state(&self) -> (usize, Option<u64>) {
+        let slots = self.0.lock().unwrap();
+        (slots.running, slots.waiting.as_ref().map(|load| load.gen))
+    }
+}
+
+/// Сколько загрузок текущего трека идёт разом. Вторая не даёт новому треку ждать, пока ответят на
+/// запрос отменённого.
+const LOADERS: usize = 2;
 /// Как часто проверять, не стала ли сеть лимитной.
 const METERED_EVERY: Duration = Duration::from_secs(5);
 /// Треки, сменившиеся быстрее, пролистывают, а не слушают.
@@ -65,6 +126,8 @@ const LEAFING: Duration = Duration::from_millis(250);
 pub(super) const NETWORK: &str = "сеть:";
 /// Сколько раз пробовать снова: вместе с паузами около десяти минут.
 const NETWORK_TRIES: u32 = 24;
+/// То же, когда сеть есть, а сервер отказывает: около минуты. Дальше виноват уже сам трек.
+const SERVER_TRIES: u32 = 5;
 /// Ошибку моложе этого экран мог ещё не показать.
 const ERROR_FRESH: Duration = Duration::from_secs(5);
 
@@ -87,7 +150,7 @@ pub(super) fn load_track(api: &Api, t: &Track, quality: u8, cancel: &Cancel) -> 
     if cancel.is_cancelled() {
         return Err("отменено".into());
     }
-    let link = api.stream_url(&t.id, quality)?;
+    let link = api.stream_url(&t.id, quality, &|| cancel.is_cancelled())?;
     if !link.expects_flac() {
         return open_track(api, t, link, cancel);
     }
@@ -96,7 +159,7 @@ pub(super) fn load_track(api: &Api, t: &Track, quality: u8, cancel: &Cancel) -> 
             return Err(e);
         }
         log(format!("трек {}: FLAC не открылся ({e}), играет mp3", t.id));
-        open_track(api, t, api.mp3_url(&t.id, quality)?, cancel)
+        open_track(api, t, api.mp3_url(&t.id, quality, &|| cancel.is_cancelled())?, cancel)
     })
 }
 
@@ -174,13 +237,8 @@ impl Engine {
         self.cancel_load();
         let cancel = Cancel::default();
         self.load_cancel = Some(cancel.clone());
-        let gen = self.gen;
-        let tx = self.tx.clone();
         let quality = adaptive::resolve(crate::api::QUALITY.load(std::sync::atomic::Ordering::Relaxed));
-        thread::spawn(move || {
-            let res = load_track(&api, &t, quality, &cancel);
-            let _ = tx.send(Msg::Audio { gen, res });
-        });
+        self.loaders.start(Load { gen: self.gen, api, track: t, quality, cancel }, &self.tx);
     }
 
     /// Забыть заранее взятый трек вместе с начатой загрузкой: очереди больше нет.
@@ -340,13 +398,20 @@ impl Engine {
         self.prefetch_next();
     }
 
-    /// Сети нет: трек остаётся текущим и загрузится, когда она вернётся. `false`: ждём уже слишком долго.
-    fn wait_for_network(&mut self) -> bool {
-        if self.load_retry.tries() >= NETWORK_TRIES || self.q.current.is_none() {
+    /// Сеть или сервер сейчас не отвечают: трек остаётся текущим и загрузится, когда они вернутся.
+    /// `false`: ждём уже слишком долго.
+    fn wait_for_network(&mut self, e: &str) -> bool {
+        let is_offline = e.contains(NETWORK);
+        let tries = if is_offline { NETWORK_TRIES } else { SERVER_TRIES };
+        if self.load_retry.tries() >= tries || self.q.current.is_none() {
             return false;
         }
         if self.load_retry.tries() == 0 {
-            self.error("Нет сети. Музыка продолжится, когда она появится");
+            if is_offline {
+                self.error("Нет сети. Музыка продолжится, когда она появится");
+            } else {
+                self.error(format!("Трек ждёт: {}", crate::api::for_screen(e)));
+            }
         }
         self.stop_audio();
         // Ждать можно и десять минут: открытый выход всё это время будил бы процессор.
@@ -406,13 +471,14 @@ impl Engine {
             self.fail_auth(e);
             return;
         }
-        if e.contains(NETWORK) {
-            if self.wait_for_network() {
-                log(format!("трек ждёт сеть: {e}"));
-            } else {
-                self.error("Сети всё нет. Музыка на паузе");
-                self.give_up();
-            }
+        let is_offline = e.contains(NETWORK);
+        if (is_offline || crate::api::is_temporary(&e)) && self.wait_for_network(&e) {
+            log(format!("трек ждёт сеть: {e}"));
+            return;
+        }
+        if is_offline {
+            self.error("Сети всё нет. Музыка на паузе");
+            self.give_up();
             return;
         }
         self.errors_in_row += 1;

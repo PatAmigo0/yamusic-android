@@ -111,9 +111,7 @@ fn layout(moov: &[u8]) -> Res<Layout> {
         }
         b = &b[4 + len..];
     }
-    if blocks.first().map(|(t, _)| *t) != Some(0) {
-        return Err("в dfLa нет STREAMINFO".into());
-    }
+    check_streaminfo(&blocks)?;
 
     let stsz = child(stbl, b"stsz")?;
     let (fixed, count) = (be32(stsz, 4)?, be32(stsz, 8)? as usize);
@@ -152,6 +150,15 @@ fn layout(moov: &[u8]) -> Res<Layout> {
 
 fn has_flac(stbl: &[u8]) -> bool {
     child(stbl, b"stsd").ok().and_then(|s| s.get(8..)).is_some_and(|e| child(e, b"fLaC").is_ok())
+}
+
+/// STREAMINFO во FLAC ровно один, первым блоком и всегда 34 байта: другой файл чужой плеер не откроет.
+fn check_streaminfo(blocks: &[Block]) -> Res<()> {
+    let is_info = |(kind, _): &&Block| *kind == 0;
+    match blocks.first() {
+        Some((0, body)) if body.len() == 34 && blocks.iter().filter(is_info).count() == 1 => Ok(()),
+        _ => Err("во FLAC нет верного STREAMINFO".into()),
+    }
 }
 
 fn write_blocks(blocks: &[Block], out: &mut impl Write) -> Res<()> {
@@ -220,9 +227,7 @@ pub fn retag(src: &Path, dst: &Path, extra: Vec<Block>) -> Res<()> {
             break;
         }
     }
-    if blocks.first().map(|(t, _)| *t) != Some(0) {
-        return Err("во FLAC нет STREAMINFO".into());
-    }
+    check_streaminfo(&blocks)?;
     blocks.extend(extra);
     let mut out = std::io::BufWriter::new(File::create(dst).map_err(|e| e.to_string())?);
     write_blocks(&blocks, &mut out)?;
@@ -286,6 +291,28 @@ mod tests {
         want.extend_from_slice(b"\x84\x00\x00\x04tags");
         want.extend_from_slice(b"AAABBC");
         assert_eq!(out, want);
+    }
+
+    #[test]
+    fn retag_refuses_a_file_without_exactly_one_streaminfo() {
+        let dir = std::env::temp_dir().join(format!("yamusic-flac-info-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (src, dst) = (dir.join("in.flac"), dir.join("out.flac"));
+        let tried = |blocks: &[(u8, usize)]| {
+            let mut raw = b"fLaC".to_vec();
+            for (i, &(kind, len)) in blocks.iter().enumerate() {
+                let last = if i + 1 == blocks.len() { 0x80 } else { 0 };
+                raw.extend_from_slice(&[last | kind, 0, 0, len as u8]);
+                raw.resize(raw.len() + len, 9);
+            }
+            std::fs::write(&src, &raw).unwrap();
+            retag(&src, &dst, vec![]).is_ok()
+        };
+        assert!(tried(&[(0, 34), (3, 18)]));
+        assert!(!tried(&[(0, 34), (0, 34)]), "второй STREAMINFO");
+        assert!(!tried(&[(3, 18), (0, 34)]), "STREAMINFO не первый");
+        assert!(!tried(&[(0, 33)]), "длина не та");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

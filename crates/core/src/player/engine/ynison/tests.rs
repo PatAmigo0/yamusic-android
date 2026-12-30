@@ -306,6 +306,25 @@ fn remote_pause_and_handoff_do_not_echo_or_write_on_leave() {
 }
 
 #[test]
+fn another_device_gets_the_place_heard_here_right_now() {
+    let mut e = engine();
+    let (session, updates, _events) = Session::channel();
+    e.q.current = Some(track(1));
+    e.loaded = true;
+    e.held_pos = Some(47.0);
+    e.paused = false;
+    let place = |e: &Engine| e.transfer_snapshot().map(|now| (now.playback.progress_ms, now.playback.paused));
+    assert_eq!(place(&e), Some((47_000, false)));
+    e.ynison.session = Some(session);
+    assert_eq!(place(&e), Some((47_000, false)));
+    e.paused = true;
+    assert_eq!(place(&e), Some((47_000, true)), "на паузе музыка и там стоит");
+    e.ynison.remote_pending = true;
+    assert!(e.transfer_snapshot().is_none(), "на сервере новее, чем здесь");
+    assert!(updates.try_recv().is_err(), "снимок уходит одним соединением с переводом");
+}
+
+#[test]
 fn queue_edits_keep_the_position_of_the_same_occurrence() {
     let mut e = engine();
     e.cmd(Cmd::PlayList { source: source(), tracks: vec![track(1), track(2), track(1)], start: 0, after: After::Loop });

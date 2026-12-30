@@ -130,6 +130,7 @@ pub(super) struct Engine {
     prefetching: Option<PrefetchKey>,
     prefetch_request: u64,
     load_cancel: Option<loading::Cancel>,
+    loaders: loading::Loaders,
     prefetch_cancel: Option<loading::Cancel>,
     /// Следующий трек не загрузился: когда пробовать снова и какая это попытка.
     prefetch_failed: Option<(PrefetchKey, Instant, u32)>,
@@ -201,6 +202,7 @@ impl Engine {
             prefetching: None,
             prefetch_request: 0,
             load_cancel: None,
+            loaders: Default::default(),
             prefetch_cancel: None,
             prefetch_failed: None,
             errors_in_row: 0,
