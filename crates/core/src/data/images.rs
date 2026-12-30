@@ -272,6 +272,34 @@ impl<const C: usize> Columns<C> {
     }
 }
 
+/// Точки между двумя сжатыми строками, `k` из 256 приходится на нижнюю.
+fn blend_rows(top: &[u16], bottom: &[u16], k: u32, out: &mut [u8]) {
+    assert!(k <= 256 && top.len() == out.len() && bottom.len() == out.len());
+    let (a, b) = (256 - k, k);
+    #[cfg(target_arch = "aarch64")]
+    let done = {
+        use std::arch::aarch64::*;
+        let (tops, _) = top.as_chunks::<8>();
+        let (bottoms, _) = bottom.as_chunks::<8>();
+        let (outs, _) = out.as_chunks_mut::<8>();
+        for ((out, top), bottom) in outs.iter_mut().zip(tops).zip(bottoms) {
+            // SAFETY: в каждом куске ровно восемь чисел.
+            unsafe {
+                let (t, d) = (vld1q_u16(top.as_ptr()), vld1q_u16(bottom.as_ptr()));
+                let low = vmlal_n_u16(vmull_n_u16(vget_low_u16(t), a as u16), vget_low_u16(d), b as u16);
+                let high = vmlal_high_n_u16(vmull_high_n_u16(t, a as u16), d, b as u16);
+                vst1_u8(out.as_mut_ptr(), vmovn_u16(vrshrn_high_n_u32::<16>(vrshrn_n_u32::<16>(low), high)));
+            }
+        }
+        outs.len() * 8
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let done = 0;
+    for ((o, &t), &d) in out[done..].iter_mut().zip(&top[done..]).zip(&bottom[done..]) {
+        *o = ((t as u32 * a + d as u32 * b + (1 << 15)) >> 16) as u8;
+    }
+}
+
 /// Уменьшить картинку, где на точку `C` байт (3 или 4). На выходе RGBA. `image::imageops::resize`
 /// тратит на это втрое больше, чем на разбор самого JPEG.
 fn shrink<const C: usize>(mut src: Vec<u8>, (mut w, mut h): (usize, usize), (nw, nh): (usize, usize)) -> Vec<u8> {
@@ -296,10 +324,7 @@ fn shrink<const C: usize>(mut src: Vec<u8>, (mut w, mut h): (usize, usize), (nw,
             squeeze(y + 1, &mut bottom);
         }
         shown = Some(y);
-        let (a, b) = (256 - k, k);
-        for ((o, &t), &d) in row.iter_mut().zip(&top).zip(&bottom) {
-            *o = ((t as u32 * a + d as u32 * b + (1 << 15)) >> 16) as u8;
-        }
+        blend_rows(&top, &bottom, k, row);
     }
     out
 }
@@ -403,9 +428,13 @@ pub fn decode(bytes: &[u8], px: u32) -> Option<RgbaImage> {
         };
         return Some(RgbaImage { pixels, width: to.0 as u32, height: to.1 as u32 });
     }
-    let img = img.into_rgba8();
     let (width, height) = (img.width(), img.height());
-    Some(RgbaImage { pixels: img.into_raw(), width, height })
+    let pixels = match img {
+        // Общая дорога `image` ведёт каждую точку через дробные числа.
+        image::DynamicImage::ImageRgb8(img) => rgb_to_rgba(&img.into_raw()),
+        img => img.into_rgba8().into_raw(),
+    };
+    Some(RgbaImage { pixels, width, height })
 }
 
 /// Сколько места занимают обложки.
@@ -621,6 +650,15 @@ mod tests {
             };
             assert_eq!(got.pixels, expected, "mismatch for {w}x{h} -> {px}");
         }
+    }
+
+    #[test]
+    fn a_png_without_alpha_gets_the_same_pixels_as_from_the_image_crate() {
+        // Каждое значение байта, хвост короче шестнадцати точек.
+        let img = RgbImage::from_fn(37, 29, |x, y| image::Rgb([(x * 29 + y) as u8, (y * 37 + x) as u8, (x * y) as u8]));
+        let got = decode(&encoded(img.clone().into(), ImageFormat::Png), 100).expect("png decode");
+        assert_eq!((got.width, got.height), (37, 29));
+        assert_eq!(got.pixels, DynamicImage::from(img).into_rgba8().into_raw());
     }
 
     #[test]

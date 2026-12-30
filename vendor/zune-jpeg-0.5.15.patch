@@ -813,21 +813,30 @@ diff -ruN a/zune-jpeg/src/mcu_prog.rs b/zune-jpeg/src/mcu_prog.rs
 diff -ruN a/zune-jpeg/src/mcu.rs b/zune-jpeg/src/mcu.rs
 --- zune-jpeg/src/mcu.rs
 +++ zune-jpeg/src/mcu.rs
-@@ -29,6 +29,24 @@
+@@ -29,6 +29,33 @@
  
  pub const DCT_BLOCK: usize = 64;
  
 +#[inline(always)]
 +fn zero_block(tmp: &mut [i32; 64]) {
 +    #[cfg(target_arch = "aarch64")]
-+    // SAFETY: AArch64 baseline guarantees NEON; `tmp` holds 64 contiguous `i32` (16 x 4 lanes).
++    // From intrinsics the compiler makes a call to `memset`, and this runs for every block.
++    // SAFETY: AArch64 baseline guarantees NEON; `tmp` holds 64 contiguous `i32`, 256 bytes.
 +    unsafe {
-+        use core::arch::aarch64::{vdupq_n_s32, vst1q_s32};
-+        let z = vdupq_n_s32(0);
-+        let p = tmp.as_mut_ptr();
-+        for i in 0..16 {
-+            vst1q_s32(p.add(i * 4), z);
-+        }
++        core::arch::asm!(
++            "movi {z:v}.2d, #0",
++            "stp {z:q}, {z:q}, [{p}]",
++            "stp {z:q}, {z:q}, [{p}, #32]",
++            "stp {z:q}, {z:q}, [{p}, #64]",
++            "stp {z:q}, {z:q}, [{p}, #96]",
++            "stp {z:q}, {z:q}, [{p}, #128]",
++            "stp {z:q}, {z:q}, [{p}, #160]",
++            "stp {z:q}, {z:q}, [{p}, #192]",
++            "stp {z:q}, {z:q}, [{p}, #224]",
++            z = out(vreg) _,
++            p = in(reg) tmp.as_mut_ptr(),
++            options(nostack, preserves_flags)
++        );
 +    }
 +    #[cfg(not(target_arch = "aarch64"))]
 +    {
@@ -838,7 +847,7 @@ diff -ruN a/zune-jpeg/src/mcu.rs b/zune-jpeg/src/mcu.rs
  impl<T: ZByteReaderTrait> JpegDecoder<T> {
      /// Check for existence of DC and AC Huffman Tables
      pub(crate) fn check_tables(&self) -> Result<(), DecodeErrors> {
-@@ -440,13 +458,6 @@
+@@ -440,13 +467,6 @@
          let z_order = self.z_order;
          let z_scans = &z_order[..usize::from(self.num_scans)];
  
@@ -852,7 +861,7 @@ diff -ruN a/zune-jpeg/src/mcu.rs b/zune-jpeg/src/mcu.rs
          // For non-interleaved scans (PROGRESSIVE=true), each scan contains a single component
          // and we iterate over that component's actual data unit count, not the interleaved MCU
          // width multiplied by sampling factor.
-@@ -482,11 +493,11 @@
+@@ -482,11 +502,11 @@
  
                  let dc_table = self.dc_huffman_tables[component.dc_huff_table % MAX_COMPONENTS]
                      .as_ref()
@@ -866,7 +875,7 @@ diff -ruN a/zune-jpeg/src/mcu.rs b/zune-jpeg/src/mcu.rs
  
                  let qt_table = &component.quantization_table;
                  let channel = if PROGRESSIVE {
-@@ -521,17 +532,8 @@
+@@ -521,17 +541,8 @@
  
                      for h_samp in h_step {
                          let result = if component_samples_needed {
@@ -886,7 +895,7 @@ diff -ruN a/zune-jpeg/src/mcu.rs b/zune-jpeg/src/mcu.rs
  
                              stream.decode_mcu_block(
                                  &mut self.stream,
-@@ -566,9 +568,6 @@
+@@ -566,9 +577,6 @@
                          };
  
                          if component_samples_needed {

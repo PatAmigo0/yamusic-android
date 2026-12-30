@@ -32,14 +32,23 @@ pub const DCT_BLOCK: usize = 64;
 #[inline(always)]
 fn zero_block(tmp: &mut [i32; 64]) {
     #[cfg(target_arch = "aarch64")]
-    // SAFETY: AArch64 baseline guarantees NEON; `tmp` holds 64 contiguous `i32` (16 x 4 lanes).
+    // From intrinsics the compiler makes a call to `memset`, and this runs for every block.
+    // SAFETY: AArch64 baseline guarantees NEON; `tmp` holds 64 contiguous `i32`, 256 bytes.
     unsafe {
-        use core::arch::aarch64::{vdupq_n_s32, vst1q_s32};
-        let z = vdupq_n_s32(0);
-        let p = tmp.as_mut_ptr();
-        for i in 0..16 {
-            vst1q_s32(p.add(i * 4), z);
-        }
+        core::arch::asm!(
+            "movi {z:v}.2d, #0",
+            "stp {z:q}, {z:q}, [{p}]",
+            "stp {z:q}, {z:q}, [{p}, #32]",
+            "stp {z:q}, {z:q}, [{p}, #64]",
+            "stp {z:q}, {z:q}, [{p}, #96]",
+            "stp {z:q}, {z:q}, [{p}, #128]",
+            "stp {z:q}, {z:q}, [{p}, #160]",
+            "stp {z:q}, {z:q}, [{p}, #192]",
+            "stp {z:q}, {z:q}, [{p}, #224]",
+            z = out(vreg) _,
+            p = in(reg) tmp.as_mut_ptr(),
+            options(nostack, preserves_flags)
+        );
     }
     #[cfg(not(target_arch = "aarch64"))]
     {
