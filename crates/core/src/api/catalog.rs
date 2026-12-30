@@ -440,11 +440,8 @@ impl Api {
                 Err(e) if e.starts_with("HTTP 404") => return Ok(out),
                 Err(e) => return Err(e),
             };
-            let url = v.get("downloadUrl").and_then(|u| u.as_str());
-            if url.is_none() && format == "LRC" {
-                continue;
-            }
-            let (status, text) = self.send_text(self.http.get(url.ok_or("нет ссылки на текст")?))?;
+            let Some(url) = v.get("downloadUrl").and_then(|u| u.as_str()).filter(|url| !url.is_empty()) else { continue };
+            let (status, text) = self.send_text(self.http.get(url))?;
             if !status.is_success() && format == "LRC" {
                 continue;
             }

@@ -158,7 +158,13 @@ pub fn save_track(api: &Api, dir: &std::path::Path, t: &Track, naming: Naming, f
             let quality = crate::api::QUALITY.load(Ordering::Relaxed);
             api.mp3_url(&t.id, quality, &|| stop.load(Ordering::Relaxed)).map(|link| link.url)
         };
-        match url().and_then(|u| api.download_to(&u, &part, &mut partial, stop)) {
+        let size = match url() {
+            Ok(link) => api.download_to(&link, &part, &mut partial, stop),
+            // Ни вход, ни сам трек за следующие секунды не появятся.
+            Err(e) if crate::api::is_auth_error(&e) || !crate::api::is_temporary(&e) => return Err(e),
+            Err(e) => Err(e),
+        };
+        match size {
             Ok(n) if n > 0 => {
                 last.clear();
                 break;
@@ -292,4 +298,27 @@ fn long_names_fit_the_file_system_and_versions_differ() {
     let stem = track_file_stem(&mk(&"夜".repeat(300), ""), Naming::Plain);
     assert!(stem.len() <= 255 - ".tagged.part".len() && stem.ends_with('夜'), "{}", stem.len());
     assert_ne!(track_file_stem(&mk("Группа крови", ""), Naming::Plain), track_file_stem(&mk("Группа крови", "Remix"), Naming::Plain));
+}
+
+/// Без входа трек не скачается ни со второго раза, ни с третьего.
+#[cfg(test)]
+#[test]
+fn a_lasting_refusal_is_not_waited_out() {
+    use std::io::{Read, Write};
+    let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let api = Api::local_server(format!("http://{}", server.local_addr().unwrap()));
+    std::thread::spawn(move || {
+        for client in server.incoming() {
+            let mut client = client.unwrap();
+            let _ = client.read(&mut [0u8; 4096]);
+            let _ = client.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+        }
+    });
+    let track = crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id": "7", "title": "T"}))).unwrap();
+    let dir = std::env::temp_dir().join(format!("yamusic-refused-{}", std::process::id()));
+    let since = std::time::Instant::now();
+    let refused = save_track(&api, &dir, &track, Naming::Plain, false, "test", &AtomicBool::new(false)).unwrap_err();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(crate::api::is_auth_error(&refused), "{refused}");
+    assert!(since.elapsed() < Duration::from_secs(2), "ждали {:?}", since.elapsed());
 }

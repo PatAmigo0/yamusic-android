@@ -832,7 +832,7 @@ pub fn parse_track(v: Json) -> Option<Track> {
         artists: join_names(&artist_list),
         artist_list,
         duration_ms,
-        cover: cover_node.and_then(Json::as_str).map(String::from),
+        cover: picture_uri(cover_node),
         cutout: cutout_node.and_then(|c| c.get("uri")).and_then(Json::as_str).map(String::from),
         explicit: content_warning == Some("explicit") || explicit_flag,
         lyrics,
@@ -967,15 +967,16 @@ pub(super) fn album_tracks(v: Json) -> Vec<Track> {
     tracks
 }
 
+/// Адрес картинки. Пустая строка и `null` значат, что её нет, и дают дорогу запасной.
+fn picture_uri(v: Option<Json>) -> Option<String> {
+    v?.as_str().filter(|uri| !uri.is_empty()).map(String::from)
+}
+
 pub(crate) fn parse_artist(v: Json) -> Option<Artist> {
     Some(Artist {
         id: s(v.get("id"))?,
         name: v.get("name")?.as_str()?.to_string(),
-        cover: v
-            .pointer("/cover/uri")
-            .or_else(|| v.get("ogImage"))
-            .and_then(|u| u.as_str())
-            .map(String::from),
+        cover: picture_uri(v.pointer("/cover/uri")).or_else(|| picture_uri(v.get("ogImage"))),
         color: hex_color(v.pointer("/derivedColors/average")),
         tracks: v.pointer("/counts/tracks").and_then(|n| n.as_u64()).unwrap_or(0),
         genres: v.get("genres").and_then(Json::as_array).into_iter().flatten().filter_map(|g| g.as_str().map(String::from)).collect(),
@@ -1059,10 +1060,7 @@ pub(super) fn parse_album(v: Json) -> Option<Album> {
         });
     let type_text = s(type_node);
     let kind = type_text.clone().or_else(|| s(album_type_node)).unwrap_or_default();
-    let cover = cover_uri_node
-        .or_else(|| cover_node.and_then(|c| c.get("uri")))
-        .and_then(Json::as_str)
-        .map(String::from);
+    let cover = picture_uri(cover_uri_node).or_else(|| picture_uri(cover_node?.get("uri")));
     let likes = likes_node
         .or_else(|| v.beside_get("likesCount"))
         .and_then(Json::as_u64)
@@ -1149,16 +1147,14 @@ pub(super) fn parse_playlist(v: Json) -> Option<Playlist> {
 
     let mut covers: Vec<String> = Vec::new();
     if let Some(c) = cover_node {
-        if let Some(u) = c.get("uri").and_then(Json::as_str) {
-            covers.push(u.to_string());
+        if let Some(uri) = picture_uri(c.get("uri")) {
+            covers.push(uri);
         } else if let Some(items) = c.get("itemsUri").and_then(Json::as_array) {
-            covers.extend(items.iter().filter_map(Json::as_str).take(4).map(String::from));
+            covers.extend(items.iter().filter_map(|uri| picture_uri(Some(uri))).take(4));
         }
     }
     if covers.is_empty() {
-        if let Some(og) = og_image_node.and_then(Json::as_str) {
-            covers.push(og.to_string());
-        }
+        covers.extend(picture_uri(og_image_node));
     }
 
     let (mut owner_uid, mut owner_name, mut owner_login) = (None, None, None);
@@ -1532,6 +1528,18 @@ mod tests {
         changed["revision"] = json!(13);
         assert!(playlist_remove_index(crate::api::json::tree(changed.clone()), &selected).is_err());
         assert_eq!(playlist_remove_index(crate::api::json::tree(list.clone()), &track), Ok(1));
+    }
+
+    #[test]
+    fn an_empty_cover_gives_way_to_the_spare_one() {
+        let tree = |v: Value| crate::api::json::tree(v);
+        let album = parse_album(tree(json!({"id": 1, "title": "A", "coverUri": null, "cover": {"uri": "a/%%"}}))).unwrap();
+        assert_eq!(album.cover.as_deref(), Some("a/%%"));
+        let artist = parse_artist(tree(json!({"id": 2, "name": "B", "cover": {"uri": ""}, "ogImage": "b/%%"}))).unwrap();
+        assert_eq!(artist.cover.as_deref(), Some("b/%%"));
+        let list = parse_playlist(tree(json!({"uid": 10, "kind": 3, "title": "P", "cover": {"uri": ""}, "ogImage": "c/%%"}))).unwrap();
+        assert_eq!(list.covers, ["c/%%"]);
+        assert_eq!(parse_track(tree(json!({"id": 1, "title": "T", "coverUri": ""}))).unwrap().cover, None);
     }
 
     #[test]

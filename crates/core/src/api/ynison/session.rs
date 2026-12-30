@@ -397,16 +397,15 @@ impl Worker {
     /// Выждать перед новой попыткой, собирая последние правки. Новая сеть паузу обрывает, но не срок,
     /// на который попросил сервер. `false`: сессию бросили.
     fn rest(&mut self, pause: Duration) -> bool {
-        let until = Instant::now() + pause;
+        let mut until = Instant::now() + pause;
         loop {
-            let away = self.away.left();
-            let left = until.saturating_duration_since(Instant::now()).max(away);
+            let left = until.saturating_duration_since(Instant::now()).max(self.away.left());
             if left.is_zero() {
                 return true;
             }
             // Таймаут во сне телефона стоит, а срок сервера идёт: сверяемся с ним раз в минуту.
             match self.updates.recv_timeout(left.min(AWAY_CHECK)) {
-                Ok((_, Update::Reconnect)) if away.is_zero() => return true,
+                Ok((_, Update::Reconnect)) => until = Instant::now(),
                 Ok((_, Update::Leave(_, _))) | Err(mpsc::RecvTimeoutError::Disconnected) => return false,
                 Ok((rev, update)) if rev == self.revision => self.pending.push(update),
                 _ => {}

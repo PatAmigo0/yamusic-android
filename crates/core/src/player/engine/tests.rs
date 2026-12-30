@@ -290,11 +290,12 @@ fn a_prefetch_that_came_too_late_lets_its_connection_go() {
 }
 
 #[test]
-fn logout_clears_track_repeat() {
+fn logout_clears_repeat_and_shuffle() {
     let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
     e.cmd(Cmd::Repeat(Repeat::One));
+    e.cmd(Cmd::Shuffle(true));
     e.cmd(Cmd::Logout);
-    assert_eq!(e.q.repeat, Repeat::Off);
+    assert_eq!((e.q.repeat, e.q.shuffle), (Repeat::Off, false));
 }
 
 #[test]

@@ -93,7 +93,13 @@ pub fn devices(token: &str, my_id: &str) -> Res<Vec<Device>> {
     let ctl = controller_id(my_id);
     let (mut ws, state) = connect_with(token, &ctl, None, true)?;
     let _ = ws.close(None);
-    Ok(parse_devices(&state, my_id))
+    devices_in(&state, my_id)
+}
+
+/// Отказ приходит вместо состояния и без проверки сошёл бы за пустой список.
+fn devices_in(state: &Value, my_id: &str) -> Res<Vec<Device>> {
+    check_error(state)?;
+    Ok(parse_devices(state, my_id))
 }
 
 /// Перевести активное воспроизведение на устройство `target_id`. `now` уходит перед переводом тем
@@ -512,6 +518,13 @@ fn parse(state: &Value) -> Option<Playing> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_refusal_is_not_an_empty_list_of_devices() {
+        let refused = serde_json::json!({"error": {"http_code": 503}});
+        assert!(super::devices_in(&refused, "pc").is_err());
+        assert!(super::devices_in(&serde_json::json!({}), "pc").unwrap().is_empty());
+    }
+
     #[test]
     fn tcp_tries_the_next_address() {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();

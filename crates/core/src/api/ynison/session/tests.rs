@@ -406,6 +406,13 @@ fn a_server_that_asked_to_go_away_is_left_alone() {
     assert!(since.elapsed() >= Duration::from_millis(900), "срок сервера оборвался через {:?}", since.elapsed());
     assert_eq!(worker.pending.status.unwrap().progress_ms, 2, "уйдёт последнее место");
 
+    // Сеть сменилась, пока ждали сервер: дальше его срока ждать незачем.
+    let (session, mut worker) = waiting();
+    worker.away.hear(r#"{"ynison-go-away-for-seconds":"1"}"#);
+    session.send(Update::Reconnect);
+    let since = Instant::now();
+    assert!(worker.rest(Duration::from_secs(30)) && since.elapsed() < Duration::from_secs(5));
+
     // Музыку выключили: ждать больше некому.
     worker.away.hear(r#"{"ynison-go-away-for-seconds":"3600"}"#);
     drop(session);
