@@ -462,7 +462,7 @@ fn bench_wave() {
     let pics: Vec<_> = (0..8).map(|n| picture_of(n, 325)).collect();
     for partial in [true, false] {
         let (app, adapter) = window(partial, PhysicalSize::new(1080, 2400));
-        wave_gl::install_wave(&app, Rc::new(wave_gl::Scene::own()), Default::default());
+        wave_gl::install_wave(&app, Rc::new(wave_gl::Scene::default()), Default::default());
         prepare(&app, &pics);
         let now = app.global::<Now>();
         now.set_has_track(true); now.set_title("Трек".into()); now.set_artists("Группа".into()); now.set_playing(true);
@@ -571,7 +571,7 @@ fn main() {
         let (a, aw) = window(true, size);
         let (b, bw) = window(false, size);
         let waves: Rc<RefCell<Option<wave_gl::Wave>>> = Default::default();
-        let scenes = [0, 1].map(|_| Rc::new(wave_gl::Scene::own()));
+        let scenes = [0, 1].map(|_| Rc::new(wave_gl::Scene::default()));
         if std::env::var_os("GL").is_some() {
             // The last one answers what changed: the window that asks is the partial one.
             wave_gl::install_wave(&b, scenes[1].clone(), Default::default());

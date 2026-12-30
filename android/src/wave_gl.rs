@@ -18,7 +18,7 @@ use yamusic_core::config::log;
 
 /// Во сколько раз текстура волны меньше экрана по каждой стороне.
 const DOWNSCALE: i32 = 3;
-/// Сдвиг центра сцены: у оригинала пятно стоит над заголовком, а не посреди экрана.
+/// Сдвиг центра сцены: пятно стоит над заголовком, а не посреди экрана.
 const SCENE_OFFSET_Y: f32 = -0.225;
 /// Плавность смены цветов и скорости.
 const TRANSITION_MS: f32 = 1000.0;
@@ -32,28 +32,27 @@ const IDLE_MOTION_SPEED: f32 = 0.2;
 const SPEED_EASE: f32 = 0.7;
 
 /// Шейдер волны.
+/// Дальше от центра, в долях высоты экрана, пятно не заходит: `REACH` в `wave.frag`.
+const REACH: f32 = 0.36;
+
 pub struct Scene {
-    pub fragment: String,
-    /// Дальше от центра, в долях высоты экрана, пятно не заходит. `None`: неизвестно.
-    pub reach: Option<f32>,
-    /// Время шейдера. Пока музыка стоит, стоит и оно: картинка неподвижна и не тратит процессор.
+    /// Время шейдера. Пока волна стоит, стоит и оно: картинка неподвижна и не тратит процессор.
     pub time: Cell<f32>,
 }
 
-impl Scene {
-    pub fn own() -> Self {
-        Scene { fragment: include_str!("wave.frag").into(), reach: Some(0.32), time: random_start().into() }
-    }
-
-    pub fn original(fragment: String) -> Self {
-        Scene { fragment, reach: None, time: random_start().into() }
-    }
-
-    /// До какой доли высоты экрана, считая сверху, что-то движется.
-    fn bottom(&self) -> f32 {
-        self.reach.map_or(1.0, |reach| (0.5 + SCENE_OFFSET_Y + reach).min(1.0))
+impl Default for Scene {
+    fn default() -> Self {
+        Scene { time: random_start().into() }
     }
 }
+
+/// До какой доли высоты экрана, считая сверху, что-то движется.
+fn bottom() -> f32 {
+    0.5 + SCENE_OFFSET_Y + REACH
+}
+
+/// Комментарии в шейдере только латиницей: часть драйверов GLSL ES не берёт остальное.
+const FRAGMENT: &str = include_str!("wave.frag");
 
 const VERTEX: &str = "attribute vec2 a_position;
 varying vec2 v_uv;
@@ -127,7 +126,6 @@ struct Uniforms {
     size: Option<glow::UniformLocation>,
     audio: Option<glow::UniformLocation>,
     color: Option<glow::UniformLocation>,
-    react: Option<glow::UniformLocation>,
 }
 
 /// Функции GLES 2.0 для сохранения и восстановления vertex attrib 0, когда VAO недоступен.
@@ -260,7 +258,7 @@ impl Wave {
         if !es3 && es2_attrib0.is_none() {
             return Err("волна: OpenGL ES 2 без glGetVertexAttrib*".into());
         }
-        let wave = program(&gl, VERTEX, &scene.fragment)?;
+        let wave = program(&gl, VERTEX, FRAGMENT)?;
         let blit = match program(&gl, VERTEX, BLIT) {
             Ok(p) => p,
             Err(e) => {
@@ -303,22 +301,12 @@ impl Wave {
             size: loc("vScreenSize"),
             audio: loc("vAudio"),
             color: loc("vColor"),
-            react: loc("vReact"),
         };
         let blit_tex = gl.get_uniform_location(blit, "u_tex");
         // Неизменное программа помнит сама: в каждом кадре его не повторяем.
         let saved_program = gl.get_parameter_i32(glow::CURRENT_PROGRAM);
         gl.use_program(Some(wave));
-        gl.uniform_1_f32(loc("vSceneOffsetX").as_ref(), 0.0);
         gl.uniform_1_f32(loc("vSceneOffsetY").as_ref(), SCENE_OFFSET_Y);
-        gl.uniform_1_f32(loc("vSceneScale").as_ref(), 1.0);
-        gl.uniform_3_f32(loc("vColorBackground").as_ref(), 0.0, 0.0, 0.0);
-        gl.uniform_3_f32(loc("vColorBackgroundGradient").as_ref(), 0.0, 0.0, 0.0);
-        gl.uniform_3_f32_slice(loc("vRotation").as_ref(), &[-0.3, 0.3, 0.2, -0.3, -0.3, -0.2, -0.3, -0.3, 0.2]);
-        gl.uniform_1_f32(loc("vInteraction").as_ref(), 0.0);
-        gl.uniform_2_f32(loc("vInteractionPoint").as_ref(), 0.0, 0.0);
-        gl.uniform_1_f32(loc("vGradientHorizontal").as_ref(), 0.0);
-        gl.uniform_1_i32(loc("vVolumeBackgroundEnabled").as_ref(), 0);
         gl.use_program(Some(blit));
         gl.uniform_1_i32(blit_tex.as_ref(), 0);
         gl.use_program(native(saved_program).map(glow::NativeProgram));
@@ -377,7 +365,7 @@ impl Wave {
         if !moves {
             return Underlay::Still;
         }
-        Underlay::Changed { top: 0.0, bottom: place.1 as f32 / scale * self.scene.bottom() }
+        Underlay::Changed { top: 0.0, bottom: place.1 as f32 / scale * bottom() }
     }
 
     fn animating(&self, now: Instant) -> bool {
@@ -485,7 +473,7 @@ impl Wave {
             gl.viewport(0, 0, tw, th);
             if !self.dirty && !animating {
                 // Ниже пятна всё осталось прежним.
-                let moving = (th as f32 * self.scene.bottom()).ceil() as i32;
+                let moving = (th as f32 * bottom()).ceil() as i32;
                 gl.enable(glow::SCISSOR_TEST);
                 gl.scissor(0, th - moving, tw, moving);
             }
@@ -502,7 +490,6 @@ impl Wave {
                 colors[i * 3..i * 3 + 3].copy_from_slice(c);
             }
             gl.uniform_3_f32_slice(u.color.as_ref(), &colors);
-            gl.uniform_1_f32_slice(u.react.as_ref(), &[audio[0] * 0.6, audio[1] * 0.5, audio[2] * 0.4]);
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
             // Если переход ещё идёт, пересчитать ещё раз после его завершения до точного t = 1.0.
             self.dirty = animating;
@@ -874,7 +861,7 @@ fn without_easing_a_transition_asks_for_no_frames() {
 
 #[cfg(test)]
 #[test]
-fn only_the_own_scene_is_known_to_end_above_the_cards() {
-    assert!((Scene::own().bottom() - 0.595).abs() < 1e-6);
-    assert_eq!(Scene::original(String::new()).bottom(), 1.0);
+fn the_shader_ends_where_the_repainted_part_does() {
+    assert!(FRAGMENT.contains(&format!("const float REACH = {REACH};")));
+    assert!(bottom() < 0.65);
 }

@@ -18,7 +18,7 @@ struct Entry {
 
 pub struct Apk {
     file: File,
-    /// Только то, что отсюда читают: картинки, шрифты и код.
+    /// Только то, что отсюда читают: картинки и шрифты.
     entries: HashMap<String, Entry>,
     /// Где лежит векторная картинка: папка у неё бывает разная.
     vectors: HashMap<String, String>,
@@ -74,7 +74,7 @@ impl Apk {
             let name = dir.get(at + 46..at + 46 + name_len)?;
             let size = u32_at(&dir, at + 24) as u64;
             total += size;
-            if [&b"res/drawable"[..], b"res/font/", b"classes"].iter().any(|kind| name.starts_with(kind)) {
+            if name.starts_with(b"res/drawable") || name.starts_with(b"res/font/") {
                 let entry = Entry {
                     header: u32_at(&dir, at + 42) as u64,
                     method: u16_at(&dir, at + 10),
@@ -136,14 +136,6 @@ impl Apk {
         self.read(&path)
     }
 
-    fn dex_names(&self) -> Vec<String> {
-        let mut names: Vec<String> =
-            self.entries.keys().filter(|n| n.starts_with("classes") && n.ends_with(".dex")).cloned().collect();
-        // В старших dex код приложения, а не библиотек: шейдер найдётся быстрее.
-        names.sort_by_key(|n| std::cmp::Reverse(n.len()));
-        names
-    }
-
     fn stamp(&self) -> u64 {
         self.size
     }
@@ -190,7 +182,7 @@ pub(crate) fn cached_font(
     Some(slint::fontique_012::fontique::Blob::new(std::sync::Arc::new(data)))
 }
 
-/// Убрать каталоги шрифтов от прежних версий APK.
+/// Убрать каталоги шрифтов от прежних версий APK и шейдеры, которые отсюда брали раньше.
 fn sweep_font_dirs(keep: &str) {
     let Ok(entries) = std::fs::read_dir(crate::config::cache_dir()) else { return };
     for entry in entries.flatten() {
@@ -198,6 +190,8 @@ fn sweep_font_dirs(keep: &str) {
         let Some(name) = name.to_str() else { continue };
         if name.starts_with("fonts-") && name != keep && name != "fonts-web" {
             let _ = std::fs::remove_dir_all(entry.path());
+        } else if name.starts_with("wave-") && name.ends_with(".frag") {
+            let _ = std::fs::remove_file(entry.path());
         }
     }
 }
@@ -220,59 +214,4 @@ pub fn register_fonts(apk: &mut Apk) -> bool {
         }
     }
     ok
-}
-
-/// Убрать файлы шейдеров волны от прежних версий APK.
-fn sweep_wave_shaders(keep: &str) {
-    let Ok(entries) = std::fs::read_dir(crate::config::cache_dir()) else { return };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        if name.starts_with("wave-") && name.ends_with(".frag") && name != keep {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
-}
-
-/// Фрагментный шейдер «Моей волны» из байткода приложения. Строки dex хранятся как есть,
-/// поэтому шейдер ищется по своему тексту. Найденный кладётся в кэш, чтобы не разжимать
-/// мегабайты dex при каждом запуске.
-pub fn wave_shader(apk: &mut Apk) -> Option<String> {
-    let file_name = format!("wave-{:x}.frag", apk.stamp());
-    sweep_wave_shaders(&file_name);
-    let cached = crate::config::cache_dir().join(&file_name);
-    if let Ok(s) = std::fs::read_to_string(&cached) {
-        return Some(s);
-    }
-    for name in apk.dex_names() {
-        let Some(dex) = apk.read(&name) else { continue };
-        if let Some(src) = find_shader(&dex) {
-            let _ = std::fs::create_dir_all(crate::config::cache_dir());
-            // Оборванная запись осталась бы вместо шейдера навсегда.
-            let _ = crate::config::replace_file(&cached, src.as_bytes());
-            return Some(src);
-        }
-    }
-    log("шейдер волны в приложении не найден");
-    None
-}
-
-/// Новый вариант шейдера (с vBlobsAlpha и градиентом фона) — его оригинал и включает.
-fn find_shader(dex: &[u8]) -> Option<String> {
-    const MARK: &[u8] = b"uniform float vBlobsAlpha;";
-    const START: &[u8] = b"precision highp float;";
-    let mark = find(dex, MARK)?;
-    let from = mark.saturating_sub(256);
-    let start = from + rfind(&dex[from..mark], START)?;
-    let end = mark + dex[mark..].iter().position(|&b| b == 0)?;
-    let src = std::str::from_utf8(&dex[start..end]).ok()?;
-    (src.contains("void main()") && src.contains("vColor[6]")).then(|| src.to_string())
-}
-
-fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    hay.windows(needle.len()).position(|w| w == needle)
-}
-
-fn rfind(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    hay.windows(needle.len()).rposition(|w| w == needle)
 }

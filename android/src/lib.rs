@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 use yamusic_core::api::{self, auth, Api, Track};
 use yamusic_core::config::{self, log, Config, Secrets};
 use yamusic_core::data::assets;
-use wave_gl::{install_wave, Scene};
+use wave_gl::install_wave;
 use yamusic_core::player::{After, Cmd, ListKind, Player, Repeat, Shared, Source, Status};
 
 slint::include_modules!();
@@ -227,10 +227,9 @@ fn run() -> Result<(), slint::PlatformError> {
     ui.set_calm(sys::wants_calm());
     set_top(&ui);
     look::draw_wave(&ui);
-    let scene = match original::Apk::open_installed() {
+    match original::Apk::open_installed() {
         Some(mut apk) => {
             original::register_fonts(&mut apk);
-            let scene = original::wave_shader(&mut apk).map(Scene::original);
             let mut icon = original_icons(apk);
             set_first_icons(&ui, &mut icon);
             // До первого кадра их никто не увидит.
@@ -240,20 +239,15 @@ fn run() -> Result<(), slint::PlatformError> {
                     set_other_icons(&ui, &mut icon);
                 }
             });
-            scene
         }
         None => {
-            log("Яндекс Музыка не установлена: шрифты и иконки с music.yandex.ru, волна своя");
+            log("Яндекс Музыка не установлена: шрифты и иконки с music.yandex.ru");
             load_web_assets(&ui);
-            // Комментарии в .frag только латиницей: часть драйверов GLSL ES не берёт остальное.
-            Some(Scene::own())
         }
-    };
+    }
 
     let wave: Rc<RefCell<Option<wave_gl::Wave>>> = Default::default();
-    if let Some(scene) = scene {
-        install_wave(&ui, scene.into(), wave.clone());
-    }
+    install_wave(&ui, Rc::default(), wave.clone());
 
     let weak = ui.as_weak();
     let player = Player::spawn(std::sync::Arc::new(move || {
