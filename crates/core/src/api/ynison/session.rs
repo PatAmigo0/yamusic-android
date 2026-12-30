@@ -167,9 +167,14 @@ fn foreign(version: &Value, id: &str) -> bool {
     version["device_id"].as_str().is_some_and(|v| !v.is_empty() && v != id)
 }
 
-/// Снимок перед переводом музыки наш же плеер и прислал: выполнять его как чужую команду нельзя.
+/// Снимок перед переводом музыки прислал наш же плеер, под вторым именем.
 fn from_own_controller(version: &Value, id: &str) -> bool {
     version["device_id"].as_str().and_then(|v| v.strip_suffix(CONTROLLER)) == Some(id)
+}
+
+/// Состояние записал кто-то другой: выполнить его как команду или уступить ему.
+fn from_another(version: &Value, id: &str) -> bool {
+    foreign(version, id) && !from_own_controller(version, id)
 }
 
 impl Versions {
@@ -184,9 +189,8 @@ impl Versions {
         let player = &state["player_state"];
         let status = &player["status"]["version"];
         let queue = &player["player_queue"]["version"];
-        let is_command = |version: &Value| foreign(version, id) && !from_own_controller(version, id);
-        let change_status = is_command(status) && status != &self.status;
-        let change_queue = is_command(queue) && queue != &self.queue;
+        let change_status = from_another(status, id) && status != &self.status;
+        let change_queue = from_another(queue, id) && queue != &self.queue;
         if !status.is_null() {
             self.status = status.clone();
         }
@@ -223,6 +227,15 @@ impl Versions {
         out
     }
 }
+
+fn refusal(state: &Value) -> Res<()> {
+    match state.get("error").filter(|e| !e.is_null()) {
+        Some(e) => Err(format!("сервер отклонил состояние: {e}")),
+        None => Ok(()),
+    }
+}
+
+const AWAY_CHECK: Duration = Duration::from_secs(60);
 
 /// При выходе сначала ждём Pong, затем подтверждение последней паузы.
 enum Leave {
@@ -391,7 +404,8 @@ impl Worker {
             if left.is_zero() {
                 return true;
             }
-            match self.updates.recv_timeout(left) {
+            // Таймаут во сне телефона стоит, а срок сервера идёт: сверяемся с ним раз в минуту.
+            match self.updates.recv_timeout(left.min(AWAY_CHECK)) {
                 Ok((_, Update::Reconnect)) if away.is_zero() => return true,
                 Ok((_, Update::Leave(_, _))) | Err(mpsc::RecvTimeoutError::Disconnected) => return false,
                 Ok((rev, update)) if rev == self.revision => self.pending.push(update),
@@ -415,9 +429,7 @@ impl Worker {
     }
 
     fn receive(&mut self, state: &Value, initial: bool) -> Res<bool> {
-        if let Some(e) = state.get("error").filter(|e| !e.is_null()) {
-            return Err(format!("сервер отклонил состояние: {e}"));
-        }
+        refusal(state)?;
         self.bump_floor(state);
         let player = &state["player_state"];
         let status = &player["status"]["version"];
@@ -432,7 +444,7 @@ impl Worker {
             self.started
         };
         let newer = |v: &Value| {
-            foreign(v, &self.device)
+            from_another(v, &self.device)
                 && num(&v["timestamp_ms"]).is_some_and(|t| t > origin && (server_now == 0 || t <= server_now))
         };
         if initial && self.retried && (newer(status) || newer(queue)) {
@@ -554,9 +566,13 @@ impl Worker {
         }
         (queue["device_id"] == self.device && num(&queue["version"]) == Some(sent))
             || (foreign(queue, &self.device) && queue == &self.versions.queue)
+            // Перевод не удался, а снимок перед ним сервер успел записать: очередь там наша.
+            || from_own_controller(queue, &self.device)
     }
 
     fn exchange(&mut self, ws: &mut Socket, state: &Value) -> Res<()> {
+        // Отказ приходит вместо состояния. Без этой проверки он сошёл бы за чужую очередь.
+        refusal(state)?;
         self.confirm_queue(&state["player_state"]["player_queue"]["version"]);
         if let Some((_, now)) = self.inflight_queue.take() {
             if self.pending.queue.is_none() {

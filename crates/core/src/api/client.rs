@@ -679,6 +679,9 @@ impl Api {
             Err(e1) => {
                 check_stop(is_stopped)?;
                 self.stream_url_legacy(track_id, quality, is_stopped).map_err(|e2| {
+                    if e2 == STOPPED {
+                        return e2;
+                    }
                     // Временный отказ узнают по началу строки.
                     let of = if is_temporary(&e1) && is_temporary(&e2) { "" } else { "get-file-info: " };
                     format!("{of}{e1}; download-info: {e2}")
@@ -1099,6 +1102,14 @@ mod tests {
         let (base, asked) = serve(vec![refuse("503 Service Unavailable")]);
         // Трек пролистали, пока ждали первый ответ: второго запроса уже нет.
         assert_eq!(Api::local_server(base).mp3_url("7", 0, &|| true).err().as_deref(), Some(STOPPED));
+        asked.join().unwrap();
+        // Остановили перед третьим запросом: ответ тот же, без текста прежних отказов.
+        let variants = r#"{"result":[{"codec":"mp3","bitrateInKbps":320,"downloadInfoUrl":"https://storage.mds.yandex.net/1"}]}"#;
+        let found = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{variants}", variants.len());
+        let (base, asked) = serve(vec![refuse("503 Service Unavailable"), found]);
+        let checks = std::cell::Cell::new(0);
+        let is_stopped = || checks.replace(checks.get() + 1) > 0;
+        assert_eq!(Api::local_server(base).mp3_url("7", 0, &is_stopped).err().as_deref(), Some(STOPPED));
         asked.join().unwrap();
     }
 

@@ -353,6 +353,37 @@ fn bell_interrupts_the_sleep_and_closing_it_does_too() {
 }
 
 #[test]
+fn a_failed_transfer_does_not_take_the_music_away() {
+    let (_session, updates, events) = Session::channel();
+    let mut worker = Worker::new("pc".into(), events, updates, 0.5, 50);
+    let written_by = |device: &str| json!({
+        "active_device_id_optional": "pc",
+        "player_state": { "player_queue": { "version": version(device, 99) }, "status": { "version": version(device, 99) } },
+    });
+    // Снимок перед переводом сервер записал, сам перевод нет, и тут связь оборвалась.
+    assert!(worker.can_resume(&written_by("pc-ctl"), 42));
+    assert!(!worker.can_resume(&written_by("tv-ctl"), 42));
+    worker.retried = true;
+    assert!(worker.receive(&written_by("pc-ctl"), true).unwrap());
+    assert!(!worker.receive(&written_by("tv"), true).unwrap());
+}
+
+#[test]
+fn a_refusal_after_a_reconnect_is_heard() {
+    let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let addr = server.local_addr().unwrap();
+    let peer = std::thread::spawn(move || tungstenite::accept(server.accept().unwrap().0).unwrap());
+    let (mut socket, _) = tungstenite::client(format!("ws://{addr}"), MaybeTlsStream::Plain(TcpStream::connect(addr).unwrap())).unwrap();
+    let (_session, updates, events) = Session::channel();
+    let mut worker = Worker::new("pc".into(), events, updates, 0.5, 50);
+    worker.queue_version = Some(42);
+    let refused = json!({ "error": { "http_code": 503, "details": { "ynison-go-away-for-seconds": "3600" } } });
+    let e = worker.exchange(&mut socket, &refused).unwrap_err();
+    assert_eq!(worker.away.hear(&e), Some(Duration::from_secs(3600)));
+    drop(peer.join());
+}
+
+#[test]
 fn a_server_that_asked_to_go_away_is_left_alone() {
     let status = |progress_ms| Update::Status(Playback { duration_ms: 10_000, progress_ms, paused: false });
     let waiting = || {

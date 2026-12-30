@@ -118,6 +118,9 @@ pub fn is_saved_in(stems: &std::collections::HashSet<String>, t: &Track, naming:
         || old_stem(t).is_some_and(|stem| stems.contains(&stem.to_lowercase()))
 }
 
+/// Сколько раз пробовать скачать один трек.
+const ATTEMPTS: u64 = 3;
+
 /// Файл, который ещё не готов: не дошёл до своего имени, значит, удаляется.
 struct Draft(std::path::PathBuf);
 
@@ -137,7 +140,7 @@ pub fn save_track(api: &Api, dir: &std::path::Path, t: &Track, naming: Naming, f
     let _draft = Draft(part.clone());
     let mut partial = Partial::default();
     let mut last = String::new();
-    for attempt in 0..3 {
+    for attempt in 0..ATTEMPTS {
         if attempt > 0 {
             std::thread::sleep(Duration::from_secs(2 * attempt));
         }
@@ -146,6 +149,8 @@ pub fn save_track(api: &Api, dir: &std::path::Path, t: &Track, naming: Naming, f
                 match api.flac_url(&t.id) {
                     Ok(Some(u)) => return Ok(u),
                     Ok(None) => {}
+                    // Сервер занят: FLAC ещё может прийти. MP3 вместо него берём, когда попытки вышли.
+                    Err(e) if attempt + 1 < ATTEMPTS && crate::api::is_temporary(&e) => return Err(e),
                     Err(e) => log(format!("flac {}: {e}", t.id)),
                 }
             }
