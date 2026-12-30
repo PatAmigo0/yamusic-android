@@ -84,7 +84,7 @@ pub(crate) fn as_skia_image(
         ImageInner::BackendStorage(x) => skia_cached_image(x).or_else(|| {
             let picture = i_slint_core::graphics::DiscardableImage::of(&image)?;
             let pixels = if sync_discardable {
-                picture.pixels()?
+                picture.cached_pixels()?
             } else {
                 picture.take_pixels(&image)?
             };
@@ -279,6 +279,7 @@ mod tests {
             1.,
             surface.canvas(),
             None,
+            false,
         )
         .unwrap()
     }

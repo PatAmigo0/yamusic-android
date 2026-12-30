@@ -82,6 +82,11 @@ impl DiscardableImage {
         self.pixels.borrow().clone().or_else(|| (self.make)())
     }
 
+    /// Returns currently cached pixels without invoking [`Self::maker`].
+    pub fn cached_pixels(&self) -> Option<Pixels> {
+        self.pixels.borrow().clone()
+    }
+
     /// Takes already decoded pixels without running [`Self::maker`].
     pub fn take_cached_pixels(&self) -> Option<Pixels> {
         self.pixels.borrow_mut().take()

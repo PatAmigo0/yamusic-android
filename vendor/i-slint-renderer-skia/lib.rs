@@ -799,9 +799,30 @@ impl SkiaRenderer {
         self.text_layout_cache.release_shaped();
     }
 
+    /// Clears graphics caches with `surface`'s context active; if activation fails
+    /// (lost EGL context), abandons Skia's GPU context first so drops never call `glDelete*`.
+    fn clear_graphics_caches_for_surface(&self, surface: &dyn Surface, teardown: bool) {
+        let mut cleared = false;
+        let _ = surface.with_active_surface(&mut || {
+            cleared = true;
+            self.clear_graphics_caches();
+            if teardown && !self.rendering_first_time.get() {
+                self.with_rendering_notifier(|callback| {
+                    surface.with_graphics_api(&mut |api| {
+                        callback.notify(RenderingState::RenderingTeardown, &api)
+                    })
+                });
+            }
+        });
+        if !cleared {
+            surface.abandon_gpu_context();
+            self.clear_graphics_caches();
+        }
+    }
+
     /// Reset the surface to a new surface. (destroy the previously set surface if any)
     pub fn set_surface(&self, surface: Box<dyn Surface + 'static>) {
-        self.clear_graphics_caches();
+        self.clear_surface();
         self.rendering_first_time.set(true);
         self.partial_rendering_state.clear_cache();
         self.partial_rendering_state.force_screen_refresh();
@@ -816,24 +837,7 @@ impl SkiaRenderer {
             return;
         };
 
-        // Activate the context before dropping GPU-backed cached images; if activation fails
-        // (lost EGL context), abandon Skia's context first so dropping caches never calls glDelete*.
-        let mut cleared = false;
-        let _ = surface.with_active_surface(&mut || {
-            cleared = true;
-            self.clear_graphics_caches();
-            if !self.rendering_first_time.get() {
-                self.with_rendering_notifier(|callback| {
-                    surface.with_graphics_api(&mut |api| {
-                        callback.notify(RenderingState::RenderingTeardown, &api)
-                    })
-                });
-            }
-        });
-        if !cleared {
-            surface.abandon_gpu_context();
-            self.clear_graphics_caches();
-        }
+        self.clear_graphics_caches_for_surface(&*surface, true);
 
         drop(surface);
     }
@@ -1032,28 +1036,52 @@ impl SkiaRenderer {
             physical_size.to_logical(scale_factor_f32),
         );
 
-        self.image_cache.clear_cache_if_scale_factor_changed(window);
-        self.path_cache.clear_cache_if_scale_factor_changed(window);
-        self.box_shadow_cache.clear_cache_if_scale_factor_changed(window);
-        if !is_snapshot {
-            self.texture_cache.sync();
-        }
+        let snapshot_image_cache;
+        let snapshot_layer_cache;
+        let snapshot_path_cache;
+        let snapshot_box_shadow_cache;
+        let (image_cache, layer_cache, path_cache, box_shadow_cache, texture_cache) =
+            if is_snapshot {
+                snapshot_image_cache = Default::default();
+                snapshot_layer_cache = Default::default();
+                snapshot_path_cache = Default::default();
+                snapshot_box_shadow_cache = Default::default();
+                (
+                    &snapshot_image_cache,
+                    &snapshot_layer_cache,
+                    &snapshot_path_cache,
+                    &snapshot_box_shadow_cache,
+                    None,
+                )
+            } else {
+                self.image_cache.clear_cache_if_scale_factor_changed(window);
+                self.path_cache.clear_cache_if_scale_factor_changed(window);
+                self.box_shadow_cache.clear_cache_if_scale_factor_changed(window);
+                self.texture_cache.sync();
+                (
+                    &self.image_cache,
+                    &self.layer_cache,
+                    &self.path_cache,
+                    &self.box_shadow_cache,
+                    Some(&self.texture_cache),
+                )
+            };
 
         let mut skia_item_renderer = itemrenderer::SkiaItemRenderer::new_with_buffers(
             skia_canvas,
             window,
             scale_factor,
             surface,
-            &self.image_cache,
-            &self.layer_cache,
-            &self.path_cache,
+            image_cache,
+            layer_cache,
+            path_cache,
             &self.text_layout_cache,
-            &self.box_shadow_cache,
+            box_shadow_cache,
             &self.state_stack_buf,
             &self.cut_corners_buf,
             &self.glyphs_buf,
         );
-        skia_item_renderer.texture_cache = Some(&self.texture_cache);
+        skia_item_renderer.texture_cache = texture_cache;
         skia_item_renderer.text_blobs = Some(&self.text_blobs);
         skia_item_renderer.is_snapshot = is_snapshot;
 
@@ -1347,7 +1375,11 @@ impl i_slint_core::renderer::RendererSealed for SkiaRenderer {
 
     fn set_window_adapter(&self, window_adapter: &Rc<dyn WindowAdapter>) {
         *self.maybe_window_adapter.borrow_mut() = Some(Rc::downgrade(window_adapter));
-        self.clear_graphics_caches();
+        if let Some(surface) = self.surface.borrow().as_deref() {
+            self.clear_graphics_caches_for_surface(surface, false);
+        } else {
+            self.clear_graphics_caches();
+        }
 
         if let Some(partial_rendering_state) = self.partial_rendering_state() {
             partial_rendering_state.clear_cache();

@@ -318,11 +318,29 @@ struct ActivationGuard<'a> {
     timers: &'a RefCell<TimerList>,
     expired: Vec<ActiveTimer>,
     next_idx: usize,
+    /// Currently running timer and whether it was a `CallbackVariant::SingleShot` (no `Timer` handle).
+    current: Option<(ActiveTimer, bool)>,
 }
 
 impl Drop for ActivationGuard<'_> {
     fn drop(&mut self) {
         let mut timers = self.timers.borrow_mut();
+        if let Some((active_timer, is_single_shot)) = self.current.take() {
+            if let Some(t) = timers.timers.get_mut(active_timer.id) {
+                let same_gen = t.generation == active_timer.generation;
+                if t.removed || (is_single_shot && same_gen) {
+                    timers.deactivate_timer(active_timer.id);
+                    timers.timers.remove(active_timer.id);
+                } else {
+                    t.being_activated = false;
+                    // Callback was moved out and dropped during unwind without restarting the timer:
+                    // unschedule it so it won't fire empty, while keeping the slot valid for its `Timer` handle.
+                    if same_gen && matches!(t.callback, CallbackVariant::Empty) {
+                        timers.deactivate_timer(active_timer.id);
+                    }
+                }
+            }
+        }
         for active_timer in self.expired.drain(self.next_idx..) {
             if let Some(t) = timers.timers.get_mut(active_timer.id) {
                 if t.removed {
@@ -421,7 +439,8 @@ impl TimerList {
             expired
         };
 
-        let mut guard = ActivationGuard { timers, expired: expired_timers, next_idx: 0 };
+        let mut guard =
+            ActivationGuard { timers, expired: expired_timers, next_idx: 0, current: None };
         let any_activated = !guard.expired.is_empty();
 
         while guard.next_idx < guard.expired.len() {
@@ -448,6 +467,9 @@ impl TimerList {
                 core::mem::replace(&mut t.callback, CallbackVariant::Empty)
             };
 
+            let is_single_shot = matches!(callback, CallbackVariant::SingleShot(_));
+            guard.current = Some((active_timer, is_single_shot));
+
             match callback {
                 CallbackVariant::Empty => (),
                 CallbackVariant::MultiFire(ref mut cb) => cb(),
@@ -462,6 +484,7 @@ impl TimerList {
                             t.being_activated = false;
                         }
                     }
+                    guard.current = None;
                     continue;
                 }
             };
@@ -482,6 +505,7 @@ impl TimerList {
             } else {
                 t.being_activated = false;
             }
+            guard.current = None;
         }
         drop(guard);
         any_activated
