@@ -46,10 +46,6 @@ def is_memory(i):
     return i & 0x0A000000 == 0x08000000
 
 
-def is_literal(i):
-    return i & 0x3B000000 == 0x18000000
-
-
 def is_branch(i):
     return i & 0xFE000000 in (0x54000000, 0xD6000000) or i & 0x7C000000 in (0x14000000, 0x34000000)
 
@@ -80,7 +76,7 @@ def dangerous(elf):
                     continue
                 first, second, third, fourth = struct.unpack_from("<4I", elf.b, off + at - addr)
                 reg = first & 31
-                if first & 0x9F000000 != 0x90000000 or not is_memory(second) or is_literal(second):
+                if first & 0x9F000000 != 0x90000000 or not is_memory(second):
                     continue
                 if writes_base(second, reg) or loads_into(second, reg):
                     continue

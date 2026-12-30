@@ -45,6 +45,7 @@ case "${1:-}" in
   count)
     [ -f "$WORK/linked.so" ] || stop "сначала tools/apk.sh: он оставит $WORK/linked.so"
     # Приложение не завершается, его убивают: счёт раз в четыре секунды пишет отдельный процесс.
+    functions "$WORK/linked.so" > "$WORK/counted"
     llvm-bolt "$WORK/linked.so" -o "$WORK/counting.so" -instrument "${COMMON[@]}" \
       --runtime-instrumentation-lib="$PWD/$(runtime)" --instrumentation-file="$CACHE/bolt.fdata" \
       --instrumentation-binpath="$CACHE/libcounting.so" --instrumentation-sleep-time=4 --instrumentation-no-counters-clear > "$WORK/count.log" 2>&1 \
@@ -56,6 +57,8 @@ case "${1:-}" in
     adb shell "cat /data/local/tmp/libcounting.so | run-as $ID sh -c 'cat > cache/libcounting.so; rm -f cache/bolt.fdata'; rm /data/local/tmp/libcounting.so"
     ;;
   collect)
+    # Пока телефон считал, linked.so мог смениться: подписываем той библиотекой, которую считали.
+    [ -s "$WORK/counted" ] || stop "сначала tools/bolt.sh count"
     adb push tools/bolt/scenes.sh /data/local/tmp/scenes.sh > /dev/null
     adb shell sh /data/local/tmp/scenes.sh || stop "сценарий не прошёл"
     # Копия могла попасть на середину записи: берём только целую, самую полную.
@@ -70,7 +73,7 @@ case "${1:-}" in
       sleep 1
     done
     [ "$best" -gt 0 ] || stop "целой записи нет"
-    { echo "functions $(functions "$WORK/linked.so")"; cat "$WORK/count.fdata"; } | xz -9 -c > "$RECORD"
+    { echo "functions $(cat "$WORK/counted")"; cat "$WORK/count.fdata"; } | xz -9 -c > "$RECORD"
     adb shell "run-as $ID rm -f cache/libcounting.so cache/bolt.fdata"
     echo "переходов в записи: $best"
     ls -l "$RECORD"
