@@ -2025,26 +2025,77 @@ diff -ruN orig/i-slint-core/item_tree.rs new/i-slint-core/item_tree.rs
          ItemTreeNode::DynamicTree { index, .. } => {
              if let Some(sub_idx) =
 diff -ruN orig/i-slint-core/model/repeater.rs new/i-slint-core/model/repeater.rs
---- i-slint-core/model/repeater.rs	2026-12-30 01:53:27.799860576 +0100
-+++ i-slint-core/model/repeater.rs	2026-12-30 01:00:58.786101303 +0100
-@@ -140,11 +140,25 @@
+--- i-slint-core/model/repeater.rs
++++ i-slint-core/model/repeater.rs
+@@ -130,6 +130,45 @@
+     }
+ }
+ 
++/// An element that a repeater or a condition has created.
++#[pin_project]
++struct Instance {
++    tree: ItemTreeRc,
++    /// What the last look for new elements below this one has read.
++    #[pin]
++    below: crate::properties::PropertyTracker<true>,
++}
++
++impl Instance {
++    fn new(tree: ItemTreeRc) -> Pin<alloc::rc::Rc<Self>> {
++        alloc::rc::Rc::pin(Self { tree, below: Default::default() })
++    }
++
++    /// Creates and removes the elements below this one. While nothing that the last look has read
++    /// is changed, there can't be any, as in `WindowInner::ensure_tree_instantiated`.
++    /// Returns whether there were.
++    fn ensure_instantiated(self: Pin<&Self>) -> bool {
++        let below = self.project_ref().below;
++        let look = || crate::item_tree::ensure_item_tree_instantiated(&self.tree);
++        let looked = below.evaluate_until_stable(look);
++        #[cfg(debug_assertions)]
++        if looked.is_none() {
++            assert!(
++                !crate::properties::evaluate_no_tracking(look),
++                "an element was missed: something the look depends on is not tracked"
++            );
++        }
++        below.link_to_current_binding();
++        let changed = looked.unwrap_or(false);
++        if changed || below.is_dirty() {
++            // New elements may want more of them, or the look has changed what it had read. The
++            // binding was linked too late to hear of that.
++            below.set_dirty();
++        }
++        changed
++    }
++}
++
+ #[derive(Clone, Copy, PartialEq, Debug)]
+ enum RepeatedInstanceState {
+     /// The item is in a clean state
+@@ -137,14 +176,29 @@
+     /// The model data is stale and needs to be refreshed
+     Dirty,
+ }
++type Snapshot = alloc::rc::Rc<[Option<Pin<alloc::rc::Rc<Instance>>>]>;
++
  #[derive(Default)]
  struct RepeaterInner {
-     instances: Vec<(RepeatedInstanceState, Option<ItemTreeRc>)>,
-+    /// Cached immutable snapshot of `instances` for lock-free traversal without cloning `VRc`.
-+    snapshot: Option<alloc::rc::Rc<[Option<ItemTreeRc>]>>,
+-    instances: Vec<(RepeatedInstanceState, Option<ItemTreeRc>)>,
++    instances: Vec<(RepeatedInstanceState, Option<Pin<alloc::rc::Rc<Instance>>>)>,
++    /// Cached immutable snapshot of `instances` for lock-free traversal without cloning them.
++    snapshot: Option<Snapshot>,
      /// ListView-specific layout state (offset, cached heights, scroll position).
      layout_state: RepeaterLayoutState,
      scroll_to_row: Option<scroll::ScrollToRowRequest>,
  }
  
 +impl RepeaterInner {
-+    fn snapshot(&mut self) -> alloc::rc::Rc<[Option<ItemTreeRc>]> {
++    fn snapshot(&mut self) -> Snapshot {
 +        if let Some(snap) = &self.snapshot {
 +            return snap.clone();
 +        }
-+        let snap: alloc::rc::Rc<[Option<ItemTreeRc>]> =
-+            self.instances.iter().map(|c| c.1.clone()).collect();
++        let snap: Snapshot = self.instances.iter().map(|c| c.1.clone()).collect();
 +        self.snapshot = Some(snap.clone());
 +        snap
 +    }
@@ -2053,7 +2104,7 @@ diff -ruN orig/i-slint-core/model/repeater.rs new/i-slint-core/model/repeater.rs
  /// Persistent layout state for a ListView repeater.
  #[derive(Default, Clone, Debug)]
  #[repr(C)]
-@@ -633,10 +647,12 @@
+@@ -633,10 +687,12 @@
      }
  
      fn splice(&mut self, position: usize, remove: usize, add: usize) {
@@ -2067,9 +2118,14 @@ diff -ruN orig/i-slint-core/model/repeater.rs new/i-slint-core/model/repeater.rs
      }
  
      fn ensure_updated(&mut self, instance_idx: usize, row: usize) -> bool {
-@@ -650,7 +666,11 @@
-             let instance = c.1.get_or_insert_with(|| self.typed.create());
-             self.typed.update(instance, row);
+@@ -647,22 +703,26 @@
+                 return false;
+             }
+             let created = c.1.is_none();
+-            let instance = c.1.get_or_insert_with(|| self.typed.create());
+-            self.typed.update(instance, row);
++            let instance = c.1.get_or_insert_with(|| Instance::new(self.typed.create()));
++            self.typed.update(&instance.tree, row);
              c.0 = RepeatedInstanceState::Clean;
 -            (created, instance.clone())
 +            let inst = instance.clone();
@@ -2080,7 +2136,31 @@ diff -ruN orig/i-slint-core/model/repeater.rs new/i-slint-core/model/repeater.rs
          };
          if created {
              // #13723
-@@ -701,6 +721,7 @@
+             self.instance_generation.mark_dirty();
+-            crate::properties::evaluate_no_tracking(|| self.typed.init(&instance));
++            crate::properties::evaluate_no_tracking(|| self.typed.init(&instance.tree));
+         }
+-        crate::item_tree::ensure_item_tree_instantiated(&instance);
++        instance.as_ref().ensure_instantiated();
+         created
+     }
+ 
+     fn height(&self, instance_idx: usize) -> Option<Coord> {
+-        self.inner.borrow().instances[instance_idx].1.as_ref().map(instance_height)
++        self.inner.borrow().instances[instance_idx].1.as_ref().map(|i| instance_height(&i.tree))
+     }
+ 
+     fn listview_layout(&self, instance_idx: usize, y: &mut Coord) -> Coord {
+@@ -670,7 +730,7 @@
+         let mut y_len = LogicalLength::new(*y);
+         let w = self
+             .typed
+-            .listview_layout(inner.instances[instance_idx].1.as_ref().unwrap(), &mut y_len);
++            .listview_layout(&inner.instances[instance_idx].1.as_ref().unwrap().tree, &mut y_len);
+         *y = y_len.get();
+         w.get()
+     }
+@@ -701,6 +761,7 @@
              index..index,
              core::iter::repeat_n((RepeatedInstanceState::Dirty, None), count),
          );
@@ -2088,7 +2168,7 @@ diff -ruN orig/i-slint-core/model/repeater.rs new/i-slint-core/model/repeater.rs
          for c in self.instances[index + count..].iter_mut() {
              // Because all the indexes are dirty
              c.0 = RepeatedInstanceState::Dirty;
-@@ -733,6 +754,7 @@
+@@ -733,6 +794,7 @@
              count = self.instances.len() - index;
          }
          self.instances.drain(index..(index + count));
@@ -2096,7 +2176,16 @@ diff -ruN orig/i-slint-core/model/repeater.rs new/i-slint-core/model/repeater.rs
          for c in self.instances[index..].iter_mut() {
              // Because all the indexes are dirty
              c.0 = RepeatedInstanceState::Dirty;
-@@ -796,7 +818,9 @@
+@@ -777,7 +839,7 @@
+             && let Some(comp) = c.1.as_ref()
+         {
+             let model = self.model.get_internal();
+-            as_typed::<T>(comp).update(row, model.row_data(row).unwrap_or_default());
++            as_typed::<T>(&comp.tree).update(row, model.row_data(row).unwrap_or_default());
+             c.0 = RepeatedInstanceState::Clean;
+         }
+     }
+@@ -796,7 +858,9 @@
  
      fn reset(self: Pin<&Self>) {
          self.instances_changed();
@@ -2107,7 +2196,7 @@ diff -ruN orig/i-slint-core/model/repeater.rs new/i-slint-core/model/repeater.rs
      }
  }
  
-@@ -1060,6 +1084,9 @@
+@@ -1060,6 +1124,9 @@
          listview_height: LogicalLength,
      ) -> bool {
          self.data().project_ref().is_dirty.set(false);
@@ -2117,7 +2206,43 @@ diff -ruN orig/i-slint-core/model/repeater.rs new/i-slint-core/model/repeater.rs
  
          let model = self.model();
          let row_count = model.row_count();
-@@ -1212,11 +1239,12 @@
+@@ -1137,7 +1204,7 @@
+             (inner.layout_state.offset, inner.instances.iter().map(|c| c.1.clone()).collect())
+         };
+         for (i, c) in instances.iter().enumerate() {
+-            let z = c.as_ref().and_then(|c| as_typed::<C>(c).z_order()).unwrap_or_default();
++            let z = c.as_ref().and_then(|c| as_typed::<C>(&c.tree).z_order()).unwrap_or_default();
+             cb((offset + i) as u32, z);
+         }
+     }
+@@ -1163,7 +1230,7 @@
+     /// The index should be within [`Self::range()`]
+     pub fn instance_at(&self, index: usize) -> Option<ItemTreeRc<C>> {
+         let inner = self.0.inner.borrow();
+-        inner.instances.get(index.checked_sub(inner.layout_state.offset)?)?.1.as_ref().map(downcast)
++        inner.instances.get(index.checked_sub(inner.layout_state.offset)?)?.1.as_ref().map(|i| downcast(&i.tree))
+     }
+ 
+     /// Return true if the Repeater as empty
+@@ -1173,7 +1240,7 @@
+ 
+     /// Returns a vector containing all instances
+     pub fn instances_vec(&self) -> Vec<ItemTreeRc<C>> {
+-        self.0.inner.borrow().instances.iter().filter_map(|x| x.1.as_ref()).map(downcast).collect()
++        self.0.inner.borrow().instances.iter().filter_map(|x| x.1.as_ref()).map(|i| downcast(&i.tree)).collect()
+     }
+ }
+ 
+@@ -1192,7 +1259,7 @@
+         let heights = inner
+             .instances
+             .iter()
+-            .map(|c| c.1.as_ref().map_or(state.cached_item_height, instance_height))
++            .map(|c| c.1.as_ref().map_or(state.cached_item_height, |i| instance_height(&i.tree)))
+             .collect::<Vec<_>>();
+         (state, heights, inner.scroll_to_row.take())
+     };
+@@ -1212,11 +1279,12 @@
  /// Ensures that the children of the instances are instantiated.
  /// Returns whether any of them changed.
  fn ensure_children_instantiated(inner: &RefCell<RepeaterInner>) -> bool {
@@ -2130,11 +2255,11 @@ diff -ruN orig/i-slint-core/model/repeater.rs new/i-slint-core/model/repeater.rs
 -    for instance in instances {
 -        changed |= crate::item_tree::ensure_item_tree_instantiated(&instance);
 +    for instance in snapshot.iter().flatten() {
-+        changed |= crate::item_tree::ensure_item_tree_instantiated(instance);
++        changed |= instance.as_ref().ensure_instantiated();
      }
      changed
  }
-@@ -1236,13 +1264,13 @@
+@@ -1236,13 +1304,13 @@
      order: TraversalOrder,
      mut visitor: crate::item_tree::ItemVisitorRefMut,
  ) -> crate::item_tree::VisitChildrenResult {
@@ -2149,35 +2274,34 @@ diff -ruN orig/i-slint-core/model/repeater.rs new/i-slint-core/model/repeater.rs
 -        if let Some(c) = c
 -            && visit_instance(&c, order, visitor.borrow_mut())
 +        if let Some(c) = &snapshot[i as usize]
-+            && visit_instance(c, order, visitor.borrow_mut())
++            && visit_instance(&c.tree, order, visitor.borrow_mut())
          {
              return crate::item_tree::VisitChildrenResult::abort(i, 0);
          }
-@@ -1269,7 +1297,8 @@
+@@ -1269,7 +1337,7 @@
      model: Property<bool>,
      #[pin]
      instance_generation: Property<()>,
 -    instance: RefCell<Option<ItemTreeRc>>,
-+    /// Wrapped in `Rc` so `visit` clones a non-atomic `Rc` instead of an atomic `ItemTreeRc`.
-+    instance: RefCell<Option<alloc::rc::Rc<ItemTreeRc>>>,
++    instance: RefCell<Option<Pin<alloc::rc::Rc<Instance>>>>,
  }
  
  impl Default for ConditionalInner {
-@@ -1297,11 +1326,11 @@
+@@ -1297,11 +1365,11 @@
          let changed = if !model {
              self.instance.take().is_some()
          } else if self.instance.borrow().is_none() {
 -            let i = create();
-+            let i = alloc::rc::Rc::new(crate::properties::evaluate_no_tracking(create));
++            let i = Instance::new(crate::properties::evaluate_no_tracking(create));
              self.instance.replace(Some(i.clone()));
              // #13723
              self.instance_generation.mark_dirty();
 -            init(&i);
-+            crate::properties::evaluate_no_tracking(|| init(&i));
++            crate::properties::evaluate_no_tracking(|| init(&i.tree));
              true
          } else {
              false
-@@ -1309,8 +1338,9 @@
+@@ -1309,8 +1377,9 @@
          if changed {
              self.instance_generation.mark_dirty();
          }
@@ -2185,25 +2309,43 @@ diff -ruN orig/i-slint-core/model/repeater.rs new/i-slint-core/model/repeater.rs
 -            crate::item_tree::ensure_item_tree_instantiated(instance) || changed
 +        let instance = self.instance.borrow().clone();
 +        if let Some(instance) = instance {
-+            crate::item_tree::ensure_item_tree_instantiated(&instance) || changed
++            instance.as_ref().ensure_instantiated() || changed
          } else {
              changed
          }
-@@ -1407,7 +1437,7 @@
+@@ -1325,7 +1394,7 @@
+         // We can't keep self.instance borrowed because the event might modify the model
+         let instance = self.instance.borrow().clone();
+         if let Some(c) = instance
+-            && visit_instance(&c, order, visitor.borrow_mut())
++            && visit_instance(&c.tree, order, visitor.borrow_mut())
+         {
+             return crate::item_tree::VisitChildrenResult::abort(0, 0);
+         }
+@@ -1385,7 +1454,7 @@
+         self.track_model_changes();
+         let instance = self.inner.instance.borrow().clone();
+         if let Some(c) = instance {
+-            cb(0, as_typed::<C>(&c).z_order().unwrap_or_default());
++            cb(0, as_typed::<C>(&c.tree).z_order().unwrap_or_default());
+         }
+     }
+ 
+@@ -1407,7 +1476,7 @@
          if index != 0 {
              return None;
          }
 -        self.inner.instance.borrow().as_ref().map(downcast)
-+        self.inner.instance.borrow().as_ref().map(|i| downcast(i))
++        self.inner.instance.borrow().as_ref().map(|i| downcast(&i.tree))
      }
  
      /// Return true if the Repeater as empty
-@@ -1417,7 +1447,7 @@
+@@ -1417,7 +1486,7 @@
  
      /// Returns a vector containing all instances
      pub fn instances_vec(&self) -> Vec<ItemTreeRc<C>> {
 -        self.inner.instance.borrow().as_ref().map(downcast).into_iter().collect()
-+        self.inner.instance.borrow().as_ref().map(|i| downcast(i)).into_iter().collect()
++        self.inner.instance.borrow().as_ref().map(|i| downcast(&i.tree)).into_iter().collect()
      }
  }
  
