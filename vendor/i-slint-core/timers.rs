@@ -278,8 +278,10 @@ struct TimerData {
     running: bool,
     /// Set to true when it is removed when the callback is still running
     removed: bool,
-    /// true if it is in the cached the active_timers list in the maybe_activate_timers stack
+    /// true if it is in the cached active_timers list in the maybe_activate_timers stack
     being_activated: bool,
+    /// Bumped on every start/restart/stop/remove so stale expired entries never fire.
+    generation: u64,
 
     callback: CallbackVariant,
 }
@@ -288,6 +290,7 @@ struct TimerData {
 struct ActiveTimer {
     id: usize,
     timeout: Instant,
+    generation: u64,
 }
 
 /// TimerList provides the interface to the event loop for activating times and
@@ -298,6 +301,7 @@ pub struct TimerList {
     active_timers: Vec<ActiveTimer>,
     /// Reusable buffer for [`Self::activate_expired`] so periodic ticks avoid heap churn.
     expired_scratch: Vec<ActiveTimer>,
+    next_generation: u64,
     /// Set while [`TimerList::activate_expired`] walks the timers, so a re-entrant call skips it.
     activating: bool,
     /// This list's index in [`ThreadTimers::lists`], assigned the first time a timer id naming it
@@ -309,12 +313,28 @@ pub struct TimerList {
     context: Option<crate::SlintContextWeak>,
 }
 
-/// Clears [`TimerList::activating`] on the way out, including on panic.
-struct ActivationGuard<'a>(&'a RefCell<TimerList>);
+/// Clears [`TimerList::activating`] and restores remaining `being_activated` flags on exit/unwind.
+struct ActivationGuard<'a> {
+    timers: &'a RefCell<TimerList>,
+    expired: Vec<ActiveTimer>,
+    next_idx: usize,
+}
 
 impl Drop for ActivationGuard<'_> {
     fn drop(&mut self) {
-        self.0.borrow_mut().activating = false;
+        let mut timers = self.timers.borrow_mut();
+        for active_timer in self.expired.drain(self.next_idx..) {
+            if let Some(t) = timers.timers.get_mut(active_timer.id) {
+                if t.removed {
+                    timers.timers.remove(active_timer.id);
+                } else {
+                    t.being_activated = false;
+                }
+            }
+        }
+        self.expired.clear();
+        timers.expired_scratch = core::mem::take(&mut self.expired);
+        timers.activating = false;
     }
 }
 
@@ -373,11 +393,10 @@ impl TimerList {
             return false;
         }
         timers.borrow_mut().activating = true;
-        let _activating = ActivationGuard(timers);
 
         // Re-register all timers that expired but are repeating while leaving future timers in place.
         // This preserves `active_timers`'s allocation across ticks.
-        let mut expired_timers = {
+        let expired_timers = {
             let mut timers = timers.borrow_mut();
 
             let expired_vs_remaining_timers_partition_point =
@@ -402,18 +421,31 @@ impl TimerList {
             expired
         };
 
-        let any_activated = !expired_timers.is_empty();
+        let mut guard = ActivationGuard { timers, expired: expired_timers, next_idx: 0 };
+        let any_activated = !guard.expired.is_empty();
 
-        for active_timer in expired_timers.drain(..) {
+        while guard.next_idx < guard.expired.len() {
+            let active_timer = guard.expired[guard.next_idx];
+            guard.next_idx += 1;
+
             let mut callback = {
-                let mut timers = timers.borrow_mut();
+                let mut timers = guard.timers.borrow_mut();
+                let Some(t) = timers.timers.get_mut(active_timer.id) else {
+                    continue;
+                };
+                // Skip timers stopped, removed, or restarted by an earlier callback in this tick.
+                if t.removed {
+                    timers.timers.remove(active_timer.id);
+                    continue;
+                }
+                if t.generation != active_timer.generation {
+                    t.being_activated = false;
+                    continue;
+                }
 
                 // have to release the borrow on `timers` before invoking the callback,
                 // so here we temporarily move the callback out of its permanent place
-                core::mem::replace(
-                    &mut timers.timers[active_timer.id].callback,
-                    CallbackVariant::Empty,
-                )
+                core::mem::replace(&mut t.callback, CallbackVariant::Empty)
             };
 
             match callback {
@@ -421,12 +453,20 @@ impl TimerList {
                 CallbackVariant::MultiFire(ref mut cb) => cb(),
                 CallbackVariant::SingleShot(cb) => {
                     cb();
-                    timers.borrow_mut().timers.remove(active_timer.id);
+                    let mut timers = guard.timers.borrow_mut();
+                    if let Some(t) = timers.timers.get_mut(active_timer.id) {
+                        // Keep the timer slot if the single-shot callback restarted itself.
+                        if t.generation == active_timer.generation || t.removed {
+                            timers.timers.remove(active_timer.id);
+                        } else {
+                            t.being_activated = false;
+                        }
+                    }
                     continue;
                 }
             };
 
-            let mut timers = timers.borrow_mut();
+            let mut timers = guard.timers.borrow_mut();
 
             let callback_register = &mut timers.timers[active_timer.id].callback;
 
@@ -443,8 +483,13 @@ impl TimerList {
                 t.being_activated = false;
             }
         }
-        timers.borrow_mut().expired_scratch = expired_timers;
+        drop(guard);
         any_activated
+    }
+
+    fn bump_generation(&mut self) -> u64 {
+        self.next_generation = self.next_generation.wrapping_add(1);
+        self.next_generation
     }
 
     fn start_or_restart_timer(
@@ -454,6 +499,7 @@ impl TimerList {
         duration: core::time::Duration,
         callback: CallbackVariant,
     ) -> usize {
+        let generation = self.bump_generation();
         let mut timer_data = TimerData {
             duration,
             mode,
@@ -461,6 +507,7 @@ impl TimerList {
             removed: false,
             callback,
             being_activated: false,
+            generation,
         };
         let inactive_timer_id = if let Some(id) = id {
             self.deactivate_timer(id);
@@ -475,6 +522,8 @@ impl TimerList {
     }
 
     fn deactivate_timer(&mut self, id: usize) {
+        let generation = self.bump_generation();
+        self.timers[id].generation = generation;
         let mut i = 0;
         while i < self.active_timers.len() {
             if self.active_timers[i].id == id {
@@ -497,6 +546,7 @@ impl TimerList {
         self.register_active_timer(ActiveTimer {
             id,
             timeout: now + self.timers[id].duration,
+            generation: self.timers[id].generation,
         });
     }
 

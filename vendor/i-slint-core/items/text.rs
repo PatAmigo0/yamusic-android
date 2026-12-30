@@ -1072,7 +1072,23 @@ impl StyledTextItem {
     fn select_to(self: Pin<&Self>, self_rc: &ItemRc, point: LogicalPoint, window_adapter: &Rc<dyn WindowAdapter>) -> bool {
         let (texts, before) = match GROUP.with(|g| g.borrow_mut().take()) {
             Some(g) if g.owner == self_rc.downgrade() => {
-                (g.texts.iter().filter_map(|t| t.upgrade()).collect(), g.selected)
+                // Remap `g.selected` to surviving indices if any item disappeared mid-drag.
+                let mut texts = alloc::vec::Vec::with_capacity(g.texts.len());
+                let mut new_start = None;
+                let mut new_end = 0;
+                for (old_idx, weak) in g.texts.iter().enumerate() {
+                    if let Some(rc) = weak.upgrade() {
+                        let new_idx = texts.len();
+                        texts.push(rc);
+                        if g.selected.contains(&old_idx) {
+                            if new_start.is_none() {
+                                new_start = Some(new_idx);
+                            }
+                            new_end = new_idx + 1;
+                        }
+                    }
+                }
+                (texts, new_start.map_or(0..0, |s| s..new_end))
             }
             _ => (texts_around(self_rc), 0..0),
         };

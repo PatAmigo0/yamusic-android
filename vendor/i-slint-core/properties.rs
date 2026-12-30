@@ -570,18 +570,34 @@ mod current_binding_storage {
     }
 
     #[cfg(feature = "std")]
+    static BINDINGS_EVALUATING: core::sync::atomic::AtomicUsize =
+        core::sync::atomic::AtomicUsize::new(0);
+
+    #[cfg(feature = "std")]
     pub(super) fn set<T>(value: Option<*const BindingHolder>, f: impl FnOnce() -> T) -> T {
-        struct Restore<'a>(&'a Cell<*const BindingHolder>, *const BindingHolder);
+        struct Restore<'a> {
+            cell: &'a Cell<*const BindingHolder>,
+            old: *const BindingHolder,
+            counted: bool,
+        }
         impl Drop for Restore<'_> {
             #[inline]
             fn drop(&mut self) {
-                self.0.set(self.1);
+                self.cell.set(self.old);
+                if self.counted {
+                    BINDINGS_EVALUATING.fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
+                }
             }
         }
         let mut f = Some(f);
         match TLS.try_with(|tls| {
-            let old = tls.current_binding.replace(value.unwrap_or(core::ptr::null()));
-            let _restore = Restore(&tls.current_binding, old);
+            let new = value.unwrap_or(core::ptr::null());
+            let old = tls.current_binding.replace(new);
+            let counted = !new.is_null();
+            if counted {
+                BINDINGS_EVALUATING.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            }
+            let _restore = Restore { cell: &tls.current_binding, old, counted };
             // SAFETY/invariant: `try_with` runs this closure at most once.
             f.take().unwrap()()
         }) {
@@ -592,6 +608,9 @@ mod current_binding_storage {
 
     #[cfg(feature = "std")]
     pub(super) fn with<T>(f: impl FnOnce(Option<*const BindingHolder>) -> T) -> T {
+        if BINDINGS_EVALUATING.load(core::sync::atomic::Ordering::Relaxed) == 0 {
+            return f(None);
+        }
         let ptr = TLS.try_with(|tls| tls.current_binding.get()).unwrap_or(core::ptr::null());
         f(if ptr.is_null() { None } else { Some(ptr) })
     }
@@ -601,6 +620,9 @@ mod current_binding_storage {
     pub(super) fn with_binding_and_free(
         f: impl FnOnce(Option<*const BindingHolder>, &super::single_linked_list_pin::PoolFree),
     ) {
+        if BINDINGS_EVALUATING.load(core::sync::atomic::Ordering::Relaxed) == 0 {
+            return;
+        }
         let _ = TLS.try_with(|tls| {
             let ptr = tls.current_binding.get();
             if !ptr.is_null() {
@@ -994,7 +1016,18 @@ impl PropertyHandle {
 
     // `value` is the content of the unsafe cell and will be only dereferenced if the
     // handle is not locked. (Upholding the requirements of UnsafeCell)
+    #[inline(always)]
     unsafe fn update<T>(&self, value: *mut T) {
+        let handle = self.handle.get();
+        if Self::has_no_binding_or_lock(handle) {
+            return;
+        }
+        unsafe { self.update_slow(value) };
+    }
+
+    #[cold]
+    #[inline(never)]
+    unsafe fn update_slow<T>(&self, value: *mut T) {
         let binding_ptr = Self::pointer_to_binding(self.handle.get());
 
         let remove = self.access(|binding| {

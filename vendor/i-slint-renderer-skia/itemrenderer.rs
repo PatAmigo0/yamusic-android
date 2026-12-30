@@ -35,6 +35,9 @@ struct RenderState {
     /// per drawn primitive on affine 2D canvases.
     device_transform: euclid::Transform2D<f32, PhysicalPx, PhysicalPx>,
     has_perspective: bool,
+    /// True once an ancestor applied a real `clip_rrect` with non-zero radius so nested clips
+    /// ask Skia for exact rounded-corner chord bounds.
+    has_rrect_clip: bool,
     /// The clip in the coordinates of the current item, once somebody asked: every item does, and
     /// Skia inverts the canvas matrix for each answer.
     /// In the coordinates of the item. Asking Skia for it costs more than moving it along.
@@ -98,7 +101,12 @@ pub struct SkiaItemRenderer<'a> {
     state_stack: Vec<SavedState>,
     current_state: RenderState,
     cut_corners: Vec<CutCorners>,
-    return_buffers: Option<(&'a RefCell<Vec<SavedState>>, &'a RefCell<Vec<CutCorners>>)>,
+    glyphs: (Vec<skia_safe::GlyphId>, Vec<skia_safe::Point>),
+    return_buffers: Option<(
+        &'a RefCell<Vec<SavedState>>,
+        &'a RefCell<Vec<CutCorners>>,
+        &'a RefCell<(Vec<skia_safe::GlyphId>, Vec<skia_safe::Point>)>,
+    )>,
     image_cache: &'a ItemCache<Option<skia_safe::Image>>,
     layer_cache: &'a ItemCache<Option<(PhysicalPoint, skia_safe::Image)>>,
     path_cache: &'a ItemCache<Option<(Vector2D<f32, PhysicalPx>, skia_safe::Path)>>,
@@ -207,6 +215,7 @@ impl<'a> SkiaItemRenderer<'a> {
         Self::create(
             canvas,
             window,
+            ScaleFactor::new(window.scale_factor()),
             surface,
             image_cache,
             layer_cache,
@@ -215,6 +224,7 @@ impl<'a> SkiaItemRenderer<'a> {
             box_shadow_cache,
             Vec::new(),
             Vec::new(),
+            (Vec::new(), Vec::new()),
             None,
         )
     }
@@ -223,6 +233,7 @@ impl<'a> SkiaItemRenderer<'a> {
     pub(crate) fn new_with_buffers(
         canvas: &'a skia_safe::Canvas,
         window: &'a i_slint_core::api::Window,
+        scale_factor: ScaleFactor,
         surface: Option<&'a dyn crate::Surface>,
         image_cache: &'a ItemCache<Option<skia_safe::Image>>,
         layer_cache: &'a ItemCache<Option<(PhysicalPoint, skia_safe::Image)>>,
@@ -231,14 +242,19 @@ impl<'a> SkiaItemRenderer<'a> {
         box_shadow_cache: &'a SkiaBoxShadowCache,
         state_stack_buf: &'a RefCell<Vec<SavedState>>,
         cut_corners_buf: &'a RefCell<Vec<CutCorners>>,
+        glyphs_buf: &'a RefCell<(Vec<skia_safe::GlyphId>, Vec<skia_safe::Point>)>,
     ) -> Self {
         let mut state_stack = state_stack_buf.take();
         let mut cut_corners = cut_corners_buf.take();
+        let mut glyphs = glyphs_buf.take();
         state_stack.clear();
         cut_corners.clear();
+        glyphs.0.clear();
+        glyphs.1.clear();
         Self::create(
             canvas,
             window,
+            scale_factor,
             surface,
             image_cache,
             layer_cache,
@@ -247,7 +263,8 @@ impl<'a> SkiaItemRenderer<'a> {
             box_shadow_cache,
             state_stack,
             cut_corners,
-            Some((state_stack_buf, cut_corners_buf)),
+            glyphs,
+            Some((state_stack_buf, cut_corners_buf, glyphs_buf)),
         )
     }
 
@@ -255,6 +272,7 @@ impl<'a> SkiaItemRenderer<'a> {
     fn create(
         canvas: &'a skia_safe::Canvas,
         window: &'a i_slint_core::api::Window,
+        scale_factor: ScaleFactor,
         surface: Option<&'a dyn crate::Surface>,
         image_cache: &'a ItemCache<Option<skia_safe::Image>>,
         layer_cache: &'a ItemCache<Option<(PhysicalPoint, skia_safe::Image)>>,
@@ -263,9 +281,13 @@ impl<'a> SkiaItemRenderer<'a> {
         box_shadow_cache: &'a SkiaBoxShadowCache,
         state_stack: Vec<SavedState>,
         cut_corners: Vec<CutCorners>,
-        return_buffers: Option<(&'a RefCell<Vec<SavedState>>, &'a RefCell<Vec<CutCorners>>)>,
+        glyphs: (Vec<skia_safe::GlyphId>, Vec<skia_safe::Point>),
+        return_buffers: Option<(
+            &'a RefCell<Vec<SavedState>>,
+            &'a RefCell<Vec<CutCorners>>,
+            &'a RefCell<(Vec<skia_safe::GlyphId>, Vec<skia_safe::Point>)>,
+        )>,
     ) -> Self {
-        let scale_factor = ScaleFactor::new(window.scale_factor());
         let m = canvas.local_to_device_as_3x3();
         let device_transform = euclid::Transform2D::new(
             m.scale_x(),
@@ -286,9 +308,11 @@ impl<'a> SkiaItemRenderer<'a> {
                 transform: i_slint_core::lengths::ItemTransform::identity(),
                 device_transform,
                 has_perspective: m.has_perspective(),
+                has_rrect_clip: false,
                 clip: Self::clip_of(canvas, scale_factor),
             },
             cut_corners,
+            glyphs,
             return_buffers,
             image_cache,
             layer_cache,
@@ -526,12 +550,17 @@ impl<'a> SkiaItemRenderer<'a> {
 
     fn text_paint(&self, brush: Brush, size: LogicalSize) -> Option<TextPaint> {
         if let Brush::SolidColor(color) = brush {
-            let paint = self.default_paint().unwrap_or_default();
-            return (color.alpha() > 0).then_some(TextPaint { paint, color: Some(color) });
+            if color.alpha() == 0 {
+                return None;
+            }
+            let mut paint = self.default_paint().unwrap_or_default();
+            let alpha = paint.alpha_f();
+            crate::set_solid_color(&mut paint, &color);
+            return Some(TextPaint { paint, colored: Some((color, alpha)) });
         }
         let size = size * self.scale_factor;
         let paint = self.brush_to_paint(brush, size.width_length(), size.height_length())?;
-        Some(TextPaint { paint, color: None })
+        Some(TextPaint { paint, colored: None })
     }
 
     fn brush_to_shader(
@@ -675,6 +704,33 @@ impl<'a> SkiaItemRenderer<'a> {
                     &i_slint_core::graphics::SharedImageBuffer::RGBA8(pixels),
                 )
                 .map(|image| self.upload(image))
+            })
+        } else if self.is_snapshot
+            && i_slint_core::graphics::DiscardableImage::of(&source).is_some()
+        {
+            // Never pin full CPU pixel copies of discardable covers inside `image_cache` on snapshot.
+            let tiling = item.tiling();
+            let image_fit = if tiling != Default::default() {
+                ImageFit::Preserve
+            } else {
+                item.image_fit()
+            };
+            super::cached_image::as_skia_image(
+                source.clone(),
+                &|| item.target_size(),
+                image_fit,
+                scale_factor,
+                transform_scale,
+                self.canvas,
+                self.surface,
+                true,
+            )
+            .and_then(|skia_image| {
+                if baked {
+                    self.colorize_image(skia_image, colorize)
+                } else {
+                    Some(skia_image)
+                }
             })
         } else {
             if !self.is_snapshot
@@ -1000,16 +1056,22 @@ impl<'a> SkiaItemRenderer<'a> {
 
 impl Drop for SkiaItemRenderer<'_> {
     fn drop(&mut self) {
-        if let Some((states_buf, corners_buf)) = self.return_buffers {
+        if let Some((states_buf, corners_buf, glyphs_buf)) = self.return_buffers {
             let mut states = std::mem::take(&mut self.state_stack);
             let mut corners = std::mem::take(&mut self.cut_corners);
+            let mut glyphs = std::mem::take(&mut self.glyphs);
             states.clear();
             corners.clear();
+            glyphs.0.clear();
+            glyphs.1.clear();
             if states.capacity() > 0 {
                 *states_buf.borrow_mut() = states;
             }
             if corners.capacity() > 0 {
                 *corners_buf.borrow_mut() = corners;
+            }
+            if glyphs.0.capacity() > 0 || glyphs.1.capacity() > 0 {
+                *glyphs_buf.borrow_mut() = glyphs;
             }
         }
     }
@@ -1363,8 +1425,75 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
     fn combine_clip(&mut self, rect: LogicalRect, radius: LogicalBorderRadius) -> bool {
         let rounded_rect =
             to_skia_rrect(&(rect * self.scale_factor), &(radius * self.scale_factor));
-        if !self.clip_with_corners(&rounded_rect) && !self.clip_to_pixels(&rounded_rect) {
+        let snapped = self.clip_with_corners(&rounded_rect) || self.clip_to_pixels(&rounded_rect);
+        if !snapped {
             self.canvas.clip_rrect(rounded_rect, None, true);
+        }
+        let is_rect_clip = snapped || rounded_rect.is_rect();
+        let had_rrect_clip = self.current_state.has_rrect_clip;
+        if !is_rect_clip {
+            self.current_state.has_rrect_clip = true;
+        }
+        if rect.width() <= 0.0 || rect.height() <= 0.0 {
+            self.current_state.clip = LogicalRect::default();
+            return false;
+        }
+        let t = self.current_state.device_transform;
+        if !had_rrect_clip
+            && !self.current_state.has_perspective
+            && t.m12 == 0.0
+            && t.m21 == 0.0
+            && t.m11 > 0.0
+            && t.m22 > 0.0
+        {
+            // Match Skia's `getLocalClipBounds()` exactly: compute integer device clip bounds
+            // (rounded for non-AA pixel-snapped clips, outward floor/ceil for AA rrect clips)
+            // and outset by 1 device pixel on each side before mapping back to local coordinates.
+            let s = self.scale_factor.get();
+            let (sx, sy) = (t.m11 * s, t.m22 * s);
+            let (ix0, iy0, ix1, iy1) = if snapped {
+                let (ax, ay) = (t.m31.round(), t.m32.round());
+                (
+                    (ax + rect.min_x() * s).round(),
+                    (ay + rect.min_y() * s).round(),
+                    (ax + rect.max_x() * s).round(),
+                    (ay + rect.max_y() * s).round(),
+                )
+            } else {
+                (
+                    (rect.min_x() * sx + t.m31).floor(),
+                    (rect.min_y() * sy + t.m32).floor(),
+                    (rect.max_x() * sx + t.m31).ceil(),
+                    (rect.max_y() * sy + t.m32).ceil(),
+                )
+            };
+            if ix1 > ix0 && iy1 > iy0 {
+                let (lx0, ly0) = ((ix0 - 1.0 - t.m31) / sx, (iy0 - 1.0 - t.m32) / sy);
+                let (lx1, ly1) = ((ix1 + 1.0 - t.m31) / sx, (iy1 + 1.0 - t.m32) / sy);
+                let outset_local = LogicalRect::new(
+                    LogicalPoint::new(lx0, ly0),
+                    LogicalSize::new(lx1 - lx0, ly1 - ly0),
+                );
+                if is_rect_clip {
+                    if let Some(clipped) = self.current_state.clip.intersection(&outset_local) {
+                        // Two +1px-outset intervals overlap by > 2px iff their inner device rects overlap.
+                        if clipped.width() * sx > 2.01 && clipped.height() * sy > 2.01 {
+                            self.current_state.clip = clipped;
+                            return true;
+                        }
+                    }
+                } else if outset_local.width() * sx > 2.01
+                    && outset_local.height() * sy > 2.01
+                    && outset_local.min_x() >= self.current_state.clip.min_x()
+                    && outset_local.min_y() >= self.current_state.clip.min_y()
+                    && outset_local.max_x() <= self.current_state.clip.max_x()
+                    && outset_local.max_y() <= self.current_state.clip.max_y()
+                {
+                    // Rounded clip fully inside current clip: bounding box cannot tighten at corners.
+                    self.current_state.clip = outset_local;
+                    return true;
+                }
+            }
         }
         let bounds = self.canvas.local_clip_bounds();
         self.current_state.clip = from_skia_rect(&bounds.unwrap_or_default()) / self.scale_factor;
@@ -1641,29 +1770,30 @@ impl<'a> LayerRenderer<'a> for SkiaItemRenderer<'a> {
     }
 }
 
-/// What text is drawn with. The font decides how its color gets into the paint.
+/// What text is drawn with. Solid color is already applied on `paint` so normal glyph runs borrow
+/// `&paint` without cloning `SkPaint`; colored-emoji runs rebuild with a color shader from `colored`.
 #[derive(Clone)]
 pub struct TextPaint {
     paint: skia_safe::Paint,
-    /// Not in the paint yet.
-    color: Option<Color>,
+    /// Original solid color and layer opacity, used only for glyphs with colors of their own.
+    colored: Option<(Color, f32)>,
 }
 
 impl TextPaint {
     /// For glyphs with colors of their own. They take the opacity of the paint but not its color,
     /// so the opacity of the color must not get into the paint.
-    fn for_colored_glyphs(mut self) -> skia_safe::Paint {
-        if let Some(color) = &self.color {
-            self.paint.set_shader(crate::color_shader(color));
+    fn for_colored_glyphs(&self) -> skia_safe::Paint {
+        let mut paint = self.paint.clone();
+        if let Some((color, alpha)) = &self.colored {
+            paint.set_color(skia_safe::Color::BLACK);
+            paint.set_alpha_f(*alpha);
+            paint.set_shader(crate::color_shader(color));
         }
-        self.paint
+        paint
     }
 
     /// For everything else.
-    fn solid(mut self) -> skia_safe::Paint {
-        if let Some(color) = &self.color {
-            crate::set_solid_color(&mut self.paint, color);
-        }
+    fn solid(self) -> skia_safe::Paint {
         self.paint
     }
 }
@@ -1723,7 +1853,7 @@ impl GlyphRenderer for SkiaItemRenderer<'_> {
         font_size: PhysicalLength,
         _normalized_coords: &[i16],
         synthesis: &fontique::Synthesis,
-        brush: Self::PlatformBrush,
+        brush: &Self::PlatformBrush,
         y_offset: sharedparley::PhysicalLength,
         glyphs_it: &mut dyn Iterator<Item = sharedparley::parley::layout::Glyph>,
     ) {
@@ -1732,7 +1862,13 @@ impl GlyphRenderer for SkiaItemRenderer<'_> {
         else {
             return;
         };
-        let brush = if has_colors { brush.for_colored_glyphs() } else { brush.solid() };
+        let colored_paint;
+        let paint = if has_colors && brush.colored.is_some() {
+            colored_paint = brush.for_colored_glyphs();
+            &colored_paint
+        } else {
+            &brush.paint
+        };
         let mut style = crate::text_blobs::Style {
             typeface: type_face.unique_id(),
             size: font_size.get(),
@@ -1754,31 +1890,26 @@ impl GlyphRenderer for SkiaItemRenderer<'_> {
             font.set_skew_x(style.skew);
         }
 
-        std::thread_local! {
-            /// Every run of text needs both lists, dozens of times per frame.
-            static GLYPHS: std::cell::RefCell<(Vec<skia_safe::GlyphId>, Vec<skia_safe::Point>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+        let (ids, positions) = &mut self.glyphs;
+        ids.clear();
+        positions.clear();
+        for g in glyphs_it {
+            ids.push(g.id as skia_safe::GlyphId);
+            positions.push(skia_safe::Point::new(g.x, g.y + y_offset.get()));
         }
-        GLYPHS.with_borrow_mut(|(ids, positions)| {
-            ids.clear();
-            positions.clear();
-            for g in glyphs_it {
-                ids.push(g.id as skia_safe::GlyphId);
-                positions.push(skia_safe::Point::new(g.x, g.y + y_offset.get()));
-            }
-            if let Some(blob) =
-                self.text_blobs.and_then(|blobs| blobs.get(style, &font, ids, positions))
-            {
-                self.canvas.draw_text_blob(&blob, skia_safe::Point::default(), &brush);
-                return;
-            }
-            self.canvas.draw_glyphs_at(
-                ids,
-                skia_safe::canvas::GlyphPositions::Points(positions),
-                skia_safe::Point::default(),
-                &font,
-                &brush,
-            );
-        });
+        if let Some(blob) =
+            self.text_blobs.and_then(|blobs| blobs.get(style, &font, ids, positions))
+        {
+            self.canvas.draw_text_blob(&blob, skia_safe::Point::default(), paint);
+            return;
+        }
+        self.canvas.draw_glyphs_at(
+            ids,
+            skia_safe::canvas::GlyphPositions::Points(positions),
+            skia_safe::Point::default(),
+            &font,
+            paint,
+        );
     }
 
     fn fill_rectangle(

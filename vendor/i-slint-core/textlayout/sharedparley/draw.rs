@@ -61,7 +61,7 @@ pub trait GlyphRenderer: crate::item_rendering::ItemRenderer {
         font_size: PhysicalLength,
         normalized_coords: &[i16],
         synthesis: &fontique::Synthesis,
-        brush: Self::PlatformBrush,
+        brush: &Self::PlatformBrush,
         y_offset: PhysicalLength,
         glyphs_it: &mut dyn Iterator<Item = parley::layout::Glyph>,
     );
@@ -288,7 +288,7 @@ impl TextParagraph {
                                 // "…" layout, so it always renders upright regardless of the
                                 // elided run's style.
                                 &fontique::Synthesis::default(),
-                                default_fill_brush.clone(),
+                                default_fill_brush,
                                 para_y,
                                 &mut core::iter::once(ellipsis_glyph),
                             );
@@ -579,24 +579,39 @@ impl TextParagraph {
         let synthesis = run.synthesis();
         let brush = &glyph_run.style().brush;
 
+        enum MaybeOwned<'a, T> {
+            Borrowed(&'a T),
+            Owned(T),
+        }
+        impl<T> core::ops::Deref for MaybeOwned<'_, T> {
+            type Target = T;
+            #[inline]
+            fn deref(&self) -> &T {
+                match self {
+                    Self::Borrowed(r) => r,
+                    Self::Owned(v) => v,
+                }
+            }
+        }
+
         let (fill_brush, stroke_style) = match override_fill_brush {
             // Selection wins over a `Style::Color` span and over a link color: text under the
             // highlight has to stay legible against the selection background.
-            Some(selection_brush) => (selection_brush.clone(), &None),
+            Some(selection_brush) => (MaybeOwned::Borrowed(selection_brush), &None),
             None => match (brush.override_fill_color, brush.link_color) {
                 (Some(color), _) => {
                     let Some(color_brush) = item_renderer.platform_brush_for_color(&color) else {
                         return;
                     };
-                    (color_brush.clone(), &None)
+                    (MaybeOwned::Owned(color_brush), &None)
                 }
                 (None, Some(color)) => {
                     let Some(link_brush) = item_renderer.platform_brush_for_color(&color) else {
                         return;
                     };
-                    (link_brush.clone(), &None)
+                    (MaybeOwned::Owned(link_brush), &None)
                 }
-                (None, None) => (default_fill_brush.clone(), &brush.stroke),
+                (None, None) => (MaybeOwned::Borrowed(default_fill_brush), &brush.stroke),
             },
         };
 
@@ -604,7 +619,7 @@ impl TextParagraph {
             Some(TextStrokeStyle::Outside) => {
                 let glyphs = glyphs_it.collect::<alloc::vec::Vec<_>>();
 
-                if let Some(stroke_brush) = default_stroke_brush.clone() {
+                if let Some(stroke_brush) = default_stroke_brush.as_ref() {
                     item_renderer.draw_glyph_run(
                         run.font(),
                         PhysicalLength::new(run.font_size()),
@@ -621,7 +636,7 @@ impl TextParagraph {
                     PhysicalLength::new(run.font_size()),
                     normalized_coords,
                     &synthesis,
-                    fill_brush.clone(),
+                    &fill_brush,
                     para_y,
                     &mut glyphs.into_iter(),
                 );
@@ -634,12 +649,12 @@ impl TextParagraph {
                     PhysicalLength::new(run.font_size()),
                     normalized_coords,
                     &synthesis,
-                    fill_brush.clone(),
+                    &fill_brush,
                     para_y,
                     &mut glyphs.iter().cloned(),
                 );
 
-                if let Some(stroke_brush) = default_stroke_brush.clone() {
+                if let Some(stroke_brush) = default_stroke_brush.as_ref() {
                     item_renderer.draw_glyph_run(
                         run.font(),
                         PhysicalLength::new(run.font_size()),
@@ -657,7 +672,7 @@ impl TextParagraph {
                     PhysicalLength::new(run.font_size()),
                     normalized_coords,
                     &synthesis,
-                    fill_brush.clone(),
+                    &fill_brush,
                     para_y,
                     glyphs_it,
                 );
@@ -685,7 +700,7 @@ impl TextParagraph {
         if glyph_run.style().underline.is_some() {
             item_renderer.fill_rectangle(
                 decoration(item_renderer, metrics.underline_offset, metrics.underline_size),
-                fill_brush.clone(),
+                (*fill_brush).clone(),
                 PhysicalLength::zero(),
                 None,
             );
@@ -694,7 +709,7 @@ impl TextParagraph {
         if glyph_run.style().strikethrough.is_some() {
             item_renderer.fill_rectangle(
                 decoration(item_renderer, metrics.strikethrough_offset, metrics.strikethrough_size),
-                fill_brush,
+                (*fill_brush).clone(),
                 PhysicalLength::zero(),
                 None,
             );

@@ -377,6 +377,10 @@ impl super::Surface for OpenGLSurface {
             self.gr_context.borrow_mut().free_gpu_resources();
         }
     }
+
+    fn abandon_gpu_context(&self) {
+        self.gr_context.borrow_mut().abandon();
+    }
 }
 
 impl OpenGLSurface {

@@ -612,6 +612,7 @@ pub struct SkiaRenderer {
     text_blobs: text_blobs::TextBlobs,
     state_stack_buf: RefCell<Vec<itemrenderer::SavedState>>,
     cut_corners_buf: RefCell<Vec<itemrenderer::CutCorners>>,
+    glyphs_buf: RefCell<(Vec<skia_safe::GlyphId>, Vec<skia_safe::Point>)>,
     dirty_region_debug_mode: DirtyRegionDebugMode,
     /// The dirty regions of the last frames, most recent first.
     /// A buffer of age n misses the first n - 1, so ages above 5 get a full repaint.
@@ -671,6 +672,7 @@ impl SkiaRenderer {
             text_blobs: Default::default(),
             state_stack_buf: Default::default(),
             cut_corners_buf: Default::default(),
+            glyphs_buf: Default::default(),
             dirty_region_debug_mode: Default::default(),
             dirty_region_history: Default::default(),
             shared_context: context.clone(),
@@ -809,23 +811,28 @@ impl SkiaRenderer {
 
     /// Releases the graphics caches and destroys the surface.
     fn clear_surface(&self) {
-        self.clear_graphics_caches();
-
         let Some(surface) = self.surface.borrow_mut().take() else {
+            self.clear_graphics_caches();
             return;
         };
 
-        // If we've rendered a frame before, then we need to invoke the RenderingTearDown notifier.
-        if !self.rendering_first_time.get() {
-            self.with_rendering_notifier(|callback| {
-                surface
-                    .with_active_surface(&mut || {
-                        surface.with_graphics_api(&mut |api| {
-                            callback.notify(RenderingState::RenderingTeardown, &api)
-                        })
+        // Activate the context before dropping GPU-backed cached images; if activation fails
+        // (lost EGL context), abandon Skia's context first so dropping caches never calls glDelete*.
+        let mut cleared = false;
+        let _ = surface.with_active_surface(&mut || {
+            cleared = true;
+            self.clear_graphics_caches();
+            if !self.rendering_first_time.get() {
+                self.with_rendering_notifier(|callback| {
+                    surface.with_graphics_api(&mut |api| {
+                        callback.notify(RenderingState::RenderingTeardown, &api)
                     })
-                    .ok();
-            });
+                });
+            }
+        });
+        if !cleared {
+            surface.abandon_gpu_context();
+            self.clear_graphics_caches();
         }
 
         drop(surface);
@@ -891,6 +898,7 @@ impl SkiaRenderer {
                 surface.free_gpu_resources();
             });
             if !cleared {
+                surface.abandon_gpu_context();
                 clear();
             }
         } else {
@@ -1017,6 +1025,12 @@ impl SkiaRenderer {
     ) -> Result<Option<DirtyRegion>, PlatformError> {
         let window_inner = WindowInner::from_pub(window);
         let window_adapter = window_inner.window_adapter();
+        let scale_factor_f32 = window_inner.scale_factor();
+        let scale_factor = ScaleFactor::new(scale_factor_f32);
+        let physical_size = window.size();
+        let logical_window_size = i_slint_core::lengths::logical_size_from_api(
+            physical_size.to_logical(scale_factor_f32),
+        );
 
         self.image_cache.clear_cache_if_scale_factor_changed(window);
         self.path_cache.clear_cache_if_scale_factor_changed(window);
@@ -1028,6 +1042,7 @@ impl SkiaRenderer {
         let mut skia_item_renderer = itemrenderer::SkiaItemRenderer::new_with_buffers(
             skia_canvas,
             window,
+            scale_factor,
             surface,
             &self.image_cache,
             &self.layer_cache,
@@ -1036,6 +1051,7 @@ impl SkiaRenderer {
             &self.box_shadow_cache,
             &self.state_stack_buf,
             &self.cut_corners_buf,
+            &self.glyphs_buf,
         );
         skia_item_renderer.texture_cache = Some(&self.texture_cache);
         skia_item_renderer.text_blobs = Some(&self.text_blobs);
@@ -1059,11 +1075,6 @@ impl SkiaRenderer {
         if invoke_rendering_notifier && !is_snapshot {
             paints_whole |= self.had_underlay.replace(has_underlay) != has_underlay;
         }
-
-        let scale_factor = ScaleFactor::new(window_inner.scale_factor());
-        let logical_window_size = i_slint_core::lengths::logical_size_from_api(
-            window.size().to_logical(window_inner.scale_factor()),
-        );
 
         let mut dirty_region = None;
 
@@ -1121,7 +1132,7 @@ impl SkiaRenderer {
                 }
 
                 partial_renderer.dirty_region =
-                    whole_tiles(&partial_renderer.dirty_region, scale_factor, window.size());
+                    whole_tiles(&partial_renderer.dirty_region, scale_factor, physical_size);
                 dirty_region = partial_renderer.dirty_region.clone().into();
 
                 // A frame that starts over is whole by itself and tells nothing. The bounds of
@@ -1164,7 +1175,7 @@ impl SkiaRenderer {
 
             if let (Some(surface), Some(dirty_region)) = (surface, &dirty_region) {
                 // The driver has to know before the first command of the frame reaches it.
-                surface.set_damage_region(dirty_region, scale_factor, window.size());
+                surface.set_damage_region(dirty_region, scale_factor, physical_size);
             }
 
             let mut is_cleared = true;
@@ -1185,9 +1196,7 @@ impl SkiaRenderer {
                     item_renderer.draw_rectangle(
                         window_item.as_pin_ref(),
                         &window_item_rc,
-                        i_slint_core::lengths::logical_size_from_api(
-                            window.size().to_logical(window_inner.scale_factor()),
-                        ),
+                        logical_window_size,
                         &window_item.as_pin_ref().cached_rendering_data,
                     );
                 }
@@ -1201,10 +1210,14 @@ impl SkiaRenderer {
                     ctx.flush(None).map_err(|err| format!("Skia renderer: {err}"))?;
                 }
 
-                let size = window.size();
                 UNDERLAY_REGION.set(match &dirty_region {
-                    Some(region) => window_rects(region, scale_factor, size),
-                    None => WindowRects::single([0, 0, size.width as i32, size.height as i32]),
+                    Some(region) => window_rects(region, scale_factor, physical_size),
+                    None => WindowRects::single([
+                        0,
+                        0,
+                        physical_size.width as i32,
+                        physical_size.height as i32,
+                    ]),
                 });
                 if let Some(surface) = surface {
                     self.with_rendering_notifier(|callback| {
@@ -1535,6 +1548,8 @@ pub trait Surface {
 
     /// Drops the GPU resources Skia caches, such as glyph atlases and uploaded images.
     fn free_gpu_resources(&self) {}
+    /// Marks any underlying GPU context as abandoned when it cannot be made current before cleanup.
+    fn abandon_gpu_context(&self) {}
 }
 
 pub trait SkiaRendererExt {

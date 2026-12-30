@@ -8,6 +8,7 @@ use i_slint_core::graphics::{DiscardableImage, Image, Pixels, SharedImageBuffer}
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 #[derive(Default, Clone, Copy)]
 struct FastBuildHasher;
@@ -54,22 +55,20 @@ impl Hasher for FastHasher {
 /// Pictures nobody shows are kept up to this many bytes, unless the application says otherwise.
 const BUDGET: usize = 24 << 20;
 
-std::thread_local! {
-    static CURRENT_BUDGET: Cell<usize> = const { Cell::new(BUDGET) };
-    static BUDGET_GENERATION: Cell<u64> = const { Cell::new(0) };
-    static CLEAR_GENERATION: Cell<u64> = const { Cell::new(0) };
-}
+static CURRENT_BUDGET: AtomicUsize = AtomicUsize::new(BUDGET);
+static BUDGET_GENERATION: AtomicU64 = AtomicU64::new(0);
+static CLEAR_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// How many bytes of textures to keep for pictures that nobody shows now.
 pub fn set_texture_budget(bytes: usize) {
-    if CURRENT_BUDGET.replace(bytes) != bytes {
-        BUDGET_GENERATION.set(BUDGET_GENERATION.get().wrapping_add(1));
+    if CURRENT_BUDGET.swap(bytes, Ordering::Relaxed) != bytes {
+        BUDGET_GENERATION.fetch_add(1, Ordering::Release);
     }
 }
 
 /// Drops cached textures on the next frame (inside the active graphics context).
 pub fn clear_texture_cache() {
-    CLEAR_GENERATION.set(CLEAR_GENERATION.get().wrapping_add(1));
+    CLEAR_GENERATION.fetch_add(1, Ordering::Release);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -151,7 +150,7 @@ impl Inner {
             self.bytes = self.bytes.saturating_sub(old.bytes);
         }
         self.bytes += bytes;
-        self.evict_to(CURRENT_BUDGET.get(), true);
+        self.evict_to(CURRENT_BUDGET.load(Ordering::Relaxed), true);
     }
 }
 
@@ -192,8 +191,8 @@ fn buffer_key(buffer: &SharedImageBuffer) -> Option<(Key, usize)> {
 impl TextureCache {
     /// Applies pending clears or budget reductions while the graphics context is current.
     pub fn sync(&self) {
-        let clear_epoch = CLEAR_GENERATION.get();
-        let budget_epoch = BUDGET_GENERATION.get();
+        let clear_epoch = CLEAR_GENERATION.load(Ordering::Acquire);
+        let budget_epoch = BUDGET_GENERATION.load(Ordering::Acquire);
         if self.cleared_gen.get() != clear_epoch {
             *self.inner.borrow_mut() = Default::default();
             self.cleared_gen.set(clear_epoch);
@@ -201,7 +200,7 @@ impl TextureCache {
             return;
         }
         if self.budget_gen.get() != budget_epoch {
-            self.inner.borrow_mut().evict_to(CURRENT_BUDGET.get(), false);
+            self.inner.borrow_mut().evict_to(CURRENT_BUDGET.load(Ordering::Relaxed), false);
             self.budget_gen.set(budget_epoch);
         }
     }
@@ -272,8 +271,8 @@ impl TextureCache {
     /// The textures are gone together with the surface.
     pub fn clear(&self) {
         *self.inner.borrow_mut() = Default::default();
-        self.cleared_gen.set(CLEAR_GENERATION.get());
-        self.budget_gen.set(BUDGET_GENERATION.get());
+        self.cleared_gen.set(CLEAR_GENERATION.load(Ordering::Acquire));
+        self.budget_gen.set(BUDGET_GENERATION.load(Ordering::Acquire));
         self.was_lost.set(true);
     }
 

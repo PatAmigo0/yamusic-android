@@ -140,9 +140,23 @@ enum RepeatedInstanceState {
 #[derive(Default)]
 struct RepeaterInner {
     instances: Vec<(RepeatedInstanceState, Option<ItemTreeRc>)>,
+    /// Cached immutable snapshot of `instances` for lock-free traversal without cloning `VRc`.
+    snapshot: Option<alloc::rc::Rc<[Option<ItemTreeRc>]>>,
     /// ListView-specific layout state (offset, cached heights, scroll position).
     layout_state: RepeaterLayoutState,
     scroll_to_row: Option<scroll::ScrollToRowRequest>,
+}
+
+impl RepeaterInner {
+    fn snapshot(&mut self) -> alloc::rc::Rc<[Option<ItemTreeRc>]> {
+        if let Some(snap) = &self.snapshot {
+            return snap.clone();
+        }
+        let snap: alloc::rc::Rc<[Option<ItemTreeRc>]> =
+            self.instances.iter().map(|c| c.1.clone()).collect();
+        self.snapshot = Some(snap.clone());
+        snap
+    }
 }
 
 /// Persistent layout state for a ListView repeater.
@@ -633,10 +647,12 @@ impl RepeaterInstanceOps for RustRepeaterOps<'_> {
     }
 
     fn splice(&mut self, position: usize, remove: usize, add: usize) {
-        self.inner.borrow_mut().instances.splice(
+        let mut inner = self.inner.borrow_mut();
+        inner.instances.splice(
             position..position + remove,
             core::iter::repeat_with(|| (RepeatedInstanceState::Dirty, None)).take(add),
         );
+        inner.snapshot = None;
     }
 
     fn ensure_updated(&mut self, instance_idx: usize, row: usize) -> bool {
@@ -650,7 +666,11 @@ impl RepeaterInstanceOps for RustRepeaterOps<'_> {
             let instance = c.1.get_or_insert_with(|| self.typed.create());
             self.typed.update(instance, row);
             c.0 = RepeatedInstanceState::Clean;
-            (created, instance.clone())
+            let inst = instance.clone();
+            if created {
+                inner.snapshot = None;
+            }
+            (created, inst)
         };
         if created {
             // #13723
@@ -701,6 +721,7 @@ impl RepeaterInner {
             index..index,
             core::iter::repeat_n((RepeatedInstanceState::Dirty, None), count),
         );
+        self.snapshot = None;
         for c in self.instances[index + count..].iter_mut() {
             // Because all the indexes are dirty
             c.0 = RepeatedInstanceState::Dirty;
@@ -733,6 +754,7 @@ impl RepeaterInner {
             count = self.instances.len() - index;
         }
         self.instances.drain(index..(index + count));
+        self.snapshot = None;
         for c in self.instances[index..].iter_mut() {
             // Because all the indexes are dirty
             c.0 = RepeatedInstanceState::Dirty;
@@ -796,7 +818,9 @@ impl<T: RepeatedItemTree> ModelChangeListener for RepeaterTracker<T> {
 
     fn reset(self: Pin<&Self>) {
         self.instances_changed();
-        self.inner.borrow_mut().instances.clear();
+        let mut inner = self.inner.borrow_mut();
+        inner.instances.clear();
+        inner.snapshot = None;
     }
 }
 
@@ -1215,19 +1239,12 @@ fn listview_ensure_instance_row_visible(
 /// Ensures that the children of the instances are instantiated.
 /// Returns whether any of them changed.
 fn ensure_children_instantiated(inner: &RefCell<RepeaterInner>) -> bool {
-    // We can't keep inner borrowed because instantiating a child might modify the model.
+    // Use an immutable snapshot so model mutations during instantiation cannot skip rows
+    // and steady-state traversals avoid cloning `ItemTreeRc` per element.
+    let snapshot = inner.borrow_mut().snapshot();
     let mut changed = false;
-    let mut i = 0;
-    loop {
-        let instance = {
-            let borrowed = inner.borrow();
-            let Some((_, instance)) = borrowed.instances.get(i) else { break };
-            instance.clone()
-        };
-        i += 1;
-        if let Some(instance) = instance {
-            changed |= crate::item_tree::ensure_item_tree_instantiated(&instance);
-        }
+    for instance in snapshot.iter().flatten() {
+        changed |= crate::item_tree::ensure_item_tree_instantiated(instance);
     }
     changed
 }
@@ -1247,13 +1264,13 @@ fn visit_instances(
     order: TraversalOrder,
     mut visitor: crate::item_tree::ItemVisitorRefMut,
 ) -> crate::item_tree::VisitChildrenResult {
-    // We can't keep inner borrowed because the event might modify the model
-    let count = inner.borrow().instances.len() as u32;
+    // Release the RefCell borrow before invoking visitor while keeping old instances alive.
+    let snapshot = inner.borrow_mut().snapshot();
+    let count = snapshot.len() as u32;
     for i in 0..count {
         let i = if order == TraversalOrder::BackToFront { i } else { count - i - 1 };
-        let c = inner.borrow().instances.get(i as usize).and_then(|c| c.1.clone());
-        if let Some(c) = c
-            && visit_instance(&c, order, visitor.borrow_mut())
+        if let Some(c) = &snapshot[i as usize]
+            && visit_instance(c, order, visitor.borrow_mut())
         {
             return crate::item_tree::VisitChildrenResult::abort(i, 0);
         }
@@ -1280,7 +1297,8 @@ struct ConditionalInner {
     model: Property<bool>,
     #[pin]
     instance_generation: Property<()>,
-    instance: RefCell<Option<ItemTreeRc>>,
+    /// Wrapped in `Rc` so `visit` clones a non-atomic `Rc` instead of an atomic `ItemTreeRc`.
+    instance: RefCell<Option<alloc::rc::Rc<ItemTreeRc>>>,
 }
 
 impl Default for ConditionalInner {
@@ -1308,7 +1326,7 @@ impl ConditionalInner {
         let changed = if !model {
             self.instance.take().is_some()
         } else if self.instance.borrow().is_none() {
-            let i = crate::properties::evaluate_no_tracking(create);
+            let i = alloc::rc::Rc::new(crate::properties::evaluate_no_tracking(create));
             self.instance.replace(Some(i.clone()));
             // #13723
             self.instance_generation.mark_dirty();
@@ -1320,8 +1338,9 @@ impl ConditionalInner {
         if changed {
             self.instance_generation.mark_dirty();
         }
-        if let Some(instance) = self.instance.borrow().as_ref() {
-            crate::item_tree::ensure_item_tree_instantiated(instance) || changed
+        let instance = self.instance.borrow().clone();
+        if let Some(instance) = instance {
+            crate::item_tree::ensure_item_tree_instantiated(&instance) || changed
         } else {
             changed
         }
@@ -1418,7 +1437,7 @@ impl<C: RepeatedItemTree + 'static> Conditional<C> {
         if index != 0 {
             return None;
         }
-        self.inner.instance.borrow().as_ref().map(downcast)
+        self.inner.instance.borrow().as_ref().map(|i| downcast(i))
     }
 
     /// Return true if the Repeater as empty
@@ -1428,7 +1447,7 @@ impl<C: RepeatedItemTree + 'static> Conditional<C> {
 
     /// Returns a vector containing all instances
     pub fn instances_vec(&self) -> Vec<ItemTreeRc<C>> {
-        self.inner.instance.borrow().as_ref().map(downcast).into_iter().collect()
+        self.inner.instance.borrow().as_ref().map(|i| downcast(i)).into_iter().collect()
     }
 }
 

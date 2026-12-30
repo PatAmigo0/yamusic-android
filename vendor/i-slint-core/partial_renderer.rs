@@ -197,14 +197,12 @@ impl CachedItemBoundingBoxAndTransform {
     }
 }
 
-crate::thread_local! {
-    /// Counts the item trees that came and went.
-    static ITEM_TREES: Cell<u64> = const { Cell::new(0) }
-}
+/// Counts the item trees that came and went.
+static ITEM_TREES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// An item tree was created or destroyed: no property tells a [`Branch`] about that.
 pub(crate) fn item_trees_changed() {
-    ITEM_TREES.with(|count| count.set(count.get().wrapping_add(1)));
+    ITEM_TREES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
 }
 
 /// What is known about everything below an item, to go past it when nothing there has changed.
@@ -569,7 +567,7 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
 
     /// Consumes per-frame full-pass triggers once across all components of the frame.
     fn begin_frame(&mut self) -> bool {
-        let item_trees = ITEM_TREES.with(|count| count.get());
+        let item_trees = ITEM_TREES.load(core::sync::atomic::Ordering::Relaxed);
         let mut cache = self.cache.borrow_mut();
         let known = core::mem::replace(&mut cache.item_trees, item_trees);
         let full = known != item_trees || cache.has_backdrop_blur;
