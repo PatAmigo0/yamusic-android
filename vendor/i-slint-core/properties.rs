@@ -607,6 +607,12 @@ mod current_binding_storage {
     }
 
     #[cfg(feature = "std")]
+    #[inline(always)]
+    pub(super) fn any_binding_evaluating() -> bool {
+        BINDINGS_EVALUATING.load(core::sync::atomic::Ordering::Relaxed) != 0
+    }
+
+    #[cfg(feature = "std")]
     pub(super) fn with<T>(f: impl FnOnce(Option<*const BindingHolder>) -> T) -> T {
         if BINDINGS_EVALUATING.load(core::sync::atomic::Ordering::Relaxed) == 0 {
             return f(None);
@@ -1057,7 +1063,24 @@ impl PropertyHandle {
     }
 
     /// Register this property as a dependency to the current binding being evaluated
+    #[inline]
     fn register_as_dependency_to_current_binding(
+        self: Pin<&Self>,
+        #[cfg(slint_debug_property)] debug_name: &str,
+    ) {
+        #[cfg(feature = "std")]
+        if !current_binding_storage::any_binding_evaluating() {
+            return;
+        }
+        self.register_as_dependency_slow(
+            #[cfg(slint_debug_property)]
+            debug_name,
+        );
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn register_as_dependency_slow(
         self: Pin<&Self>,
         #[cfg(slint_debug_property)] debug_name: &str,
     ) {
@@ -1690,7 +1713,18 @@ impl<const NEEDS_SET_DIRTY: bool, DirtyHandler: PropertyDirtyHandler>
     }
 
     /// Registers this property tracker as a dependency to the current binding being evaluated.
+    #[inline]
     pub fn register_as_dependency_to_current_binding(self: Pin<&Self>) {
+        #[cfg(feature = "std")]
+        if !current_binding_storage::any_binding_evaluating() {
+            return;
+        }
+        self.register_as_dependency_slow();
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn register_as_dependency_slow(self: Pin<&Self>) {
         // Safety: only reading dep_nodes, not moving it
         if !NEEDS_SET_DIRTY && unsafe { (*self.holder.dep_nodes.get()).is_empty() } {
             return;

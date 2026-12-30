@@ -131,16 +131,18 @@ struct Tween {
     from: f32,
     to: f32,
     start: Instant,
+    end: Instant,
     ms: f32,
 }
 
 impl Tween {
-    fn new(v: f32) -> Tween {
-        Tween { from: v, to: v, start: Instant::now(), ms: 1.0 }
+    fn new(v: f32, now: Instant) -> Tween {
+        Tween { from: v, to: v, start: now, end: now, ms: 1.0 }
     }
 
+    #[inline]
     fn done(&self, now: Instant) -> bool {
-        now.duration_since(self.start).as_secs_f32() * 1000.0 >= self.ms
+        now >= self.end
     }
 
     fn go(&mut self, to: f32, ms: f32, now: Instant) {
@@ -148,13 +150,14 @@ impl Tween {
         self.to = to;
         self.start = now;
         self.ms = ms.max(1.0);
+        self.end = now + std::time::Duration::from_secs_f32(self.ms / 1000.0);
     }
 
     fn get(&self, now: Instant) -> f32 {
-        if self.done(now) {
+        if now >= self.end {
             return self.to;
         }
-        let t = (now.duration_since(self.start).as_secs_f32() * 1000.0 / self.ms).clamp(0.0, 1.0);
+        let t = (now.saturating_duration_since(self.start).as_secs_f32() * 1000.0 / self.ms).clamp(0.0, 1.0);
         let eased = ((t + 1.0) * std::f32::consts::PI).cos() / 2.0 + 0.5;
         self.from + (self.to - self.from) * eased
     }
@@ -371,9 +374,9 @@ impl Wave {
         let blit_tex = gl.get_uniform_location(blit, "u_tex");
         let now = Instant::now();
         let palette = mood::palette(None);
-        let mut alpha = Tween::new(0.01);
+        let mut alpha = Tween::new(0.01, now);
         alpha.go(1.0, 220.0, now);
-        let mut blobs = Tween::new(0.01);
+        let mut blobs = Tween::new(0.01, now);
         blobs.go(1.0, 320.0, now);
         Ok(Wave {
             gl,
@@ -394,7 +397,7 @@ impl Wave {
             blobs,
             from: palette,
             to: palette,
-            mix: Tween::new(1.0),
+            mix: Tween::new(1.0, now),
             mood: None,
             audio: AudioMeter::default(),
         })
@@ -408,7 +411,7 @@ impl Wave {
         let now = Instant::now();
         self.from = self.palette(now);
         self.to = mood::palette(mood);
-        self.mix = Tween::new(0.0);
+        self.mix = Tween::new(0.0, now);
         self.mix.go(1.0, TRANSITION_MS, now);
         self.mood = mood;
         self.dirty = true;
@@ -416,8 +419,8 @@ impl Wave {
     }
 
     /// Что изменится под интерфейсом в кадре. `moves`: пора сдвинуть пятно.
-    fn changes(&self, place: (u32, u32, i32), moves: bool, scale: f32, now: Instant) -> Underlay {
-        if self.unfinished(now) || self.place != place {
+    fn changes(&self, place: (u32, u32, i32), moves: bool, scale: f32, animating: bool) -> Underlay {
+        if self.dirty || animating || self.place != place {
             return Underlay::Whole;
         }
         if !moves {
@@ -426,13 +429,8 @@ impl Wave {
         Underlay::Changed { top: 0.0, bottom: place.1 as f32 / scale * self.scene.bottom() }
     }
 
-    /// Картинка ещё меняется сама: появляется или переходит к цветам нового трека.
-    fn unfinished(&self, now: Instant) -> bool {
-        self.dirty || self.animating(now)
-    }
-
     fn animating(&self, now: Instant) -> bool {
-        ![&self.mix, &self.alpha, &self.blobs].iter().all(|t| t.done(now))
+        !(self.mix.done(now) && self.alpha.done(now) && self.blobs.done(now))
     }
 
     fn palette(&self, now: Instant) -> Palette {
@@ -455,7 +453,7 @@ impl Wave {
     ///
     /// # Safety
     /// Вызывать только из колбэка отрисовки Slint, где контекст GL текущий.
-    pub unsafe fn draw(&mut self, place: (u32, u32, i32), region: &[[i32; 4]], moves: bool, playing: bool, now: Instant) -> bool {
+    pub unsafe fn draw(&mut self, place: (u32, u32, i32), region: &[[i32; 4]], moves: bool, playing: bool, now: Instant, animating: bool) -> bool {
         let (width, height, shift) = place;
         if width == 0 || height == 0 {
             return false;
@@ -528,7 +526,6 @@ impl Wave {
         gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 0, 0);
 
         // Волна в маленькую текстуру: при неподвижной картинке пересчёт шейдера не нужен.
-        let animating = self.animating(now);
         if self.dirty || moves || animating {
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.fbo));
             gl.viewport(0, 0, tw, th);
@@ -767,8 +764,8 @@ struct Motion {
     each_frame: Cell<bool>,
     /// Волна на паузе: течёт медленнее.
     idle: Cell<bool>,
-    /// Параметры окна и время, уже снятые в `underlay_query` в этом же кадре.
-    frame: Cell<Option<((u32, u32, i32), Instant)>>,
+    /// Параметры окна, время и флаг перехода, уже снятые в `underlay_query` в этом же кадре.
+    frame: Cell<Option<((u32, u32, i32), Instant, bool)>>,
 }
 
 impl Motion {
@@ -860,8 +857,9 @@ pub fn install_wave(ui: &crate::App, scene: Rc<Scene>, wave: Rc<RefCell<Option<W
         };
         let p = place(&ui);
         let now = Instant::now();
-        moves.frame.set(Some((p, now)));
-        w.changes(p, moves.due.get(), ui.window().scale_factor(), now)
+        let animating = w.animating(now);
+        moves.frame.set(Some((p, now, animating)));
+        w.changes(p, moves.due.get(), ui.window().scale_factor(), animating)
     });
 
     let weak = ui.as_weak();
@@ -871,9 +869,12 @@ pub fn install_wave(ui: &crate::App, scene: Rc<Scene>, wave: Rc<RefCell<Option<W
             let Some(ui) = weak.upgrade() else { return };
             if let Some(w) = wave.borrow_mut().as_mut() {
                 let region = i_slint_renderer_skia::underlay_region();
-                let (p, now) = motion.frame.take().unwrap_or_else(|| (place(&ui), Instant::now()));
+                let (p, now, animating) = motion.frame.take().unwrap_or_else(|| {
+                    let now = Instant::now();
+                    (place(&ui), now, w.animating(now))
+                });
                 // SAFETY: в этом состоянии контекст GL окна текущий.
-                let unfinished = unsafe { w.draw(p, &region, motion.due.take(), motion.playing(), now) };
+                let unfinished = unsafe { w.draw(p, &region, motion.due.take(), motion.playing(), now, animating) };
                 let each_frame = motion.each_frame.get();
                 motion.due.set(each_frame);
                 if unfinished || each_frame {

@@ -913,7 +913,7 @@ component BlockView inherits Rectangle {
         content-height: self.height;
         for r[i] in root.block.rows: TrackLine {
             x: floor(i / 3) * parent.col-w;
-            y: mod(i, 3) * 72px;
+            y: (i - floor(i / 3) * 3) * 72px;
             width: parent.col-w;
             item: r;
             clicked => { Pages.track(root.index, i); }
@@ -1772,7 +1772,7 @@ export component PageView inherits Rectangle {
         clip: true;
         property <float> pulse: T.calm ? 0.085 : 0.06 + 0.055 * (0.5 + 0.5 * Math.sin(mod(animation-tick() / 1ms, 1300) / 1300 * 360deg));
         property <color> tone: T.fg.with-alpha(self.pulse);
-        property <color> soft: T.fg.with-alpha(self.pulse * 0.72);
+        property <color> soft: self.tone.transparentize(0.28);
         Rectangle {
             x: 16px;
             y: 12px;

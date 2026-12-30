@@ -406,13 +406,16 @@ impl<'a> SkiaItemRenderer<'a> {
         let pad = shadow_options.blur.get() + shadow_options.spread.get();
         source_canvas.translate((pad, pad));
         let paint_for = |brush: Brush| {
-            let (mut paint, shader) = Self::brush_to_shader(
-                skia_safe::Paint::default(),
+            let (shader, dither) = Self::brush_to_shader(
                 brush,
                 layout.brush_size.width_length(),
                 layout.brush_size.height_length(),
                 shadow_options.scale_factor,
             )?;
+            let mut paint = skia_safe::Paint::default();
+            if dither {
+                paint.set_dither(true);
+            }
             paint.set_shader(shader);
             paint.set_anti_alias(true);
             Some(paint)
@@ -527,25 +530,37 @@ impl<'a> SkiaItemRenderer<'a> {
         Some(surface.image_snapshot())
     }
 
-    fn brush_to_paint(
+    #[inline]
+    fn init_default_paint(&self, paint: &mut skia_safe::Paint) {
+        if !self.current_state.alpha.approx_eq(&1.0) {
+            paint.set_alpha_f(self.current_state.alpha);
+        }
+    }
+
+    fn brush_to_paint_into(
         &self,
+        paint: &mut skia_safe::Paint,
         brush: Brush,
         width: PhysicalLength,
         height: PhysicalLength,
-    ) -> Option<skia_safe::Paint> {
-        let mut paint = self.default_paint().unwrap_or_default();
+    ) -> bool {
         if let Brush::SolidColor(color) = &brush {
             if brush.is_transparent() {
-                return None;
+                return false;
             }
-            crate::set_solid_color(&mut paint, color);
-            return Some(paint);
+            crate::set_solid_color(paint, color);
+            return true;
         }
-        let (mut paint, shader) =
-            Self::brush_to_shader(paint, brush, width, height, self.scale_factor)?;
+        let Some((shader, dither)) =
+            Self::brush_to_shader(brush, width, height, self.scale_factor)
+        else {
+            return false;
+        };
+        if dither {
+            paint.set_dither(true);
+        }
         paint.set_shader(Some(shader));
-
-        Some(paint)
+        true
     }
 
     fn text_paint(&self, brush: Brush, size: LogicalSize) -> Option<TextPaint> {
@@ -553,23 +568,27 @@ impl<'a> SkiaItemRenderer<'a> {
             if color.alpha() == 0 {
                 return None;
             }
-            let mut paint = self.default_paint().unwrap_or_default();
+            let mut paint = skia_safe::Paint::default();
+            self.init_default_paint(&mut paint);
             let alpha = paint.alpha_f();
             crate::set_solid_color(&mut paint, &color);
             return Some(TextPaint { paint, colored: Some((color, alpha)) });
         }
         let size = size * self.scale_factor;
-        let paint = self.brush_to_paint(brush, size.width_length(), size.height_length())?;
+        let mut paint = skia_safe::Paint::default();
+        self.init_default_paint(&mut paint);
+        if !self.brush_to_paint_into(&mut paint, brush, size.width_length(), size.height_length()) {
+            return None;
+        }
         Some(TextPaint { paint, colored: None })
     }
 
     fn brush_to_shader(
-        mut paint: skia_safe::Paint,
         brush: Brush,
         width: PhysicalLength,
         height: PhysicalLength,
         scale_factor: ScaleFactor,
-    ) -> Option<(skia_safe::Paint, skia_safe::Shader)> {
+    ) -> Option<(skia_safe::Shader, bool)> {
         let resolved = i_slint_core::graphics::resolve_brush(
             &brush,
             euclid::Size2D::from_lengths(width, height),
@@ -591,53 +610,45 @@ impl<'a> SkiaItemRenderer<'a> {
         }
 
         match resolved {
-            ResolvedBrush::SolidColor(color) => Some(crate::color_shader(&color)),
+            ResolvedBrush::SolidColor(color) => Some((crate::color_shader(&color), false)),
 
-            ResolvedBrush::LinearGradient(g) => {
-                let (colors, pos) = to_skia_stops(&g.stops);
-
-                paint.set_dither(true);
-
+            ResolvedBrush::LinearGradient(g) => with_stops(&g.stops, |colors, pos| {
                 skia_safe::gradient::shaders::linear_gradient(
                     (
                         skia_safe::Point::new(g.start.x, g.start.y),
                         skia_safe::Point::new(g.end.x, g.end.y),
                     ),
-                    &gradient(&colors, &pos),
+                    &gradient(colors, pos),
                     None,
                 )
-            }
-            ResolvedBrush::RadialGradient(g) => {
-                let (colors, pos) = to_skia_stops(&g.stops);
+            })
+            .map(|shader| (shader, true)),
 
-                paint.set_dither(true);
-
+            ResolvedBrush::RadialGradient(g) => with_stops(&g.stops, |colors, pos| {
                 let mut local_matrix =
                     skia_safe::Matrix::scale((g.radius_x.get(), g.radius_y.get()));
                 local_matrix.post_translate((g.center.x, g.center.y));
                 skia_safe::gradient::shaders::radial_gradient(
                     (skia_safe::Point::new(0., 0.), 1.),
-                    &gradient(&colors, &pos),
+                    &gradient(colors, pos),
                     &local_matrix,
                 )
-            }
-            ResolvedBrush::ConicGradient(g) => {
-                let (colors, pos) = to_skia_stops(&g.stops);
+            })
+            .map(|shader| (shader, true)),
 
-                paint.set_dither(true);
-
+            ResolvedBrush::ConicGradient(g) => with_stops(&g.stops, |colors, pos| {
                 // Skia's sweep gradient uses 0 degrees at 3 o'clock (east)
                 // We want 0 degrees at 12 o'clock (north), so we need to rotate by -90 degrees
                 let center = skia_safe::Point::new(g.center.x, g.center.y);
                 skia_safe::gradient::shaders::sweep_gradient(
                     center,
                     (0.0, 360.0),
-                    &gradient(&colors, &pos),
+                    &gradient(colors, pos),
                     &skia_safe::Matrix::rotate_deg_pivot(-90.0, center),
                 )
-            }
+            })
+            .map(|shader| (shader, true)),
         }
-        .map(|shader| (paint, shader))
     }
 
     fn colorize_image(
@@ -651,27 +662,28 @@ impl<'a> SkiaItemRenderer<'a> {
             skia_safe::AlphaType::Premul,
         );
 
-        Self::brush_to_shader(
-            skia_safe::Paint::default(), // Don't use the renderer's default paint because alpha is applied later
+        let (colorize_shader, dither) = Self::brush_to_shader(
             colorize_brush,
             PhysicalLength::new(image.width() as f32),
             PhysicalLength::new(image.height() as f32),
             self.scale_factor,
-        )
-        .map(|(mut paint, colorize_shader)| {
-            let mut surface = self.canvas.new_surface(&image_info, None)?;
-            let canvas = surface.canvas();
-            canvas.clear(skia_safe::Color::TRANSPARENT);
+        )?;
+        let mut paint = skia_safe::Paint::default();
+        if dither {
+            paint.set_dither(true);
+        }
+        let mut surface = self.canvas.new_surface(&image_info, None)?;
+        let canvas = surface.canvas();
+        canvas.clear(skia_safe::Color::TRANSPARENT);
 
-            paint.set_image_filter(skia_safe::image_filters::blend(
-                skia_safe::BlendMode::SrcIn,
-                skia_safe::image_filters::image(image, None, None, None),
-                skia_safe::image_filters::shader(colorize_shader, None),
-                None,
-            ));
-            canvas.draw_paint(&paint);
-            Some(surface.image_snapshot())
-        })?
+        paint.set_image_filter(skia_safe::image_filters::blend(
+            skia_safe::BlendMode::SrcIn,
+            skia_safe::image_filters::image(image, None, None, None),
+            skia_safe::image_filters::shader(colorize_shader, None),
+            None,
+        ));
+        canvas.draw_paint(&paint);
+        Some(surface.image_snapshot())
     }
 
     fn draw_image_impl(
@@ -1094,14 +1106,16 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
             return;
         }
 
-        let mut paint = match self.brush_to_paint(
+        let mut paint = skia_safe::Paint::default();
+        self.init_default_paint(&mut paint);
+        if !self.brush_to_paint_into(
+            &mut paint,
             rect.background(),
             geometry.width_length(),
             geometry.height_length(),
         ) {
-            Some(paint) => paint,
-            None => return,
-        };
+            return;
+        }
         paint.set_anti_alias(self.needs_anti_alias());
         self.canvas.draw_rect(to_skia_rect(&geometry), &paint);
     }
@@ -1119,28 +1133,38 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
         let brush_width = layout.brush_size.width_length();
         let brush_height = layout.brush_size.height_length();
 
-        if let Some(mut fill_paint) =
-            self.brush_to_paint(rect.background(), brush_width, brush_height)
         {
-            let background_rect = to_skia_rrect(&layout.background_rect, &layout.background_radius);
-            fill_paint.set_style(skia_safe::PaintStyle::Fill);
-            if !background_rect.is_rect() || self.needs_anti_alias() {
-                fill_paint.set_anti_alias(true);
+            let mut fill_paint = skia_safe::Paint::default();
+            self.init_default_paint(&mut fill_paint);
+            if self.brush_to_paint_into(&mut fill_paint, rect.background(), brush_width, brush_height)
+            {
+                let background_rect =
+                    to_skia_rrect(&layout.background_rect, &layout.background_radius);
+                fill_paint.set_style(skia_safe::PaintStyle::Fill);
+                if !background_rect.is_rect() || self.needs_anti_alias() {
+                    fill_paint.set_anti_alias(true);
+                }
+                self.canvas.draw_rrect(background_rect, &fill_paint);
             }
-            self.canvas.draw_rrect(background_rect, &fill_paint);
         }
 
-        if layout.border_width.get() > 0.0
-            && let Some(mut border_paint) =
-                self.brush_to_paint(layout.border_color, brush_width, brush_height)
-        {
-            let border_rect = to_skia_rrect(&layout.border_rect, &layout.border_radius);
-            border_paint.set_style(skia_safe::PaintStyle::Stroke);
-            border_paint.set_stroke_width(layout.border_width.get());
-            if !border_rect.is_rect() || self.needs_anti_alias() {
-                border_paint.set_anti_alias(true);
+        if layout.border_width.get() > 0.0 {
+            let mut border_paint = skia_safe::Paint::default();
+            self.init_default_paint(&mut border_paint);
+            if self.brush_to_paint_into(
+                &mut border_paint,
+                layout.border_color,
+                brush_width,
+                brush_height,
+            ) {
+                let border_rect = to_skia_rrect(&layout.border_rect, &layout.border_radius);
+                border_paint.set_style(skia_safe::PaintStyle::Stroke);
+                border_paint.set_stroke_width(layout.border_width.get());
+                if !border_rect.is_rect() || self.needs_anti_alias() {
+                    border_paint.set_anti_alias(true);
+                }
+                self.canvas.draw_rrect(border_rect, &border_paint);
             }
-            self.canvas.draw_rrect(border_rect, &border_paint);
         }
     }
 
@@ -1282,38 +1306,53 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
         let viewbox_width = path.viewbox_width();
         let viewbox_height = path.viewbox_height();
 
-        let paint = if viewbox_width > 0.0 && viewbox_height > 0.0 {
-            // If there's a viewbox, we need to create the gradient in viewbox space
-            // and then transform it to the actual size
-            let scale_x = geometry.width() / viewbox_width;
-            let scale_y = geometry.height() / viewbox_height;
-
-            let paint = self.default_paint().unwrap_or_default();
-            if let Some((mut paint, shader)) = Self::brush_to_shader(
-                paint,
-                path.fill(),
-                PhysicalLength::new(viewbox_width),
-                PhysicalLength::new(viewbox_height),
-                ScaleFactor::new(1.0),
-            ) {
-                // Apply the viewbox transformation to the shader
-                let transform = skia_safe::Matrix::scale((scale_x, scale_y));
-                paint.set_shader(shader.with_local_matrix(&transform));
-                Some(paint)
-            } else {
-                None
-            }
-        } else {
-            self.brush_to_paint(path.fill(), geometry.width_length(), geometry.height_length())
-        };
-
-        if let Some(mut fill_paint) = paint {
-            fill_paint.set_anti_alias(anti_alias);
-            self.canvas.draw_path(&skpath, &fill_paint);
-        }
-        if let Some(mut border_paint) =
-            self.brush_to_paint(path.stroke(), geometry.width_length(), geometry.height_length())
         {
+            let mut fill_paint = skia_safe::Paint::default();
+            self.init_default_paint(&mut fill_paint);
+            let has_fill = if viewbox_width > 0.0 && viewbox_height > 0.0 {
+                // If there's a viewbox, we need to create the gradient in viewbox space
+                // and then transform it to the actual size
+                let scale_x = geometry.width() / viewbox_width;
+                let scale_y = geometry.height() / viewbox_height;
+
+                if let Some((shader, dither)) = Self::brush_to_shader(
+                    path.fill(),
+                    PhysicalLength::new(viewbox_width),
+                    PhysicalLength::new(viewbox_height),
+                    ScaleFactor::new(1.0),
+                ) {
+                    if dither {
+                        fill_paint.set_dither(true);
+                    }
+                    // Apply the viewbox transformation to the shader
+                    let transform = skia_safe::Matrix::scale((scale_x, scale_y));
+                    fill_paint.set_shader(shader.with_local_matrix(&transform));
+                    true
+                } else {
+                    false
+                }
+            } else {
+                self.brush_to_paint_into(
+                    &mut fill_paint,
+                    path.fill(),
+                    geometry.width_length(),
+                    geometry.height_length(),
+                )
+            };
+
+            if has_fill {
+                fill_paint.set_anti_alias(anti_alias);
+                self.canvas.draw_path(&skpath, &fill_paint);
+            }
+        }
+        let mut border_paint = skia_safe::Paint::default();
+        self.init_default_paint(&mut border_paint);
+        if self.brush_to_paint_into(
+            &mut border_paint,
+            path.stroke(),
+            geometry.width_length(),
+            geometry.height_length(),
+        ) {
             border_paint.set_anti_alias(anti_alias);
             border_paint.set_stroke_width((path.stroke_width() * self.scale_factor).get());
             border_paint.set_stroke_cap(match path.stroke_line_cap() {
@@ -1989,6 +2028,28 @@ pub fn to_skia_size(size: &PhysicalSize) -> skia_safe::Size {
 }
 
 /// The result is gamma encoded sRGB, like the `slint::Color` it comes from.
+#[inline]
+fn with_stops<R>(
+    stops: &[i_slint_core::graphics::GradientStop],
+    f: impl FnOnce(&[skia_safe::Color4f], &[f32]) -> R,
+) -> R {
+    const INLINE_STOPS: usize = 8;
+    if stops.len() <= INLINE_STOPS {
+        let mut colors = [skia_safe::Color4f::new(0., 0., 0., 0.); INLINE_STOPS];
+        let mut pos = [0f32; INLINE_STOPS];
+        for (i, s) in stops.iter().enumerate() {
+            colors[i] = to_skia_color4f(&s.color);
+            pos[i] = s.position;
+        }
+        f(&colors[..stops.len()], &pos[..stops.len()])
+    } else {
+        let (colors, pos) = to_skia_stops(stops);
+        f(&colors, &pos)
+    }
+}
+
+#[cold]
+#[inline(never)]
 fn to_skia_stops(
     stops: &[i_slint_core::graphics::GradientStop],
 ) -> (Vec<skia_safe::Color4f>, Vec<f32>) {

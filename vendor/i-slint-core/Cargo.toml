@@ -204,10 +204,7 @@ default-features = false
 
 [dependencies.image]
 version = "0.25.10"
-features = [
-    "png",
-    "jpeg",
-]
+features = ["png"]
 optional = true
 default-features = false
 

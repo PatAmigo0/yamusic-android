@@ -35,6 +35,10 @@
 
 В `i-slint-core` (`items/flickable.rs` и `input.rs`) одноосный `Flickable` требует преобладания движения по своей оси (`dx >= dy` или `dy >= dx`) и сразу уступает отложенный `Pressed` дочерней перпендикулярной ленте при поперечном свайпе, не перехватывая жест до отпускания пальца: горизонтальные карусели внутри вертикального `ListView` больше не смещают страницу вверх или вниз.
 
+В 16-м круге в `i-slint-core`, `i-slint-compiler` и `i-slint-renderer-skia` закрыли баги и срезали затраты на кадр. Снимок `take_snapshot` рисуется через изолированные временные кэши без касания GPU-кэшей окна и читает только готовые пиксели `DiscardableImage::cached_pixels`, не запуская синхронный `Maker` в потоке интерфейса. При смене поверхности `set_surface` и `set_window_adapter` переводят или сбрасывают старый контекст до чистки кэшей. `ActivationGuard` в `timers.rs` освобождает слот текущего таймера при панике, а тестовый `as_skia_image` обновлён до 8 аргументов.
+
+На ARM64 проверка `BINDINGS_EVALUATING == 0` встроена прямо в `register_as_dependency_to_current_binding`, а градиенты до 8 стопов собираются на стеке через `with_stops` и `brush_to_paint_into` без аллокаций и копий `SkPaint`. Сгенерированные компоненты кэшируют `self_origin` для `visit_children_item`. В `i-slint-core/Cargo.toml` у зависимости `image` снята неиспользуемая фича `jpeg`.
+
 При обновлении Slint: скачать новые `i-slint-core`, `i-slint-compiler` и `i-slint-renderer-skia`, положить сюда и применить патч из этой папки:
 
 ```sh
@@ -43,6 +47,6 @@ patch -p0 < slint-1.19.1.patch
 
 # zune-jpeg 0.5.15 с битами в регистрах и NEON IDCT
 
-Разбирает JPEG напрямую из `crates/core/src/data/images.rs` (и внутри `image` у Slint). В `zune-jpeg-0.5.15.patch` лежат правки декодера: `decode_mcu_block` работает с копией `BitStream` в регистрах, холодный добор `0xFF`/маркеров вынесен в `#[cold] #[inline(never)] fn refill_slow`, `UN_ZIGZAG` хранится в `[u8; 80]`, ошибки потока заменены на статические без `alloc::format`, `idct_neon` выносит проверку границ выходного буфера за цикл строк, разреженные блоки на ARM64 идут через `idct_neon_4x4`, а `color_convert_ycbcr` пропускает 16-пиксельный хвост при `width % 16 == 0`. Пиксели совпадают до бита, замеры в [performance.md](../docs/performance.md).
+Разбирает JPEG напрямую из `crates/core/src/data/images.rs`. В `zune-jpeg-0.5.15.patch` лежат правки декодера: `decode_mcu_block` работает с копией `BitStream` в регистрах, холодный добор `0xFF` и маркеров вынесен в свободную функцию `#[cold] #[inline(never)] fn refill_slow` с передачей `SlowBits` по значению, а `decode_into` и `decode_headers` проверяют `headers_decoded` до входа в `decode_headers_internal`. Таблица `UN_ZIGZAG` хранится в `[u8; 80]`, ошибки потока заменены на статические без `alloc::format`, `idct_neon` выносит проверку границ выходного буфера за цикл строк, разреженные блоки на ARM64 идут через `idct_neon_4x4`. Функция `color_convert_ycbcr` на ARM64 вызывает `ycbcr_to_rgb_neon` напрямую без косвенного `blr` и пропускает 16-пиксельный хвост при `width % 16 == 0`. Пиксели совпадают до бита, замеры в [performance.md](../docs/performance.md).
 
 При обновлении: положить новую версию сюда, `patch -p0 < zune-jpeg-0.5.15.patch`.

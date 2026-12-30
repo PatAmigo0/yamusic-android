@@ -2222,6 +2222,7 @@ fn generate_sub_component_body(
             #(pub(super) #change_tracker_names : sp::ChangeTracker,)*
             #(pub(super) #timer_names : sp::Timer,)*
             pub(super) self_weak : sp::OnceCell<sp::VWeakMapped<sp::ItemTreeVTable, #inner_component_id>>,
+            pub(super) self_origin : sp::OnceCell<sp::ItemTreeWeak>,
             #(pub(super) parent : #parent_component_type,)*
             pub(super) globals: sp::OnceCell<sp::Rc<SharedGlobals>>,
             pub(super) tree_index: ::core::cell::Cell<u32>,
@@ -2236,7 +2237,7 @@ fn generate_sub_component_body(
             }
 
             pub(super) fn origin_rc(&self) -> sp::ItemTreeRc {
-                sp::VRcMapped::origin(&self.self_weak.get().unwrap().upgrade().unwrap())
+                self.self_origin.get().unwrap().upgrade().unwrap()
             }
 
             pub(super) fn init(self_rc: sp::VRcMapped<sp::ItemTreeVTable, Self>,
@@ -2246,6 +2247,7 @@ fn generate_sub_component_body(
             {
                 let _self = self_rc.as_pin_ref();
                 let _ = _self.self_weak.set(sp::VRcMapped::downgrade(&self_rc));
+                let _ = _self.self_origin.set(sp::VRc::downgrade(&sp::VRcMapped::origin(&self_rc)));
                 let _ = _self.globals.set(globals);
                 _self.tree_index.set(tree_index);
                 _self.tree_index_of_first_child.set(tree_index_of_first_child);
@@ -2758,7 +2760,7 @@ fn generate_item_tree_body(
         quote!(&mut slint::private_unstable_api::no_dynamic_children)
     };
     let default_call = quote!(sp::visit_item_tree(
-        &sp::VRcMapped::origin(&self.as_ref().self_weak.get().unwrap().upgrade().unwrap()),
+        &self.as_ref().origin_rc(),
         self.get_item_tree().as_slice(),
         index,
         order,
@@ -2804,7 +2806,7 @@ fn generate_item_tree_body(
             quote! {
                 #idx_lit => {
                     return sp::visit_item_tree_z_sorted(
-                        &sp::VRcMapped::origin(&self.as_ref().self_weak.get().unwrap().upgrade().unwrap()),
+                        &self.as_ref().origin_rc(),
                         self.get_item_tree().as_slice(),
                         index,
                         order,
