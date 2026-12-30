@@ -94,8 +94,40 @@ fn window(x: f64) -> f64 {
 }
 
 /// Свёртка нескольких каналов с одними коэффициентами, их читаем один раз на всех. По шестнадцать
-/// сэмплов, на четыре вектора сразу: складывать дробные числа в другом порядке компилятор сам не станет.
+/// сэмплов: складывать дробные числа в другом порядке компилятор сам не станет.
 fn dot<const N: usize>(channels: [&[f32; TAPS]; N], taps: &[f32; TAPS]) -> [f32; N] {
+    #[cfg(target_arch = "aarch64")]
+    return dot_neon(channels, taps);
+    #[cfg(not(target_arch = "aarch64"))]
+    dot_plain(channels, taps)
+}
+
+/// Явными векторами: из общего цикла компилятор собирает пары «левый и правый», а это втрое больше
+/// команд. Порядок сложения тот же, что в [`dot_plain`], и ответ совпадает до бита.
+#[cfg(target_arch = "aarch64")]
+#[inline]
+fn dot_neon<const N: usize>(channels: [&[f32; TAPS]; N], taps: &[f32; TAPS]) -> [f32; N] {
+    use std::arch::aarch64::*;
+    const { assert!(TAPS.is_multiple_of(16)) };
+    // SAFETY: NEON есть в каждом ARM64. Читаем по 16 чисел с шагом 16, все массивы длиной `TAPS`.
+    unsafe {
+        let mut sums = [[vdupq_n_f32(0.0); 4]; N];
+        for at in (0..TAPS).step_by(16) {
+            let taps = vld1q_f32_x4(taps.as_ptr().add(at));
+            for (sums, samples) in sums.iter_mut().zip(channels) {
+                let samples = vld1q_f32_x4(samples.as_ptr().add(at));
+                sums[0] = vfmaq_f32(sums[0], samples.0, taps.0);
+                sums[1] = vfmaq_f32(sums[1], samples.1, taps.1);
+                sums[2] = vfmaq_f32(sums[2], samples.2, taps.2);
+                sums[3] = vfmaq_f32(sums[3], samples.3, taps.3);
+            }
+        }
+        sums.map(|[a, b, c, d]| vaddvq_f32(vaddq_f32(vaddq_f32(a, b), vaddq_f32(c, d))))
+    }
+}
+
+#[cfg(any(not(target_arch = "aarch64"), test))]
+fn dot_plain<const N: usize>(channels: [&[f32; TAPS]; N], taps: &[f32; TAPS]) -> [f32; N] {
     let mut sums = [[0.0f32; 16]; N];
     for (i, taps) in taps.as_chunks::<16>().0.iter().enumerate() {
         for (sums, samples) in sums.iter_mut().zip(channels) {
@@ -109,7 +141,6 @@ fn dot<const N: usize>(channels: [&[f32; TAPS]; N], taps: &[f32; TAPS]) -> [f32;
             }
         }
     }
-    // Векторами, а не по одному: иначе шестнадцать сложений ждали бы друг друга.
     sums.map(|s| {
         let [a, b, c, d]: [f32; 4] = std::array::from_fn(|i| (s[i] + s[i + 4]) + (s[i + 8] + s[i + 12]));
         (a + b) + (c + d)
@@ -308,6 +339,22 @@ mod tests {
                 let limit = if from == 44_099 { 4e-3 } else { 2e-5 };
                 assert!(worst < limit, "{from} -> {to}, {freq} Гц: ошибка {worst:e}");
             }
+        }
+    }
+
+    /// На ARM64 сверяет векторный цикл с обычным.
+    #[test]
+    fn both_convolutions_agree_to_the_bit() {
+        let noise = |seed: u32| -> [f32; TAPS] {
+            let mut x = seed;
+            std::array::from_fn(|_| {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (x >> 8) as f32 / 8_388_608.0 - 1.0
+            })
+        };
+        for seed in 0..50 {
+            let (left, right, taps) = (noise(seed), noise(seed + 100), noise(seed + 200));
+            assert_eq!(dot([&left, &right], &taps), dot_plain([&left, &right], &taps));
         }
     }
 
