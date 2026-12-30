@@ -7,3 +7,4 @@
 | [testing.md](testing.md) | Сборка, эмулятор с поддельным сервером, профиль на телефоне |
 | [review.md](review.md) | Ревью кругами и что уже отклонено |
 | [release.md](release.md) | Выпуск, ключ APK и подпись minisign |
+| [AGENTS.md](../AGENTS.md) | Правила кода по аллокациям, пулам, ARM64 и патчам |
