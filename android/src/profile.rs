@@ -1,6 +1,6 @@
 //! Профиль и настройки.
 
-use crate::{covers, original, sys, App, Prof, T};
+use crate::{covers, sys, App, Prof, T};
 use crate::session::Session;
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 use std::cell::{Cell, RefCell};
@@ -32,7 +32,6 @@ thread_local! {
     static RELEASE_PAGE: RefCell<String> = const { RefCell::new(String::new()) };
     /// «Меньше ИИ», о котором сервер ещё не ответил.
     static LESS_AI: RefCell<Edits<(), bool>> = RefCell::default();
-    static PICTURES_ASKED: Cell<bool> = const { Cell::new(false) };
     /// Кэш настроек в UI-потоке, чтобы клики не читали и не `sync_all()` config.json на кадре.
     static UI_CFG: RefCell<Config> = RefCell::new(Config::default());
     static EQ_TIMER: slint::Timer = slint::Timer::default();
@@ -86,35 +85,6 @@ pub fn flush_config(timeout: Duration) {
     if tx.send(Box::new(move || { let _ = done_tx.send(()); })).is_ok() {
         let _ = done_rx.recv_timeout(timeout);
     }
-}
-
-/// Ленивая загрузка превью тем в фоне при открытии настроек: в размер 64 dp и через `DiscardableImage`.
-fn load_pictures_async(ui: &App) {
-    if PICTURES_ASKED.with(|asked| asked.replace(true)) {
-        return;
-    }
-    let px = (64.0 * ui.window().scale_factor()).round().max(64.0) as u32;
-    let weak = ui.as_weak();
-    std::thread::spawn(move || {
-        let Some(mut apk) = original::Apk::open_density_split() else {
-            log("сплит с картинками оригинала не найден");
-            return;
-        };
-        let mut load = |name: &str| -> Option<(yamusic_core::data::images::RgbaImage, Arc<[u8]>)> {
-            let raw: Arc<[u8]> = apk.raster(name)?.into();
-            let img = yamusic_core::data::images::decode(&raw, px)?;
-            Some((img, raw))
-        };
-        let pics = [load("system_theme"), load("light_theme"), load("dark_theme")];
-        let _ = slint::invoke_from_event_loop(move || {
-            let Some(ui) = weak.upgrade() else { return };
-            let p = ui.global::<Prof>();
-            let [sys, light, dark] = pics.map(|pic| pic.map(|(img, raw)| covers::encoded_picture(&img, raw, px)).unwrap_or_default());
-            p.set_theme_system(sys);
-            p.set_theme_light(light);
-            p.set_theme_dark(dark);
-        });
-    });
 }
 
 /// Настройки из config.json в интерфейс и плеер, кнопки экранов настроек.
@@ -319,13 +289,6 @@ pub fn bind(ui: &App, player: &Player) {
             c.eq_preset = i;
             c.eq_gains = gains;
         });
-    });
-
-    let weak = ui.as_weak();
-    p.on_settings_opened(move || {
-        if let Some(ui) = weak.upgrade() {
-            load_pictures_async(&ui);
-        }
     });
 
     p.on_link(|id| {

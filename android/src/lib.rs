@@ -5,13 +5,13 @@ mod blob;
 mod branding;
 mod covers;
 mod download;
+mod fonts;
 mod home;
 mod look;
 mod media;
 mod mood;
 mod now;
 mod online;
-mod original;
 mod pages;
 mod player_ui;
 mod profile;
@@ -19,12 +19,10 @@ mod pulse;
 mod rate;
 mod session;
 mod sys;
-mod vector;
 mod wave_audio;
 mod wave_gl;
 mod wave_layer;
 
-use branding::*;
 use covers::Images;
 use player_ui::*;
 use pulse::Beat;
@@ -204,55 +202,13 @@ fn set_hidden(hidden: bool) {
     }
 }
 
-/// Первый кадр к этому времени готов, а открыть плеер ещё не успеть.
-const OTHER_ICONS_DELAY: Duration = Duration::from_millis(200);
-
-/// Иконки оригинала. В другой его версии иконку могут переименовать: тогда берём её из веб-версии.
-fn original_icons(mut apk: original::Apk) -> impl FnMut(&str) -> Option<slint::Image> {
-    let mut sprite = None;
-    move |name| {
-        apk.icon(name).and_then(|svg| slint::Image::load_from_svg_data(svg.as_bytes()).ok()).or_else(|| {
-            log(format!("иконки {name} нет в оригинале, берём с music.yandex.ru"));
-            // Только с диска: ждать сеть в потоке окна нельзя.
-            let sprite = sprite.get_or_insert_with(|| {
-                if !assets::web_ready() {
-                    // К следующему запуску иконка будет.
-                    std::thread::spawn(assets::download_web);
-                }
-                assets::Sprite::load(&mut assets::Source::downloaded())
-            });
-            web_icon(sprite.as_ref()?, name)
-        })
-    }
-}
-
-/// Иконки первого экрана сразу, остальные после первого кадра: до него их никто не увидит.
-fn set_icons(ui: &App, mut icon: impl FnMut(&str) -> Option<slint::Image> + 'static) {
-    set_first_icons(ui, &mut icon);
-    let weak = ui.as_weak();
-    slint::Timer::single_shot(OTHER_ICONS_DELAY, move || {
-        if let Some(ui) = weak.upgrade() {
-            set_other_icons(&ui, &mut icon);
-        }
-    });
-}
-
 fn run() -> Result<(), slint::PlatformError> {
     let ui = App::new()?;
     let _ = UI.set(ui.as_weak());
     ui.set_calm(sys::wants_calm());
     set_top(&ui);
     look::draw_wave(&ui);
-    match original::Apk::open_installed() {
-        Some(mut apk) => {
-            original::register_fonts(&mut apk);
-            set_icons(&ui, original_icons(apk));
-        }
-        None => {
-            log("Яндекс Музыка не установлена: шрифты и иконки с music.yandex.ru");
-            load_web_assets(&ui);
-        }
-    }
+    branding::load(&ui);
 
     let wave: Rc<RefCell<Option<wave_gl::Wave>>> = Default::default();
     install_wave(&ui, Rc::default(), wave.clone());

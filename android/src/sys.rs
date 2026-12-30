@@ -1,5 +1,5 @@
-//! То, что на Android даёт система: папки приложения, модель телефона, браузер и путь
-//! к установленным приложениям. Всё, кроме папок, идёт через JNI.
+//! То, что на Android даёт система: папки приложения, модель телефона, браузер. Всё, кроме папок,
+//! идёт через JNI.
 
 use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
 use jni::{JNIEnv, JavaVM};
@@ -194,25 +194,6 @@ pub fn share(text: &str) {
     if ok.is_none() {
         yamusic_core::config::log("не удалось открыть «Поделиться»");
     }
-}
-
-/// Путь к APK установленного приложения. Без `<queries>` в манифесте Android 11+ его не покажет.
-pub fn package_path(package: &str) -> Option<PathBuf> {
-    with_env(|env, activity| {
-        let pm = env.call_method(activity, "getPackageManager", "()Landroid/content/pm/PackageManager;", &[])?.l()?;
-        let name = env.new_string(package)?;
-        let info = env
-            .call_method(
-                &pm,
-                "getApplicationInfo",
-                "(Ljava/lang/String;I)Landroid/content/pm/ApplicationInfo;",
-                &[JValue::Object(&name), JValue::Int(0)],
-            )?
-            .l()?;
-        let dir = env.get_field(&info, "sourceDir", "Ljava/lang/String;")?.l()?;
-        java_string(env, dir)
-    })
-    .map(PathBuf::from)
 }
 
 /// Общая папка «Музыка» во внешней памяти.

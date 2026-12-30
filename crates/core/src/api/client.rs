@@ -30,8 +30,8 @@ pub const SIGN_KEY: &str = "p93jhgh689SBReK6ghtw62";
 
 /// Заголовок клиента для старых методов (стрим, лайки, очередь).
 pub const ANDROID_CLIENT: &str = "YandexMusicAndroid/24023621";
-/// Версия десктопного клиента, если официальное приложение не установлено.
-const DESKTOP_VERSION_FALLBACK: &str = "5.126.1";
+/// Заголовок десктопного клиента для лендингов и блоков.
+const DESKTOP_CLIENT: &str = "YandexMusicDesktopAppWindows/5.126.1";
 
 /// Ошибка `download_to` и ссылок на трек, когда загрузку остановили.
 pub const STOPPED: &str = "остановлено";
@@ -62,20 +62,6 @@ pub fn set_lang(l: &str) {
 
 pub(super) fn lang_header() -> reqwest::header::HeaderValue {
     LANG.read().unwrap().clone()
-}
-
-/// Заголовок десктопного клиента для лендингов и блоков.
-pub fn desktop_client() -> &'static str {
-    static CLIENT: OnceLock<String> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        let version = crate::data::assets::Asar::open()
-            .and_then(|mut a| a.read("package.json"))
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            .and_then(|v| v.get("version")?.as_str().map(String::from))
-            .filter(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.'))
-            .unwrap_or_else(|| DESKTOP_VERSION_FALLBACK.to_string());
-        format!("YandexMusicDesktopAppWindows/{version}")
-    })
 }
 
 /// Версия Android-клиента 2026.11.2: под неё сервер отдаёт нынешние страницы.
@@ -474,7 +460,7 @@ impl Api {
 
     /// Запрос от имени десктопного клиента, с теми же заголовками, что у оригинала.
     pub(super) fn desktop_req(&self, method: Method, path: &str) -> RequestBuilder {
-        self.req_as(method, path, desktop_client())
+        self.req_as(method, path, DESKTOP_CLIENT)
             .header("X-Yandex-Music-Device", device_header())
             .header("X-Yandex-Music-Without-Invocation-Info", "1")
     }

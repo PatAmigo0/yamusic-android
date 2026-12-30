@@ -13,11 +13,6 @@
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 
-    <!-- Шрифты и иконки читаются из установленной Яндекс Музыки, если она есть. -->
-    <queries>
-        <package android:name="ru.yandex.music" />
-    </queries>
-
     <!-- Окно рисуем сами: без hardwareAccelerated="false" система заранее поднимает рядом свой Vulkan. -->
     <application
         android:label="Яндекс Музыка RS"
