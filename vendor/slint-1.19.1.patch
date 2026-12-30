@@ -4511,7 +4511,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
  }
  
  pub struct SkiaItemRenderer<'a> {
-@@ -37,20 +98,108 @@
+@@ -37,20 +98,109 @@
      pub scale_factor: ScaleFactor,
      pub window: &'a i_slint_core::api::Window,
      surface: Option<&'a dyn crate::Surface>,
@@ -4532,6 +4532,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
      box_shadow_cache: &'a SkiaBoxShadowCache,
 +    pub(crate) texture_cache: Option<&'a crate::texture_cache::TextureCache>,
 +    pub(crate) text_blobs: Option<&'a crate::text_blobs::TextBlobs>,
++    pub(crate) tints: Option<&'a crate::tints::Tints>,
 +    pub(crate) is_snapshot: bool,
  }
  
@@ -4623,7 +4624,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
      }
  
      pub fn new(
-@@ -63,21 +212,116 @@
+@@ -63,21 +213,117 @@
          text_layout_cache: &'a sharedparley::TextLayoutCache,
          box_shadow_cache: &'a SkiaBoxShadowCache,
      ) -> Self {
@@ -4738,11 +4739,12 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
              box_shadow_cache,
 +            texture_cache: None,
 +            text_blobs: None,
++            tints: None,
 +            is_snapshot: false,
          }
      }
  
-@@ -103,7 +347,15 @@
+@@ -103,7 +349,15 @@
      /// Skia leaves anti-aliasing off by default, which keeps an upright rectangle's edges crisp.
      /// A transform that tilts the rectangle turns those edges into stair steps instead.
      fn needs_anti_alias(&self) -> bool {
@@ -4759,7 +4761,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
      }
  
      fn render_drop_shadow_image(
-@@ -154,13 +406,16 @@
+@@ -154,13 +408,16 @@
          let pad = shadow_options.blur.get() + shadow_options.spread.get();
          source_canvas.translate((pad, pad));
          let paint_for = |brush: Brush| {
@@ -4778,7 +4780,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
              paint.set_shader(shader);
              paint.set_anti_alias(true);
              Some(paint)
-@@ -275,31 +530,65 @@
+@@ -275,31 +532,65 @@
          Some(surface.image_snapshot())
      }
  
@@ -4856,7 +4858,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          let resolved = i_slint_core::graphics::resolve_brush(
              &brush,
              euclid::Size2D::from_lengths(width, height),
-@@ -321,53 +610,45 @@
+@@ -321,53 +612,45 @@
          }
  
          match resolved {
@@ -4923,7 +4925,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
      }
  
      fn colorize_image(
-@@ -381,27 +662,28 @@
+@@ -381,27 +664,28 @@
              skia_safe::AlphaType::Premul,
          );
  
@@ -4939,15 +4941,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
 -            let mut surface = self.canvas.new_surface(&image_info, None)?;
 -            let canvas = surface.canvas();
 -            canvas.clear(skia_safe::Color::TRANSPARENT);
-+        )?;
-+        let mut paint = skia_safe::Paint::default();
-+        if dither {
-+            paint.set_dither(true);
-+        }
-+        let mut surface = self.canvas.new_surface(&image_info, None)?;
-+        let canvas = surface.canvas();
-+        canvas.clear(skia_safe::Color::TRANSPARENT);
- 
+-
 -            paint.set_image_filter(skia_safe::image_filters::blend(
 -                skia_safe::BlendMode::SrcIn,
 -                skia_safe::image_filters::image(image, None, None, None),
@@ -4957,6 +4951,15 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
 -            canvas.draw_paint(&paint);
 -            Some(surface.image_snapshot())
 -        })?
++        )?;
++        let mut paint = skia_safe::Paint::default();
++        if dither {
++            paint.set_dither(true);
++        }
++        let mut surface = self.canvas.new_surface(&image_info, None)?;
++        let canvas = surface.canvas();
++        canvas.clear(skia_safe::Color::TRANSPARENT);
++
 +        paint.set_image_filter(skia_safe::image_filters::blend(
 +            skia_safe::BlendMode::SrcIn,
 +            skia_safe::image_filters::image(image, None, None, None),
@@ -4968,7 +4971,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
      }
  
      fn draw_image_impl(
-@@ -411,53 +693,156 @@
+@@ -411,53 +695,156 @@
          dest_rect: PhysicalRect,
      ) {
          let tiling = item.tiling();
@@ -5163,7 +5166,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
  
          let Some(skia_image) = skia_image else { return };
          let source_size = source.size();
-@@ -467,37 +852,23 @@
+@@ -467,37 +854,23 @@
              // source size.
              return;
          }
@@ -5193,10 +5196,10 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
 -        };
 +        let mut paint = self.default_paint().unwrap_or_default();
 +        if let Some(color) = solid_tint {
-+            paint.set_color_filter(skia_safe::color_filters::blend(
-+                to_skia_color(&color),
-+                skia_safe::BlendMode::SrcIn,
-+            ));
++            paint.set_color_filter(match self.tints {
++                Some(tints) => tints.get(color),
++                None => crate::tints::filter(color),
++            });
 +        }
  
 -        let _saved_canvas = self.pixel_align_origin_auto_restore();
@@ -5215,7 +5218,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
              let src = skia_safe::IRect::from_xywh(
                  skia_image.width() * fit.clip_rect.origin.x / source_size.width as i32,
                  skia_image.height() * fit.clip_rect.origin.y / source_size.height as i32,
-@@ -505,14 +876,9 @@
+@@ -505,14 +878,9 @@
                  skia_image.height() * fit.clip_rect.size.height / source_size.height as i32,
              );
  
@@ -5232,7 +5235,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
                  let matrix = Matrix::translate(((fit.offset.x as i32), (fit.offset.y as i32)))
                      * Matrix::scale((
                          fit.source_to_target_x * source_size.width as f32
-@@ -530,7 +896,7 @@
+@@ -530,7 +898,7 @@
                  } else {
                      skia_image
                          .make_subset(
@@ -5241,7 +5244,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
                                  .recording_context()
                                  .as_mut()
                                  .map(|c| c.as_recorder() as &mut dyn skia_safe::Recorder),
-@@ -540,7 +906,7 @@
+@@ -540,7 +908,7 @@
                          .or_else(|| {
                              skia_image
                                  .make_raster_image(
@@ -5250,7 +5253,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
                                      skia_safe::image::CachingHint::Allow,
                                  )?
                                  .make_subset(
-@@ -553,23 +919,43 @@
+@@ -553,23 +921,43 @@
                  if let Some(shader) = tile.and_then(|i| {
                      i.to_shader((TileMode::Repeat, TileMode::Repeat), filter_mode, &matrix)
                  }) {
@@ -5306,7 +5309,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          }
      }
  
-@@ -577,6 +963,8 @@
+@@ -577,6 +965,8 @@
          if let Some((layer_offset, layer_image)) =
              i_slint_core::item_rendering::render_layer(self, item_rc)
          {
@@ -5315,7 +5318,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
              self.canvas.translate(skia_safe::Vector::from((layer_offset.x, layer_offset.y)));
              let _saved_canvas = self.pixel_align_origin_auto_restore();
              self.canvas.draw_image_with_sampling_options(
-@@ -589,46 +977,116 @@
+@@ -589,46 +979,116 @@
          RenderingResult::ContinueRenderingWithoutChildren
      }
  
@@ -5454,7 +5457,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
  impl ItemRenderer for SkiaItemRenderer<'_> {
      fn global_alpha_transparent(&self) -> bool {
          self.current_state.alpha == 0.0
-@@ -646,14 +1104,16 @@
+@@ -646,14 +1106,16 @@
              return;
          }
  
@@ -5475,7 +5478,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          paint.set_anti_alias(self.needs_anti_alias());
          self.canvas.draw_rect(to_skia_rect(&geometry), &paint);
      }
-@@ -671,28 +1131,38 @@
+@@ -671,28 +1133,38 @@
          let brush_width = layout.brush_size.width_length();
          let brush_height = layout.brush_size.height_length();
  
@@ -5531,7 +5534,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          }
      }
  
-@@ -736,10 +1206,11 @@
+@@ -736,10 +1208,11 @@
              horizontal,
              vertical,
          );
@@ -5545,7 +5548,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          }
      }
  
-@@ -754,10 +1225,11 @@
+@@ -754,10 +1227,11 @@
              text_input.horizontal_alignment(),
              text_input.vertical_alignment(),
          );
@@ -5559,7 +5562,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          }
      }
  
-@@ -824,7 +1296,7 @@
+@@ -824,7 +1298,7 @@
                  None => return,
              };
  
@@ -5568,7 +5571,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
  
          let anti_alias = path.anti_alias();
  
-@@ -832,38 +1304,53 @@
+@@ -832,38 +1306,57 @@
          let viewbox_width = path.viewbox_width();
          let viewbox_height = path.viewbox_height();
  
@@ -5593,14 +5596,18 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
 +        {
 +            let mut fill_paint = skia_safe::Paint::default();
 +            self.init_default_paint(&mut fill_paint);
-+            let has_fill = if viewbox_width > 0.0 && viewbox_height > 0.0 {
++            let fill = path.fill();
++            let has_fill = if viewbox_width > 0.0
++                && viewbox_height > 0.0
++                && !matches!(fill, Brush::SolidColor(_))
++            {
 +                // If there's a viewbox, we need to create the gradient in viewbox space
 +                // and then transform it to the actual size
 +                let scale_x = geometry.width() / viewbox_width;
 +                let scale_y = geometry.height() / viewbox_height;
 +
 +                if let Some((shader, dither)) = Self::brush_to_shader(
-+                    path.fill(),
++                    fill,
 +                    PhysicalLength::new(viewbox_width),
 +                    PhysicalLength::new(viewbox_height),
 +                    ScaleFactor::new(1.0),
@@ -5623,7 +5630,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
 -        };
 +                self.brush_to_paint_into(
 +                    &mut fill_paint,
-+                    path.fill(),
++                    fill,
 +                    geometry.width_length(),
 +                    geometry.height_length(),
 +                )
@@ -5651,7 +5658,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
              border_paint.set_anti_alias(anti_alias);
              border_paint.set_stroke_width((path.stroke_width() * self.scale_factor).get());
              border_paint.set_stroke_cap(match path.stroke_line_cap() {
-@@ -877,14 +1364,24 @@
+@@ -877,14 +1370,24 @@
                  i_slint_core::items::LineJoin::Miter | _ => skia_safe::PaintJoin::Miter,
              });
              border_paint.set_stroke_miter(path.stroke_miter_limit());
@@ -5684,7 +5691,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
  
              border_paint.set_stroke(true);
              self.canvas.draw_path(&skpath, &border_paint);
-@@ -956,7 +1453,12 @@
+@@ -956,7 +1459,12 @@
              return;
          };
          self.canvas.save();
@@ -5698,7 +5705,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          let paint = Self::backdrop_layer_paint(self.current_state.alpha);
          let layer = skia_safe::canvas::SaveLayerRec::default()
              .bounds(&bounds)
-@@ -970,17 +1472,122 @@
+@@ -970,17 +1478,122 @@
      fn combine_clip(&mut self, rect: LogicalRect, radius: LogicalBorderRadius) -> bool {
          let rounded_rect =
              to_skia_rrect(&(rect * self.scale_factor), &(radius * self.scale_factor));
@@ -5824,7 +5831,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          self.canvas.translate(skia_safe::Vector::from((distance.x, distance.y)));
      }
  
-@@ -991,12 +1598,20 @@
+@@ -991,12 +1604,20 @@
      fn rotate(&mut self, angle_in_degrees: f32) {
          self.current_state.transform =
              self.current_state.transform.pre_rotate(euclid::Angle::degrees(angle_in_degrees));
@@ -5845,7 +5852,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
      }
  
      fn apply_opacity(&mut self, opacity: f32) {
-@@ -1004,13 +1619,27 @@
+@@ -1004,13 +1625,27 @@
      }
  
      fn save_state(&mut self) {
@@ -5877,7 +5884,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
      }
  
      fn scale_factor(&self) -> ScaleFactor {
-@@ -1065,6 +1694,7 @@
+@@ -1065,6 +1700,7 @@
              1.,
              self.canvas,
              self.surface,
@@ -5885,7 +5892,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          );
  
          let skia_image = match skia_image {
-@@ -1105,26 +1735,15 @@
+@@ -1105,26 +1741,15 @@
                  paint.set_alpha_f(opacity);
                  paint
              };
@@ -5916,17 +5923,18 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
      }
  
      fn visit_layer(
-@@ -1183,6 +1802,9 @@
+@@ -1183,6 +1808,10 @@
              self.text_layout_cache,
              self.box_shadow_cache,
          );
 +        sub_renderer.texture_cache = self.texture_cache;
 +        sub_renderer.text_blobs = self.text_blobs;
++        sub_renderer.tints = self.tints;
 +        sub_renderer.is_snapshot = self.is_snapshot;
          sub_renderer.translate(-bounding_rect.origin.to_vector());
  
          i_slint_core::item_rendering::render_item_children(
-@@ -1191,37 +1813,56 @@
+@@ -1191,37 +1820,56 @@
              item_rc.index() as isize,
              &WindowInner::from_pub(self.window).window_adapter(),
          );
@@ -5996,7 +6004,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
      }
  
      fn platform_text_stroke_brush(
-@@ -1230,19 +1871,16 @@
+@@ -1230,19 +1878,16 @@
          physical_stroke_width: f32,
          size: LogicalSize,
      ) -> Option<Self::PlatformBrush> {
@@ -6020,7 +6028,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
              }
              None => None,
          }
-@@ -1264,15 +1902,28 @@
+@@ -1264,15 +1909,28 @@
          font_size: PhysicalLength,
          _normalized_coords: &[i16],
          synthesis: &fontique::Synthesis,
@@ -6051,7 +6059,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          let mut font = skia_safe::Font::from_typeface(type_face, font_size.get());
          font.set_subpixel(true);
          // The typeface itself is cached (keyed on blob + variation settings, not synthesis), so
-@@ -1284,20 +1935,29 @@
+@@ -1284,20 +1942,29 @@
          if let Some(skew_degrees) = synthesis.skew() {
              // Skia skews text left/right relative to the y-axis; a negative skew leans glyphs
              // to the right, matching the forward lean of real italic/oblique faces.
@@ -6090,7 +6098,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          );
      }
  
-@@ -1315,6 +1975,7 @@
+@@ -1315,6 +1982,7 @@
              physical_rect.height(),
          );
  
@@ -6098,7 +6106,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          if radius.get() <= 0.0 && border.is_none() {
              self.canvas.draw_rect(rect, &paint);
              return;
-@@ -1323,9 +1984,10 @@
+@@ -1323,9 +1991,10 @@
          let rrect = skia_safe::RRect::new_rect_xy(rect, radius.get(), radius.get());
          self.canvas.draw_rrect(rrect, &paint);
  
@@ -6110,7 +6118,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
              stroke_paint.set_style(skia_safe::PaintStyle::Stroke);
              stroke_paint.set_stroke_width(width.get());
              stroke_paint.set_anti_alias(true);
-@@ -1374,6 +2036,28 @@
+@@ -1374,6 +2043,28 @@
  }
  
  /// The result is gamma encoded sRGB, like the `slint::Color` it comes from.
@@ -6151,16 +6159,17 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
  use i_slint_core::partial_renderer::{DirtyRegion, PartialRenderingState};
  use i_slint_core::platform::PlatformError;
  use i_slint_core::renderer::DrawOutcome;
-@@ -38,6 +38,8 @@
+@@ -38,6 +38,9 @@
  mod cached_image;
  mod font_cache;
  mod itemrenderer;
 +mod text_blobs;
 +mod texture_cache;
++mod tints;
  
  #[cfg(skia_backend_software)]
  pub mod software_surface;
-@@ -64,7 +66,9 @@
+@@ -64,7 +67,9 @@
  pub use wgpu_renderer::{SkiaWGPU30Renderer, SkiaWGPU30RendererExt};
  
  use itemrenderer::to_skia_rect;
@@ -6170,7 +6179,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
  
  /// Returns the color space for Slint colors, decoded image pixels and raster buffers.
  ///
-@@ -142,6 +146,14 @@
+@@ -142,6 +147,14 @@
      paint
  }
  
@@ -6185,7 +6194,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
  /// Builds a shader of a single Slint color, see [`solid_paint`] for the color space.
  pub(crate) fn color_shader(color: &i_slint_core::Color) -> skia_safe::Shader {
      skia_safe::shaders::color(itemrenderer::to_skia_color(color))
-@@ -400,15 +412,160 @@
+@@ -400,15 +413,160 @@
      }
  }
  
@@ -6355,7 +6364,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
  }
  
  #[derive(Default)]
-@@ -444,10 +601,22 @@
+@@ -444,10 +602,23 @@
      surface: RefCell<Option<Box<dyn Surface>>>,
      surface_factory: SurfaceFactoryFn,
      pre_present_callback: RefCell<Option<Box<dyn FnMut()>>>,
@@ -6369,6 +6378,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
 +    busy: Cell<Busy>,
 +    texture_cache: texture_cache::TextureCache,
 +    text_blobs: text_blobs::TextBlobs,
++    tints: tints::Tints,
 +    state_stack_buf: RefCell<Vec<itemrenderer::SavedState>>,
 +    cut_corners_buf: RefCell<Vec<itemrenderer::CutCorners>>,
 +    glyphs_buf: RefCell<(Vec<skia_safe::GlyphId>, Vec<skia_safe::Point>)>,
@@ -6381,7 +6391,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
      shared_context: SkiaSharedContext,
  }
  
-@@ -478,7 +647,6 @@
+@@ -478,7 +649,6 @@
      fn new_with_surface_factory(
          context: &SkiaSharedContext,
          surface_factory: SurfaceFactoryFn,
@@ -6389,7 +6399,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
      ) -> Self {
          Self {
              maybe_window_adapter: Default::default(),
-@@ -494,7 +662,17 @@
+@@ -494,7 +664,18 @@
              surface: Default::default(),
              surface_factory,
              pre_present_callback: Default::default(),
@@ -6402,13 +6412,14 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
 +            busy: Default::default(),
 +            texture_cache: Default::default(),
 +            text_blobs: Default::default(),
++            tints: Default::default(),
 +            state_stack_buf: Default::default(),
 +            cut_corners_buf: Default::default(),
 +            glyphs_buf: Default::default(),
              dirty_region_debug_mode: Default::default(),
              dirty_region_history: Default::default(),
              shared_context: context.clone(),
-@@ -506,7 +684,6 @@
+@@ -506,7 +687,6 @@
          Self::new_with_surface_factory(
              context,
              create_default_surface,
@@ -6416,7 +6427,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
          )
      }
  
-@@ -516,7 +693,6 @@
+@@ -516,7 +696,6 @@
          Self::new_with_surface_factory(
              context,
              surface_factory::<software_surface::SoftwareSurface>,
@@ -6424,7 +6435,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
          )
      }
  
-@@ -526,7 +702,6 @@
+@@ -526,7 +705,6 @@
          Self::new_with_surface_factory(
              context,
              surface_factory::<opengl_surface::OpenGLSurface>,
@@ -6432,7 +6443,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
          )
      }
  
-@@ -536,7 +711,6 @@
+@@ -536,7 +714,6 @@
          Self::new_with_surface_factory(
              context,
              metal_wgpu_surface_factory,
@@ -6440,7 +6451,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
          )
      }
  
-@@ -546,7 +720,6 @@
+@@ -546,7 +723,6 @@
          Self::new_with_surface_factory(
              context,
              vulkan_wgpu_surface_factory,
@@ -6448,7 +6459,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
          )
      }
  
-@@ -556,7 +729,6 @@
+@@ -556,7 +732,6 @@
          Self::new_with_surface_factory(
              context,
              direct3d_wgpu_surface_factory,
@@ -6456,7 +6467,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
          )
      }
  
-@@ -566,7 +738,6 @@
+@@ -566,7 +741,6 @@
          Self::new_with_surface_factory(
              context,
              surface_factory::<wgpu_30_surface::WGPUSurface>,
@@ -6464,7 +6475,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
          )
      }
  
-@@ -576,7 +747,6 @@
+@@ -576,7 +750,6 @@
          Self::new_with_surface_factory(
              context,
              surface_factory::<wgpu_29_surface::WGPUSurface>,
@@ -6472,7 +6483,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
          )
      }
  
-@@ -604,10 +774,8 @@
+@@ -604,10 +777,8 @@
              |_, _, _, _, _, _| {
                  Err("Skia renderer constructed with surface does not support dynamic surface re-creation".into())
              },
@@ -6484,13 +6495,14 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
          renderer
      }
  
-@@ -626,36 +794,50 @@
+@@ -626,36 +797,51 @@
          self.layer_cache.clear_all();
          self.path_cache.clear_all();
          self.box_shadow_cache.clear();
 -        self.text_layout_cache.clear_all();
 +        self.texture_cache.clear();
 +        self.text_blobs.clear();
++        self.tints.clear();
 +        self.text_layout_cache.release_shaped();
 +    }
 +
@@ -6551,7 +6563,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
  
          drop(surface);
      }
-@@ -705,8 +887,26 @@
+@@ -705,8 +891,26 @@
  
      /// Drops the GPU resources Skia caches, so that the next frame uploads glyphs and images again.
      pub fn free_gpu_resources(&self) {
@@ -6579,7 +6591,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
          }
      }
  
-@@ -764,6 +964,7 @@
+@@ -764,6 +968,7 @@
                      Some(surface.as_ref()),
                      window,
                      true,
@@ -6587,7 +6599,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
                  )
              },
              &self.pre_present_callback,
-@@ -780,6 +981,7 @@
+@@ -780,6 +985,7 @@
          surface: Option<&dyn Surface>,
          window: &i_slint_core::api::Window,
          invoke_rendering_notifier: bool,
@@ -6595,7 +6607,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
      ) -> Result<Option<DirtyRegion>, PlatformError> {
          skia_canvas.rotate(rotation_angle_degrees, None);
          skia_canvas.translate(translation);
-@@ -795,6 +997,7 @@
+@@ -795,6 +1001,7 @@
                      surface,
                      window,
                      invoke_rendering_notifier,
@@ -6603,7 +6615,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
                      components,
                      post_render,
                  )
-@@ -820,31 +1023,86 @@
+@@ -820,31 +1027,87 @@
          surface: Option<&dyn Surface>,
          window: &i_slint_core::api::Window,
          invoke_rendering_notifier: bool,
@@ -6680,6 +6692,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
          );
 +        skia_item_renderer.texture_cache = texture_cache;
 +        skia_item_renderer.text_blobs = Some(&self.text_blobs);
++        skia_item_renderer.tints = Some(&self.tints);
 +        skia_item_renderer.is_snapshot = is_snapshot;
 +
 +        // The snapshot of a window has no notifier to draw below it and renders whole without
@@ -6703,7 +6716,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
  
          let mut dirty_region = None;
  
-@@ -853,7 +1111,20 @@
+@@ -853,7 +1116,20 @@
              let mut partial_renderer;
              let mut dirty_region_to_visualize = None;
  
@@ -6725,7 +6738,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
                  partial_renderer =
                      partial_rendering_state.create_partial_renderer(skia_item_renderer);
  
-@@ -888,8 +1159,17 @@
+@@ -888,8 +1164,17 @@
                      );
                  }
  
@@ -6743,7 +6756,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
                  dirty_region_history.rotate_right(1);
                  dirty_region_history[0] = dirty_region_for_this_frame;
  
-@@ -897,12 +1177,12 @@
+@@ -897,12 +1182,12 @@
                      matches!(self.dirty_region_debug_mode, DirtyRegionDebugMode::Visualize);
                  if !visualize && partial_renderer.dirty_region.iter().count() == 1 {
                      let dirty_rect = partial_renderer.dirty_region.iter().next().unwrap();
@@ -6758,7 +6771,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
                          clip_path_builder.add_rect(to_skia_rect(&physical_rect), None, None);
                      }
                      let clip_path = clip_path_builder.detach();
-@@ -912,14 +1192,28 @@
+@@ -912,14 +1197,28 @@
                      }
                  }
  
@@ -6788,7 +6801,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
                      skia_canvas.clear(itemrenderer::to_skia_color(&clear_color));
                  } else {
                      // The gradient blends over what the target holds, which may be undefined.
-@@ -930,22 +1224,29 @@
+@@ -930,22 +1229,29 @@
                      item_renderer.draw_rectangle(
                          window_item.as_pin_ref(),
                          &window_item_rc,
@@ -6823,7 +6836,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
                  if let Some(surface) = surface {
                      self.with_rendering_notifier(|callback| {
                          surface.with_graphics_api(&mut |api| {
-@@ -967,6 +1268,9 @@
+@@ -967,6 +1273,9 @@
              }
  
              post_render(item_renderer);
@@ -6833,7 +6846,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
  
              if let Some(path) = dirty_region_to_visualize {
                  let mut paint = skia_safe::Paint::new(
-@@ -977,7 +1281,9 @@
+@@ -977,7 +1286,9 @@
                  skia_canvas.draw_path(&path, &paint);
              }
  
@@ -6844,7 +6857,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
                  collector.measure_frame_rendered(item_renderer, Default::default());
                  if collector.refresh_mode()
                      == i_slint_core::graphics::rendering_metrics_collector::RefreshMode::FullSpeed
-@@ -991,6 +1297,10 @@
+@@ -991,6 +1302,10 @@
          if let Some(ctx) = gr_context.as_mut() {
              ctx.flush(None).map_err(|err| format!("Skia renderer: {err}"))?;
          }
@@ -6855,7 +6868,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
  
          Ok(dirty_region)
      }
-@@ -1016,7 +1326,17 @@
+@@ -1016,7 +1331,17 @@
  
      fn partial_rendering_state(&self) -> Option<&PartialRenderingState> {
          // We don't know where the application might render to, so disable partial rendering.
@@ -6874,7 +6887,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
      }
  }
  
-@@ -1055,7 +1375,11 @@
+@@ -1055,7 +1380,11 @@
  
      fn set_window_adapter(&self, window_adapter: &Rc<dyn WindowAdapter>) {
          *self.maybe_window_adapter.borrow_mut() = Some(Rc::downgrade(window_adapter));
@@ -6887,7 +6900,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
  
          if let Some(partial_rendering_state) = self.partial_rendering_state() {
              partial_rendering_state.clear_cache();
-@@ -1101,6 +1425,7 @@
+@@ -1101,6 +1430,7 @@
                      Some(surface),
                      window,
                      false,
@@ -6895,7 +6908,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
                  )
                  .map(|_| ())
              })
-@@ -1119,7 +1444,7 @@
+@@ -1119,7 +1449,7 @@
          )
          .ok_or_else(|| "Error creating a Skia surface for the snapshot".to_string())?;
  
@@ -6904,7 +6917,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
  
          read_snapshot_pixels(&mut target, size)
      }
-@@ -1191,10 +1516,21 @@
+@@ -1191,10 +1521,21 @@
      ) -> Result<(), i_slint_core::platform::PlatformError>;
      fn bits_per_pixel(&self) -> Result<u8, PlatformError>;
  
@@ -6926,7 +6939,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
      fn import_opengl_texture(
          &self,
          _canvas: &skia_safe::Canvas,
-@@ -1244,6 +1580,8 @@
+@@ -1244,6 +1585,8 @@
  
      /// Drops the GPU resources Skia caches, such as glyph atlases and uploaded images.
      fn free_gpu_resources(&self) {}
@@ -7717,3 +7730,50 @@ diff -ruN orig/i-slint-renderer-skia/wgpu_renderer.rs new/i-slint-renderer-skia/
          )?;
  
          surface.backend.release_surface(gr_context, &mut skia_surface)?;
+diff -ruN orig/i-slint-renderer-skia/tints.rs new/i-slint-renderer-skia/tints.rs
+--- i-slint-renderer-skia/tints.rs
++++ i-slint-renderer-skia/tints.rs
+@@ -0,0 +1,43 @@
++// Copyright © SixtyFPS GmbH <info@slint.dev>
++// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
++
++//! Color filters of images tinted with one color. An interface has a handful of such colors and
++//! dozens of icons, and Skia allocates a filter for each one drawn.
++
++use crate::itemrenderer::to_skia_color;
++use i_slint_core::Color;
++use skia_safe::ColorFilter;
++use std::cell::RefCell;
++
++/// More colors than this at once is an animation: its colors do not come back.
++const LIMIT: usize = 16;
++
++#[derive(Default)]
++pub struct Tints {
++    /// The oldest first.
++    filters: RefCell<Vec<(u32, ColorFilter)>>,
++}
++
++pub fn filter(color: Color) -> Option<ColorFilter> {
++    skia_safe::color_filters::blend(to_skia_color(&color), skia_safe::BlendMode::SrcIn)
++}
++
++impl Tints {
++    pub fn get(&self, color: Color) -> Option<ColorFilter> {
++        let key = color.as_argb_encoded();
++        let mut filters = self.filters.borrow_mut();
++        if let Some((_, known)) = filters.iter().find(|(k, _)| *k == key) {
++            return Some(known.clone());
++        }
++        let made = filter(color)?;
++        if filters.len() == LIMIT {
++            filters.remove(0);
++        }
++        filters.push((key, made.clone()));
++        Some(made)
++    }
++
++    pub fn clear(&self) {
++        self.filters.borrow_mut().clear();
++    }
++}

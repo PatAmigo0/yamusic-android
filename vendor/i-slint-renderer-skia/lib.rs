@@ -40,6 +40,7 @@ mod font_cache;
 mod itemrenderer;
 mod text_blobs;
 mod texture_cache;
+mod tints;
 
 #[cfg(skia_backend_software)]
 pub mod software_surface;
@@ -610,6 +611,7 @@ pub struct SkiaRenderer {
     busy: Cell<Busy>,
     texture_cache: texture_cache::TextureCache,
     text_blobs: text_blobs::TextBlobs,
+    tints: tints::Tints,
     state_stack_buf: RefCell<Vec<itemrenderer::SavedState>>,
     cut_corners_buf: RefCell<Vec<itemrenderer::CutCorners>>,
     glyphs_buf: RefCell<(Vec<skia_safe::GlyphId>, Vec<skia_safe::Point>)>,
@@ -670,6 +672,7 @@ impl SkiaRenderer {
             busy: Default::default(),
             texture_cache: Default::default(),
             text_blobs: Default::default(),
+            tints: Default::default(),
             state_stack_buf: Default::default(),
             cut_corners_buf: Default::default(),
             glyphs_buf: Default::default(),
@@ -796,6 +799,7 @@ impl SkiaRenderer {
         self.box_shadow_cache.clear();
         self.texture_cache.clear();
         self.text_blobs.clear();
+        self.tints.clear();
         self.text_layout_cache.release_shaped();
     }
 
@@ -1083,6 +1087,7 @@ impl SkiaRenderer {
         );
         skia_item_renderer.texture_cache = texture_cache;
         skia_item_renderer.text_blobs = Some(&self.text_blobs);
+        skia_item_renderer.tints = Some(&self.tints);
         skia_item_renderer.is_snapshot = is_snapshot;
 
         // The snapshot of a window has no notifier to draw below it and renders whole without

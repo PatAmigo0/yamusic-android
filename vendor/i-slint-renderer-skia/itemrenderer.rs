@@ -114,6 +114,7 @@ pub struct SkiaItemRenderer<'a> {
     box_shadow_cache: &'a SkiaBoxShadowCache,
     pub(crate) texture_cache: Option<&'a crate::texture_cache::TextureCache>,
     pub(crate) text_blobs: Option<&'a crate::text_blobs::TextBlobs>,
+    pub(crate) tints: Option<&'a crate::tints::Tints>,
     pub(crate) is_snapshot: bool,
 }
 
@@ -321,6 +322,7 @@ impl<'a> SkiaItemRenderer<'a> {
             box_shadow_cache,
             texture_cache: None,
             text_blobs: None,
+            tints: None,
             is_snapshot: false,
         }
     }
@@ -854,10 +856,10 @@ impl<'a> SkiaItemRenderer<'a> {
         }
         let mut paint = self.default_paint().unwrap_or_default();
         if let Some(color) = solid_tint {
-            paint.set_color_filter(skia_safe::color_filters::blend(
-                to_skia_color(&color),
-                skia_safe::BlendMode::SrcIn,
-            ));
+            paint.set_color_filter(match self.tints {
+                Some(tints) => tints.get(color),
+                None => crate::tints::filter(color),
+            });
         }
 
         let filter_mode: skia_safe::sampling_options::SamplingOptions = match item.rendering() {
@@ -1307,14 +1309,18 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
         {
             let mut fill_paint = skia_safe::Paint::default();
             self.init_default_paint(&mut fill_paint);
-            let has_fill = if viewbox_width > 0.0 && viewbox_height > 0.0 {
+            let fill = path.fill();
+            let has_fill = if viewbox_width > 0.0
+                && viewbox_height > 0.0
+                && !matches!(fill, Brush::SolidColor(_))
+            {
                 // If there's a viewbox, we need to create the gradient in viewbox space
                 // and then transform it to the actual size
                 let scale_x = geometry.width() / viewbox_width;
                 let scale_y = geometry.height() / viewbox_height;
 
                 if let Some((shader, dither)) = Self::brush_to_shader(
-                    path.fill(),
+                    fill,
                     PhysicalLength::new(viewbox_width),
                     PhysicalLength::new(viewbox_height),
                     ScaleFactor::new(1.0),
@@ -1332,7 +1338,7 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
             } else {
                 self.brush_to_paint_into(
                     &mut fill_paint,
-                    path.fill(),
+                    fill,
                     geometry.width_length(),
                     geometry.height_length(),
                 )
@@ -1804,6 +1810,7 @@ impl<'a> LayerRenderer<'a> for SkiaItemRenderer<'a> {
         );
         sub_renderer.texture_cache = self.texture_cache;
         sub_renderer.text_blobs = self.text_blobs;
+        sub_renderer.tints = self.tints;
         sub_renderer.is_snapshot = self.is_snapshot;
         sub_renderer.translate(-bounding_rect.origin.to_vector());
 
