@@ -221,8 +221,11 @@ impl Platform for Host {
 }
 
 fn window(partial: bool, size: PhysicalSize) -> (App, Rc<Adapter>) {
+    window_of(partial, size, App::new)
+}
+fn window_of<T: ComponentHandle>(partial: bool, size: PhysicalSize, make: impl FnOnce() -> Result<T, PlatformError>) -> (T, Rc<Adapter>) {
     NEXT.set(Some((partial, size)));
-    let app = App::new().unwrap();
+    let app = make().unwrap();
     app.show().unwrap();
     let adapter = MADE.take().expect("the window exists");
     adapter.window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: SCALE });
@@ -759,16 +762,155 @@ fn discardable_take_cached_pixels_never_runs_maker() {
     let picture = DiscardableImage::of(&image).unwrap();
     assert!(picture.take_cached_pixels().is_some());
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    picture.set_uploaded(true);
+    picture.add_upload();
     assert!(picture.is_ready());
     assert!(picture.take_cached_pixels().is_none());
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
+/// How many pixels differ to the eye.
+#[cfg(test)]
+fn diff_count(a: &[u8], b: &[u8]) -> usize {
+    assert_eq!(a.len(), b.len());
+    a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(p, q)| (0..3).any(|c| p[c].abs_diff(q[c]) > 8)).count()
+}
+
+#[cfg(test)]
+impl Adapter {
+    fn frame(&self) -> Vec<u8> {
+        slint::platform::update_timers_and_animations();
+        let _ = self.renderer.render().unwrap();
+        pixels(&self.state)
+    }
+
+    /// `take_snapshot` with the alpha multiplied in, as frames have it.
+    fn snapshot(&self) -> Vec<u8> {
+        use i_slint_core::renderer::RendererSealed;
+        let premul = |c: u8, a: u8| ((u16::from(c) * u16::from(a) + 127) / 255) as u8;
+        self.renderer.take_snapshot().unwrap().as_bytes().chunks_exact(4)
+            .flat_map(|p| [premul(p[0], p[3]), premul(p[1], p[3]), premul(p[2], p[3]), p[3]]).collect()
+    }
+}
+
+#[cfg(test)]
+mod small {
+    slint::slint! {
+        export component Covers inherits Window {
+            in property <image> plain;
+            in property <image> sliced;
+            background: black;
+            HorizontalLayout {
+                Image { source: root.plain; }
+                Image { source: root.plain; colorize: @linear-gradient(90deg, #ff4000, #00c0ff); }
+                Image { source: root.sliced; width: 90px; height: 90px; }
+            }
+        }
+        export component Tinted inherits Window {
+            in property <image> glyph;
+            in property <color> tint;
+            background: black;
+            Image { x: 0px; width: 40px; height: 40px; source: root.glyph; colorize: root.tint; }
+            Path {
+                x: 40px; width: 40px; height: 40px; viewbox-width: 10; viewbox-height: 10; fill: root.tint;
+                MoveTo { x: 0; y: 0; } LineTo { x: 10; y: 0; } LineTo { x: 10; y: 10; } LineTo { x: 0; y: 10; } Close {}
+            }
+        }
+        export component Row inherits Window {
+            in property <length> cards;
+            out property <int> clicks;
+            out property <length> place: row.content-x;
+            row := Flickable {
+                content-width: root.cards;
+                content-height: self.height;
+                TouchArea { clicked => { root.clicks += 1; } }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_snapshot_shows_every_cover_the_window_shows() {
+    let _ = slint::platform::set_platform(Box::new(Host));
+    let size = PhysicalSize::new(420, 160);
+    let covers = [picture_of(2, 48), picture_of(4, 48)];
+    let [first, second] = [(); 2].map(|()| {
+        let (app, adapter) = window_of(true, size, small::Covers::new);
+        app.set_plain(covers[0].clone());
+        let mut sliced = covers[1].clone();
+        sliced.set_nine_slice_edges(8, 8, 8, 8);
+        app.set_sliced(sliced);
+        (app, adapter)
+    });
+    let pics = covers.each_ref().map(|c| DiscardableImage::of(c).unwrap());
+    let empty = vec![0; (size.width * size.height * 4) as usize];
+    let shown = [&first, &second].map(|(_, adapter)| adapter.frame());
+    for ((_, adapter), frame) in [&first, &second].into_iter().zip(&shown) {
+        assert!(diff_count(&empty, frame) > 3 * 48 * 48, "all three are on the screen");
+        assert_eq!(diff_count(frame, &adapter.snapshot()), 0, "the snapshot lost a cover");
+    }
+    assert!(pics.iter().all(|p| p.cached_pixels().is_none()), "the pixels are gone, only the textures are left");
+
+    first.1.renderer.free_gpu_resources();
+    assert!(pics[0].is_uploaded(), "the other window still has its texture");
+    assert_eq!(diff_count(&shown[1], &second.1.snapshot()), 0, "the first window took the cover away from the second");
+    second.1.renderer.free_gpu_resources();
+    assert!(!pics[0].is_uploaded());
+    first.0.hide().unwrap();
+    second.0.hide().unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn every_tint_reaches_the_icon_and_the_path() {
+    let _ = slint::platform::set_platform(Box::new(Host));
+    let size = PhysicalSize::new(105, 53);
+    let (app, adapter) = window_of(true, size, small::Tinted::new);
+    app.set_glyph(Image::load_from_svg_data(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><rect width="4" height="4"/></svg>"#).unwrap());
+    // More colors than the renderer keeps filters for, twice: some are found, others made again.
+    for i in (0..40u8).chain(0..40).chain([39, 39, 38]) {
+        let (r, g, b, a) = (i * 6, 255 - i * 5, 90, if i % 3 == 0 { 128 } else { 255 });
+        app.set_tint(slint::Color::from_argb_u8(a, r, g, b));
+        let frame = adapter.frame();
+        let want = [r, g, b].map(|c| ((u16::from(c) * u16::from(a) + 127) / 255) as u8);
+        for (what, x) in [("icon", 26), ("path", 78)] {
+            let at = (26 * size.width as usize + x) * 4;
+            assert!((0..3).all(|c| frame[at + c].abs_diff(want[c]) <= 1), "{what} {i}: {:?}, not {want:?}", &frame[at..at + 3]);
+        }
+    }
+    app.hide().unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn a_row_that_shrinks_under_the_finger_lets_the_card_be_tapped() {
+    let _ = slint::platform::set_platform(Box::new(Host));
+    let (app, adapter) = window_of(true, PhysicalSize::new(262, 132), small::Row::new);
+    let at = |x: f32| LogicalPosition::new(x, 50.);
+    let button = PointerEventButton::Left;
+    let drag = |cards: f32| {
+        app.set_cards(400.);
+        adapter.frame();
+        adapter.window.dispatch_event(WindowEvent::PointerPressed { position: at(120.), button });
+        app.set_cards(cards);
+        for x in [100., 80.] {
+            NOW.set(NOW.get() + Duration::from_millis(16));
+            slint::platform::update_timers_and_animations();
+            adapter.window.dispatch_event(WindowEvent::PointerMoved { position: at(x) });
+        }
+        let place = app.get_place();
+        adapter.window.dispatch_event(WindowEvent::PointerReleased { position: at(80.), button });
+        (app.get_clicks(), place)
+    };
+    assert_eq!(drag(150.), (1, 0.), "nothing to scroll: the drag belongs to the card");
+    let (clicks, place) = drag(400.);
+    assert!(clicks == 1 && place < 0., "a long row scrolls as before: {place}");
+    app.hide().unwrap();
+}
+
 #[cfg(test)]
 #[test]
 fn dynamic_icon_source_and_snapshot_update_visible_pixels() {
-    use i_slint_core::renderer::RendererSealed;
     let _ = slint::platform::set_platform(Box::new(Host));
     let size = PhysicalSize::new(500, 1040);
     let (app, adapter) = window(true, size);
@@ -783,16 +925,7 @@ fn dynamic_icon_source_and_snapshot_update_visible_pixels() {
     let cover = picture_of(2, 96);
     now.set_cover(cover.clone());
 
-    let render = || {
-        slint::platform::update_timers_and_animations();
-        let _ = adapter.renderer.render().unwrap();
-        pixels(&adapter.state)
-    };
-    let diff_count = |a: &[u8], b: &[u8]| -> usize {
-        a.chunks_exact(4).zip(b.chunks_exact(4))
-            .filter(|(p, q)| (0..3).any(|c| p[c].abs_diff(q[c]) > 8))
-            .count()
-    };
+    let render = || adapter.frame();
 
     // 1. First launch starts with empty Icons::default(); once SVGs arrive, pixels must appear.
     let frame_empty = render();
@@ -827,22 +960,8 @@ fn dynamic_icon_source_and_snapshot_update_visible_pixels() {
     assert!(pic.is_uploaded() && pic.cached_pixels().is_none(), "cover must be uploaded with discarded CPU copy");
     now.set_progress(0.42);
     let frame_before_snap = render();
-    let snap = adapter.renderer.take_snapshot().unwrap();
-    let snap_premul: Vec<u8> = snap
-        .as_bytes()
-        .chunks_exact(4)
-        .flat_map(|p| {
-            let a = p[3] as u16;
-            [
-                ((p[0] as u16 * a + 127) / 255) as u8,
-                ((p[1] as u16 * a + 127) / 255) as u8,
-                ((p[2] as u16 * a + 127) / 255) as u8,
-                p[3],
-            ]
-        })
-        .collect();
     assert_eq!(
-        diff_count(&frame_before_snap, &snap_premul),
+        diff_count(&frame_before_snap, &adapter.snapshot()),
         0,
         "take_snapshot must render the whole window, not only the last dirty rect"
     );

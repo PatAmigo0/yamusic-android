@@ -570,9 +570,6 @@ struct FlickableDataInner {
 
     /// Set on the first move that locks cross-axis so `process_mouse_input` flushes the delayed press immediately.
     cross_axis_yield_pending: bool,
-
-    /// Cached `(can_pan_x, can_pan_y)` sampled on `Pressed` to avoid geometry/property reads on every `Moved`.
-    pressed_axes: (bool, bool),
 }
 
 impl FlickableDataInner {
@@ -1273,14 +1270,13 @@ impl FlickableData {
             } => {
                 inner.cross_axis_locked = false;
                 inner.cross_axis_yield_pending = false;
-                let axes = Self::pan_axes(flick, flick_rc);
-                if inner.capture_events.is_none() && !(axes.0 || axes.1) {
+                let (can_pan_x, can_pan_y) = Self::pan_axes(flick, flick_rc);
+                if inner.capture_events.is_none() && !(can_pan_x || can_pan_y) {
                     // There is nothing to pan in either direction: don't hold up the press waiting to see if it turns into a drag,
                     // just let it fall through to whatever is underneath,
                     // the same way wheel events already are when the Flickable can't scroll in their direction.
                     return InputEventFilterResult::ForwardAndIgnore;
                 }
-                inner.pressed_axes = axes;
 
                 inner.pressed_mouse_state = Some((crate::animations::current_tick(), *position));
                 inner.track_press(event_time.unwrap_or_else(crate::animations::current_tick));
@@ -1318,7 +1314,8 @@ impl FlickableData {
                 if let Some((pressed_time, pressed_mouse_position)) = inner.pressed_mouse_state {
                     let mouse_delta = *position - pressed_mouse_position;
                     if crate::animations::current_tick() - pressed_time <= DURATION_THRESHOLD {
-                        let (can_pan_x, can_pan_y) = inner.pressed_axes;
+                        // Not the axes seen on `Pressed`: the content may have changed its size.
+                        let (can_pan_x, can_pan_y) = Self::pan_axes(flick, flick_rc);
                         if matches_pan_axis(mouse_delta, can_pan_x, can_pan_y) {
                             return InputEventFilterResult::Intercept;
                         }
@@ -1472,9 +1469,11 @@ impl FlickableData {
                         history,
                     );
 
-                    if is_capturing
-                        || matches_pan_axis(mouse_delta, inner.pressed_axes.0, inner.pressed_axes.1)
-                    {
+                    let is_pan = |delta| {
+                        let (can_pan_x, can_pan_y) = Self::pan_axes(flick, flick_rc);
+                        matches_pan_axis(delta, can_pan_x, can_pan_y)
+                    };
+                    if is_capturing || is_pan(mouse_delta) {
                         // The drag event is meant to move the content, set it to the new position
                         // and start capturing mouse events.
                         let content_x = (Flickable::FIELD_OFFSETS.content_x()).apply_pin(flick);

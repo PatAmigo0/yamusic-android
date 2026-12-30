@@ -25,8 +25,10 @@ pub struct DiscardableImage {
     size: IntSize,
     make: Maker,
     pixels: RefCell<Option<Pixels>>,
-    /// The renderer holds a texture of it.
-    is_uploaded: Cell<bool>,
+    /// How many textures of it there are: every window keeps its own.
+    uploads: Cell<u32>,
+    /// A renderer has taken the pixels, maybe into a cache that does not count its textures.
+    was_consumed: Cell<bool>,
     is_asked_for: Cell<bool>,
     /// Changes when pixels arrive: who drew nothing for the lack of them draws again.
     arrivals: Pin<Box<Property<u32>>>,
@@ -59,7 +61,8 @@ impl DiscardableImage {
             size: pixels.size(),
             make,
             pixels: RefCell::new(Some(pixels)),
-            is_uploaded: Cell::new(false),
+            uploads: Cell::new(0),
+            was_consumed: Cell::new(false),
             is_asked_for: Cell::new(false),
             arrivals: Box::pin(Property::new(0)),
         };
@@ -87,6 +90,14 @@ impl DiscardableImage {
         self.pixels.borrow().clone()
     }
 
+    /// For a snapshot: the pixels, made anew only if they have already been on the screen. It must
+    /// not wait for a picture the window itself does not show yet.
+    pub fn snapshot_pixels(&self) -> Option<Pixels> {
+        self.cached_pixels().or_else(|| {
+            if self.is_uploaded() || self.was_consumed.get() { (self.make)() } else { None }
+        })
+    }
+
     /// Takes already decoded pixels without running [`Self::maker`].
     pub fn take_cached_pixels(&self) -> Option<Pixels> {
         self.pixels.borrow_mut().take()
@@ -101,16 +112,19 @@ impl DiscardableImage {
     /// they are made.
     pub fn take_pixels(&self, image: &Image) -> Option<Pixels> {
         self.arrivals.as_ref().get();
-        let pixels = self.pixels.borrow_mut().take();
+        let mut pixels = self.pixels.borrow_mut().take();
         if pixels.is_none() && !self.is_asked_for.replace(true) {
             let remaker = REMAKER.with(|r| r.borrow().clone());
             match remaker {
                 Some(remaker) => remaker(image.clone()),
                 None => {
                     self.is_asked_for.set(false);
-                    return (self.make)();
+                    pixels = (self.make)();
                 }
             }
+        }
+        if pixels.is_some() {
+            self.was_consumed.set(true);
         }
         pixels
     }
@@ -129,18 +143,23 @@ impl DiscardableImage {
         self.pixels.borrow_mut().take();
     }
 
-    /// For the renderer: whether it holds a texture of the picture.
-    pub fn set_uploaded(&self, is_uploaded: bool) {
-        self.is_uploaded.set(is_uploaded);
+    /// For the renderer: it has made a texture of the picture.
+    pub fn add_upload(&self) {
+        self.uploads.set(self.uploads.get().saturating_add(1));
     }
 
-    /// Whether the renderer currently holds an uploaded texture for this picture.
+    /// For the renderer: it has dropped a texture counted by [`Self::add_upload`].
+    pub fn remove_upload(&self) {
+        self.uploads.set(self.uploads.get().saturating_sub(1));
+    }
+
+    /// Whether any window currently holds an uploaded texture for this picture.
     pub fn is_uploaded(&self) -> bool {
-        self.is_uploaded.get()
+        self.uploads.get() > 0
     }
 
     /// Whether it can be drawn at once.
     pub fn is_ready(&self) -> bool {
-        self.is_uploaded.get() || self.pixels.borrow().is_some()
+        self.is_uploaded() || self.pixels.borrow().is_some()
     }
 }

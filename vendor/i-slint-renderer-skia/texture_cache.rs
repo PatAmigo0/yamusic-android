@@ -105,7 +105,7 @@ impl Drop for Entry {
         if let Owner::Discardable(image) = &self.owner
             && let Some(picture) = DiscardableImage::of(image)
         {
-            picture.set_uploaded(false);
+            picture.remove_upload();
         }
     }
 }
@@ -249,7 +249,7 @@ impl TextureCache {
         let bytes = pixels.as_bytes().len();
         let texture = upload(pixels)?;
         picture.discard();
-        picture.set_uploaded(true);
+        picture.add_upload();
         let owner = Owner::Discardable(image.clone());
         self.inner.borrow_mut().insert(key, owner, texture.clone(), bytes);
         Some(texture)

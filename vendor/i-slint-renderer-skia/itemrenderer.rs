@@ -729,11 +729,8 @@ impl<'a> SkiaItemRenderer<'a> {
                 None
             }
             .or_else(|| {
-                let pixels = picture
-                    .cached_pixels()
-                    .or_else(|| picture.is_uploaded().then(|| picture.pixels()).flatten())?;
                 super::cached_image::image_buffer_to_skia_image(
-                    &i_slint_core::graphics::SharedImageBuffer::RGBA8(pixels),
+                    &i_slint_core::graphics::SharedImageBuffer::RGBA8(picture.snapshot_pixels()?),
                 )
             });
             raw.and_then(|skia_image| {
