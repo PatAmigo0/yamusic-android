@@ -1851,9 +1851,8 @@ pub fn process_mouse_input(
                 swipe.as_pin_ref().cancel();
                 true
             } else if let Some(flick) = delaying.downcast::<crate::items::Flickable>()
-                && flick.as_pin_ref().is_cross_axis_drag(&delaying, local)
+                && flick.as_pin_ref().take_cross_axis_yield()
             {
-                flick.as_pin_ref().yield_delayed_press();
                 true
             } else {
                 false

@@ -170,8 +170,15 @@ impl Timer {
     /// Does nothing if the timer was never started.
     pub fn restart(&self) {
         if let Some((timers, slot)) = self.started() {
-            timers.borrow_mut().deactivate_timer(slot);
-            timers.borrow_mut().activate_timer(slot);
+            let mut timers = timers.borrow_mut();
+            timers.deactivate_timer(slot);
+            let has_callback = timers
+                .timers
+                .get(slot)
+                .is_some_and(|t| !matches!(t.callback, CallbackVariant::Empty) || t.being_activated);
+            if has_callback {
+                timers.activate_timer(slot);
+            }
         }
     }
 
@@ -333,9 +340,10 @@ impl Drop for ActivationGuard<'_> {
                     timers.timers.remove(active_timer.id);
                 } else {
                     t.being_activated = false;
-                    // Callback was moved out and dropped during unwind without restarting the timer:
+                    // Callback was moved out and dropped during unwind without installing a new one
+                    // (even if the callback called `restart()` / `set_interval()` before panicking):
                     // unschedule it so it won't fire empty, while keeping the slot valid for its `Timer` handle.
-                    if same_gen && matches!(t.callback, CallbackVariant::Empty) {
+                    if matches!(t.callback, CallbackVariant::Empty) {
                         timers.deactivate_timer(active_timer.id);
                     }
                 }
@@ -429,7 +437,9 @@ impl TimerList {
                 assert!(!timer.being_activated);
                 timer.being_activated = true;
 
-                if matches!(timers.timers[expired_timer.id].mode, TimerMode::Repeated) {
+                if matches!(timers.timers[expired_timer.id].mode, TimerMode::Repeated)
+                    && !matches!(timers.timers[expired_timer.id].callback, CallbackVariant::Empty)
+                {
                     timers.activate_timer_at(expired_timer.id, now);
                 } else {
                     timers.timers[expired_timer.id].running = false;

@@ -718,26 +718,25 @@ impl<'a> SkiaItemRenderer<'a> {
                 .map(|image| self.upload(image))
             })
         } else if self.is_snapshot
-            && i_slint_core::graphics::DiscardableImage::of(&source).is_some()
+            && let Some(picture) = i_slint_core::graphics::DiscardableImage::of(&source)
         {
             // Never pin full CPU pixel copies of discardable covers inside `image_cache` on snapshot.
-            let tiling = item.tiling();
-            let image_fit = if tiling != Default::default() {
-                ImageFit::Preserve
+            // Reuse the GPU texture read-only when snapshotting on GPU; on CPU snapshots fall back
+            // to cached pixels or re-materialize already-uploaded covers whose CPU copy was discarded.
+            let raw = if self.surface.is_some() && self.canvas.direct_context().is_some() {
+                self.texture_cache.and_then(|tc| tc.peek_discardable(&picture))
             } else {
-                item.image_fit()
-            };
-            super::cached_image::as_skia_image(
-                source.clone(),
-                &|| item.target_size(),
-                image_fit,
-                scale_factor,
-                transform_scale,
-                self.canvas,
-                self.surface,
-                true,
-            )
-            .and_then(|skia_image| {
+                None
+            }
+            .or_else(|| {
+                let pixels = picture
+                    .cached_pixels()
+                    .or_else(|| picture.is_uploaded().then(|| picture.pixels()).flatten())?;
+                super::cached_image::image_buffer_to_skia_image(
+                    &i_slint_core::graphics::SharedImageBuffer::RGBA8(pixels),
+                )
+            });
+            raw.and_then(|skia_image| {
                 if baked {
                     self.colorize_image(skia_image, colorize)
                 } else {
@@ -774,6 +773,7 @@ impl<'a> SkiaItemRenderer<'a> {
                         cache_key: i_slint_core::graphics::ImageCacheKey::Invalid,
                     } = <&i_slint_core::ImageInner>::from(&image)
                         && let Some(texture_cache) = self.texture_cache
+                        && !self.is_snapshot
                         && self.canvas.direct_context().is_some()
                         && !baked
                     {
@@ -783,6 +783,7 @@ impl<'a> SkiaItemRenderer<'a> {
                         });
                     }
                     if let Some(texture_cache) = self.texture_cache
+                        && !self.is_snapshot
                         && !baked
                         && let Some((id, target_size)) = super::cached_image::svg_target(
                             &image,

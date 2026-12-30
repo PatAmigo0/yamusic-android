@@ -220,6 +220,12 @@ impl TextureCache {
         Some(image)
     }
 
+    /// Read-only lookup for snapshots: returns the already-uploaded texture without touching recency.
+    pub fn peek_discardable(&self, picture: &DiscardableImage) -> Option<skia_safe::Image> {
+        let key = Key::Discardable(picture as *const DiscardableImage as usize);
+        self.inner.borrow().entries.get(&key).map(|entry| entry.image.clone())
+    }
+
     /// The same for a picture that keeps no pixels once they are uploaded.
     pub fn get_or_take(
         &self,

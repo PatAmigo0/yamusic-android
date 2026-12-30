@@ -780,6 +780,8 @@ fn dynamic_icon_source_and_snapshot_update_visible_pixels() {
     now.set_title("Трек".into());
     now.set_artists("Группа".into());
     now.set_playing(false);
+    let cover = picture_of(2, 96);
+    now.set_cover(cover.clone());
 
     let render = || {
         slint::platform::update_timers_and_animations();
@@ -819,7 +821,10 @@ fn dynamic_icon_source_and_snapshot_update_visible_pixels() {
         "same-size play/pause SVG swap must change visible pixels"
     );
 
-    // 3. take_snapshot after a small partial frame must return the whole screen and keep partial state intact.
+    // 3. take_snapshot after a small partial frame must return the whole screen (including uploaded
+    // DiscardableImage covers whose CPU pixels were discarded) and keep partial state intact.
+    let pic = DiscardableImage::of(&cover).unwrap();
+    assert!(pic.is_uploaded() && pic.cached_pixels().is_none(), "cover must be uploaded with discarded CPU copy");
     now.set_progress(0.42);
     let frame_before_snap = render();
     let snap = adapter.renderer.take_snapshot().unwrap();

@@ -1051,7 +1051,7 @@ impl SkiaRenderer {
                     &snapshot_layer_cache,
                     &snapshot_path_cache,
                     &snapshot_box_shadow_cache,
-                    None,
+                    surface.is_some().then_some(&self.texture_cache),
                 )
             } else {
                 self.image_cache.clear_cache_if_scale_factor_changed(window);

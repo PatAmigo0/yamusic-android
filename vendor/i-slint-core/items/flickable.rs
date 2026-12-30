@@ -191,12 +191,14 @@ impl Item for Flickable {
     ) -> InputEventFilterResult {
         if let Some(pos) = event.position() {
             let geometry = Self::geometry_without_virtual_keyboard(self_rc);
+            let inner = self.data.inner.borrow();
 
             if (pos.x < 0 as _
                 || pos.y < 0 as _
                 || pos.x_length() > geometry.width_length()
                 || pos.y_length() > geometry.height_length())
-                && self.data.inner.borrow().pressed_mouse_state.is_none()
+                && inner.pressed_mouse_state.is_none()
+                && !inner.cross_axis_locked
             {
                 return InputEventFilterResult::Intercept;
             }
@@ -353,25 +355,9 @@ impl Flickable {
         self.content(dimension).remove_binding();
     }
 
-    pub(crate) fn is_cross_axis_drag(
-        self: Pin<&Self>,
-        self_rc: &ItemRc,
-        position: LogicalPoint,
-    ) -> bool {
-        let inner = self.data.inner.borrow();
-        if inner.capture_events.is_some() || inner.cross_axis_locked {
-            return false;
-        }
-        inner.pressed_mouse_state.is_some_and(|(pressed_time, pressed_pos)| {
-            crate::animations::current_tick() - pressed_time <= DURATION_THRESHOLD
-                && FlickableData::is_cross_axis_delta(position - pressed_pos, self, self_rc)
-        })
-    }
-
-    pub(crate) fn yield_delayed_press(self: Pin<&Self>) {
+    pub(crate) fn take_cross_axis_yield(self: Pin<&Self>) -> bool {
         let mut inner = self.data.inner.borrow_mut();
-        inner.cross_axis_locked = true;
-        inner.pressed_mouse_state = None;
+        core::mem::take(&mut inner.cross_axis_yield_pending)
     }
 
     /// Overrides the scrolling physics that depend on the platform otherwise.
@@ -581,6 +567,9 @@ struct FlickableDataInner {
 
     /// Set when a single-axis Flickable yields an orthogonal drag to a nested child until release.
     cross_axis_locked: bool,
+
+    /// Set on the first move that locks cross-axis so `process_mouse_input` flushes the delayed press immediately.
+    cross_axis_yield_pending: bool,
 }
 
 impl FlickableDataInner {
@@ -1280,6 +1269,7 @@ impl FlickableData {
                 position, button: PointerEventButton::Left, event_time, ..
             } => {
                 inner.cross_axis_locked = false;
+                inner.cross_axis_yield_pending = false;
                 if inner.capture_events.is_none() && !Self::can_pan(flick, flick_rc) {
                     // There is nothing to pan in either direction: don't hold up the press waiting to see if it turns into a drag,
                     // just let it fall through to whatever is underneath,
@@ -1305,6 +1295,7 @@ impl FlickableData {
             MouseEvent::Exit | MouseEvent::Released { button: PointerEventButton::Left, .. } => {
                 inner.pressed_mouse_state = None;
                 inner.cross_axis_locked = false;
+                inner.cross_axis_yield_pending = false;
                 if inner.capture_events.is_some() {
                     InputEventFilterResult::Intercept
                 } else {
@@ -1327,6 +1318,7 @@ impl FlickableData {
                         }
                         if Self::is_cross_axis_delta(mouse_delta, flick, flick_rc) {
                             inner.cross_axis_locked = true;
+                            inner.cross_axis_yield_pending = true;
                             inner.pressed_mouse_state = None;
                             return InputEventFilterResult::ForwardEvent;
                         }
@@ -1455,6 +1447,7 @@ impl FlickableData {
             MouseEvent::Exit | MouseEvent::Released { .. } => {
                 inner.pressed_mouse_state = None;
                 inner.cross_axis_locked = false;
+                inner.cross_axis_yield_pending = false;
                 if let Some(c) = inner.capture_events {
                     if c == CaptureEvents::MouseMove {
                         let release_time = match event {

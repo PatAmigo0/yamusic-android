@@ -134,6 +134,11 @@ impl DiscardableImage {
         self.is_uploaded.set(is_uploaded);
     }
 
+    /// Whether the renderer currently holds an uploaded texture for this picture.
+    pub fn is_uploaded(&self) -> bool {
+        self.is_uploaded.get()
+    }
+
     /// Whether it can be drawn at once.
     pub fn is_ready(&self) -> bool {
         self.is_uploaded.get() || self.pixels.borrow().is_some()
