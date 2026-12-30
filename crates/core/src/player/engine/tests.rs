@@ -278,6 +278,31 @@ fn changing_quality_discards_ready_and_inflight_prefetch() {
 }
 
 #[test]
+fn a_track_waiting_for_its_prefetch_survives_a_change_of_quality_and_queue() {
+    let mut e = engine_with(&[1, 2]);
+    e.api = Some(Api::local_server("http://127.0.0.1:1".into()));
+    let id = e.q.current.as_ref().unwrap().id.clone();
+    let mut key = PrefetchKey::current(&id);
+    key.quality = key.quality.wrapping_add(1);
+    (e.loaded, e.paused) = (false, false);
+    e.prefetching = Some(key.clone());
+    e.clear_prefetch();
+    assert!(e.prefetching.is_some(), "загрузку, которую ждёт трек, бросили");
+    let gen = e.load_cancel.is_some();
+    e.handle(Msg::Prefetch { request: e.prefetch_request, key, res: Err("старое качество".into()) });
+    assert!(!gen && e.load_cancel.is_some(), "новая загрузка не началась");
+}
+
+#[test]
+fn a_track_queued_while_the_wave_changes_is_kept() {
+    let track = |id: u32| crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id": id, "title": "t"}))).unwrap();
+    let mut q = QueueState::default();
+    q.enqueue(vec![track(7)], true);
+    q.merge_batch_tracks(&[track(1), track(2)], true);
+    assert_eq!(q.queue.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["7", "1", "2"]);
+}
+
+#[test]
 fn a_prefetch_that_came_too_late_lets_its_connection_go() {
     let mut engine = engine_with(&[1]);
     let buf = Buf::from_bytes(include_bytes!("../../../tests/fixtures/silence.mp3"));

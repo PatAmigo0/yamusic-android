@@ -245,7 +245,8 @@ impl QueueState {
 
     pub fn merge_batch_tracks(&mut self, tracks: &[Track], replace: bool) {
         if replace {
-            self.queue.clear();
+            // Ручные добавили уже после смены волны: при ней очередь очистилась.
+            self.queue.retain(|t| t.manual);
             self.returned = 0;
         }
         let queued = |t: &Track| {

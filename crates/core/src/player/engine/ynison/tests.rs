@@ -1,7 +1,7 @@
 use super::*;
 use crate::api::Track;
 use crate::audio::{deck::{Mixer, Samples}, decode::Decoded, output::Output, stream::Buf};
-use crate::player::{After, Cmd, ListKind, Repeat, Source};
+use crate::player::{After, Cmd, ListKind, Repeat, Source, WAVE};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -279,6 +279,29 @@ fn remote_repeat_does_not_reload_or_seek_to_old_status() {
     assert_eq!(e.pos(), 22.0);
     assert!(e.loaded && !e.paused);
     assert!(updates.try_recv().is_err());
+}
+
+/// Волна уходит на сервер вся, а возвращается только началом: остальное лежит в рекомендациях.
+#[test]
+fn remote_repeat_does_not_restart_the_wave() {
+    let mut e = engine();
+    let (session, _updates, events) = Session::channel();
+    e.ynison.session = Some(session);
+    e.q.current = Some(track(1));
+    e.q.queue.extend((2..9).map(track));
+    (e.loaded, e.paused, e.held_pos) = (true, false, Some(22.0));
+    let playing = |ids: &[&str]| Playing {
+        entity_type: "RADIO".into(),
+        entity_id: WAVE.into(),
+        track_ids: ids.iter().map(|id| id.to_string()).collect(),
+        repeat: Repeat::One,
+        ..Playing::default()
+    };
+    events.send(Event::Player(playing(&["1", "2"]), Change::Queue)).unwrap();
+    e.poll_ynison();
+    assert_eq!((e.q.repeat, e.q.queue.len(), e.pos()), (Repeat::One, 7, 22.0));
+    assert!(e.loaded && !e.paused);
+    assert!(!e.ynison_now().unwrap().same_queue(&playing(&["1", "5"])), "другой список обязан примениться");
 }
 
 #[test]

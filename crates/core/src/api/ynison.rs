@@ -175,11 +175,18 @@ pub struct Now {
 
 impl Now {
     pub(crate) fn same_queue(&self, p: &Playing) -> bool {
+        let ours = self.tracks.iter().map(|t| &t.id);
+        let same_tracks = if self.entity_type == "RADIO" {
+            // У радио сюда приходит начало списка, остальное лежит в рекомендациях (`player_queue`).
+            !p.track_ids.is_empty() && ours.take(p.track_ids.len()).eq(&p.track_ids)
+        } else {
+            ours.eq(&p.track_ids)
+        };
         self.entity_type == p.entity_type
             && self.entity_id == p.entity_id
             && self.index == p.index
             && self.shuffle_indices == p.shuffle_indices
-            && self.tracks.iter().map(|t| &t.id).eq(p.track_ids.iter())
+            && same_tracks
     }
 }
 

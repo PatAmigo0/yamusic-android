@@ -261,8 +261,9 @@ impl Engine {
 
     /// Очередь изменилась. Загрузку, которую уже ждёт текущий трек, не трогаем.
     pub(super) fn clear_prefetch(&mut self) {
+        // Качество могли сменить, пока она едет: новую начнёт её приход, а без него ждать некого.
         let awaited = !self.loaded
-            && self.q.current.as_ref().zip(self.prefetching.as_ref()).is_some_and(|(t, key)| key.matches(&t.id));
+            && self.q.current.as_ref().zip(self.prefetching.as_ref()).is_some_and(|(t, key)| key.id == t.id);
         if awaited {
             self.abandon_prefetch();
         } else {

@@ -140,6 +140,11 @@ pub fn save_track(api: &Api, dir: &std::path::Path, t: &Track, naming: Naming, f
     let _draft = Draft(part.clone());
     let mut partial = Partial::default();
     let mut last = String::new();
+    let mp3 = || {
+        // Без «Скачивать в FLAC» файл — mp3, даже если плеер играет lossless.
+        let quality = crate::api::QUALITY.load(Ordering::Relaxed);
+        api.mp3_url(&t.id, quality, &|| stop.load(Ordering::Relaxed)).map(|link| link.url)
+    };
     for attempt in 0..ATTEMPTS {
         if attempt > 0 {
             std::thread::sleep(Duration::from_secs(2 * attempt));
@@ -154,9 +159,7 @@ pub fn save_track(api: &Api, dir: &std::path::Path, t: &Track, naming: Naming, f
                     Err(e) => log(format!("flac {}: {e}", t.id)),
                 }
             }
-            // Без «Скачивать в FLAC» файл — mp3, даже если плеер играет lossless.
-            let quality = crate::api::QUALITY.load(Ordering::Relaxed);
-            api.mp3_url(&t.id, quality, &|| stop.load(Ordering::Relaxed)).map(|link| link.url)
+            mp3()
         };
         let size = match url() {
             Ok(link) => api.download_to(&link, &part, &mut partial, stop),
@@ -176,6 +179,10 @@ pub fn save_track(api: &Api, dir: &std::path::Path, t: &Track, naming: Naming, f
             last = STOPPED.into();
             break;
         }
+    }
+    if !last.is_empty() && flac && !stop.load(Ordering::Relaxed) {
+        log(format!("flac {}: {last}, берём mp3", t.id));
+        last = mp3().and_then(|link| api.download_to(&link, &part, &mut partial, stop)).err().unwrap_or_default();
     }
     if !last.is_empty() {
         return Err(last);
