@@ -187,7 +187,11 @@ pub fn save_track(api: &Api, dir: &std::path::Path, t: &Track, naming: Naming, f
         let path = dir.join(format!("{stem}.{ext}"));
         let remux = flac && ext == "m4a";
         let title = full_title(t);
-        let cover = if ext == "mp3" || remux { t.cover_url(400).and_then(|u| api.fetch_bytes(&u).ok()).filter(|c| super::tags::is_cover(c)) } else { None };
+        let cover = if matches!(ext, "mp3" | "flac") || remux {
+            t.cover_url(400).and_then(|u| api.fetch_bytes(&u).ok()).filter(|c| super::tags::is_cover(c))
+        } else {
+            None
+        };
         let tags = super::tags::Tags { title: &title, artist: &t.artists, album: &t.album_title, year: t.year, track: t.position, cover: cover.as_deref() };
         if remux {
             let path = dir.join(format!("{stem}.flac"));
@@ -200,6 +204,17 @@ pub fn save_track(api: &Api, dir: &std::path::Path, t: &Track, naming: Naming, f
                 }
                 // Не разобрали MP4 — сохраним как .m4a, FLAC в нём тоже играется.
                 Err(e) => log(format!("flac {}: {e}", t.id)),
+            }
+        }
+        if ext == "flac" {
+            let tagged = dir.join(format!("{stem}.tagged.part"));
+            let _draft = Draft(tagged.clone());
+            match crate::audio::flac::retag(&part, &tagged, super::tags::flac_blocks(&tags, vendor)) {
+                Ok(()) => {
+                    std::fs::rename(&tagged, &path).map_err(|e| e.to_string())?;
+                    return Ok(path);
+                }
+                Err(e) => log(format!("flac retag {}: {e}", t.id)),
             }
         }
         if ext == "mp3" {

@@ -48,13 +48,21 @@ impl Default for EqParams {
     }
 }
 
+pub fn clean_preamp(v: f32) -> f32 {
+    if v.is_finite() { v.clamp(0.5, 1.5) } else { 1.0 }
+}
+
+pub fn clean_gain(v: f32) -> f32 {
+    if v.is_finite() { v.clamp(-12.0, 12.0) } else { 0.0 }
+}
+
 impl EqParams {
     /// `preamp` — множитель громкости 0,5…1,5, `gains` — дБ по полосам.
     pub fn set(&self, on: bool, preamp: f32, gains: &[f32; 10]) {
         self.on.store(on, Ordering::Relaxed);
-        self.preamp.store(preamp.to_bits(), Ordering::Relaxed);
-        for (a, g) in self.gains.iter().zip(gains) {
-            a.store(g.to_bits(), Ordering::Relaxed);
+        self.preamp.store(clean_preamp(preamp).to_bits(), Ordering::Relaxed);
+        for (a, &g) in self.gains.iter().zip(gains) {
+            a.store(clean_gain(g).to_bits(), Ordering::Relaxed);
         }
         self.version.fetch_add(1, Ordering::Release);
     }
@@ -457,6 +465,16 @@ mod tests {
         assert!((mid_band - 3.0).abs() < 0.1, "got {mid_band}");
         assert_eq!(eq.preamp.at(t + 13_230), 1.4);
         assert_eq!(eq.bands[3].gain.at(t + 13_230), 6.0);
+    }
+
+    #[test]
+    fn non_finite_eq_params_are_sanitized() {
+        let params = Arc::new(EqParams::default());
+        params.set(true, f32::INFINITY, &[f32::NAN, f32::NEG_INFINITY, 1e30, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let mut eq = Eq::new(params, 2, 44_100);
+        let mut samples = [0.0, 0.25, -0.25, 0.5, 0.0, -0.5, 0.1, -0.1];
+        eq.apply(&mut samples);
+        assert!(samples.iter().all(|s| s.is_finite()), "{samples:?}");
     }
 
     #[test]

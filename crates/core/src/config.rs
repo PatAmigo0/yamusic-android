@@ -240,6 +240,14 @@ impl Config {
         self.crossfade_len.clamp(*CROSSFADE_RANGE.start(), *CROSSFADE_RANGE.end())
     }
 
+    fn sanitize(&mut self) {
+        self.volume = if self.volume.is_finite() { self.volume.clamp(0.0, 1.0) } else { 0.6 };
+        self.eq_preamp = crate::audio::eq::clean_preamp(self.eq_preamp);
+        for g in &mut self.eq_gains {
+            *g = crate::audio::eq::clean_gain(*g);
+        }
+    }
+
     pub fn load() -> Self {
         let path = dir().join("config.json");
         let mut c = match std::fs::read_to_string(&path) {
@@ -252,6 +260,7 @@ impl Config {
             }),
             Err(_) => Config::default(),
         };
+        c.sanitize();
         let sec = secrets();
         c.token = c.token_sealed.as_deref().and_then(sec.open);
         c.refresh_token = c.refresh_sealed.as_deref().and_then(sec.open);
@@ -280,7 +289,9 @@ impl Config {
     }
 
     fn parse(s: &str) -> Option<Self> {
-        serde_json::from_str(s).ok()
+        let mut c: Self = serde_json::from_str(s).ok()?;
+        c.sanitize();
+        Some(c)
     }
 
     /// Настройки по одной: одно нечитаемое значение (например, `null` вместо числа после NaN)
@@ -300,6 +311,7 @@ impl Config {
                 bad.push(key);
             }
         }
+        c.sanitize();
         (c, bad)
     }
 
@@ -421,4 +433,17 @@ fn bad_value_resets_only_itself() {
     assert_eq!(c.crossfade_secs, 6);
     assert_eq!(c.volume, Config::default().volume);
     assert_eq!(c.eq_gains, Config::default().eq_gains);
+}
+
+#[cfg(test)]
+#[test]
+fn non_finite_numbers_in_config_are_sanitized() {
+    let s = r#"{"volume": 1e39, "eq_preamp": 1e39, "eq_gains": [1e39, -1e39, 50.0, -50.0, 0, 0, 0, 0, 0, 0]}"#;
+    let c = Config::parse(s).unwrap();
+    assert_eq!(c.volume, 0.6);
+    assert_eq!(c.eq_preamp, 1.0);
+    assert_eq!(c.eq_gains[0], 0.0);
+    assert_eq!(c.eq_gains[1], 0.0);
+    assert_eq!(c.eq_gains[2], 12.0);
+    assert_eq!(c.eq_gains[3], -12.0);
 }

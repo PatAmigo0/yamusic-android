@@ -438,7 +438,7 @@ fn dislike_survives_an_earlier_like_reply() {
     e.handle(Msg::ReactionFinished { uid: "account".into(), id: "7".into(), seq: 1, kind: Reaction::Like, remove: false, result: Ok(()) });
     assert!(!e.likes.lock().unwrap().contains("7"));
     assert!(e.dislikes.lock().unwrap().contains("7"));
-    e.handle(Msg::Likes("account".into(), Ok(vec!["7".into()])));
+    e.handle(Msg::Likes { auth_gen: 0, uid: "account".into(), read_epoch: 0, res: Ok(vec!["7".into()]) });
     assert!(!e.likes.lock().unwrap().contains("7"));
     e.handle(Msg::ReactionFinished {
         uid: "account".into(),
@@ -469,7 +469,7 @@ fn queued_likes_keep_the_last_saved_state_on_error() {
     assert!(e.likes.lock().unwrap().contains("7"));
     e.toggle_like(track, None);
     e.handle(reply(3, true, Ok(())));
-    e.handle(Msg::Likes("account".into(), Ok(vec!["7".into(), "9".into()])));
+    e.handle(Msg::Likes { auth_gen: 0, uid: "account".into(), read_epoch: 0, res: Ok(vec!["7".into(), "9".into()]) });
     let likes = e.likes.lock().unwrap();
     assert!(!likes.contains("7"));
     assert!(likes.contains("9"));
@@ -731,7 +731,7 @@ fn failed_wave_request_keeps_its_events() {
     e.wave.in_flight = Some((Arc::new(request), true));
     e.wave.deferred.push("later".into());
     let gen = e.wave.batch_gen;
-    e.handle(Msg::Batch { res: Err("сеть: обрыв".into()), replace: true, gen });
+    e.handle(Msg::Batch { res: Err("сеть: обрыв".into()), replace: true, gen, read_epoch: 0 });
     assert!(e.wave.retry.due().is_some() && e.wave.in_flight.is_none());
     assert_eq!(e.wave.deferred, ["skip", "later"]);
     assert!(e.wave.retry_replaces && e.wave.tune.is_some());
@@ -993,8 +993,8 @@ fn confirmed_reaction_cleans_up_and_allows_future_server_sync() {
     e.api = Some(Api::new(""));
     e.uid = "account".into();
     // Начальная синхронизация аккаунта завершилась.
-    e.handle(Msg::Likes("account".into(), Ok(vec![])));
-    e.handle(Msg::Dislikes("account".into(), Ok(vec![])));
+    e.handle(Msg::Likes { auth_gen: 0, uid: "account".into(), read_epoch: 0, res: Ok(vec![]) });
+    e.handle(Msg::Dislikes { auth_gen: 0, uid: "account".into(), read_epoch: 0, res: Ok(vec![]) });
     let track = crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id": 7, "title": "Track"}).clone())).unwrap();
     let reply = |seq, remove| Msg::ReactionFinished { uid: "account".into(), id: "7".into(), seq, kind: Reaction::Like, remove, result: Ok(()) };
 
@@ -1024,5 +1024,52 @@ fn confirmed_reaction_cleans_up_and_allows_future_server_sync() {
     e.merge_reactions(vec!["7".into()], Reaction::Like, stale_epoch);
     e.prune_reaction_writes();
     assert!(!e.likes.lock().unwrap().contains("7"));
+    assert!(e.reaction_writes.is_empty());
+}
+
+#[test]
+fn stale_dislikes_from_previous_session_do_not_cancel_new_like() {
+    let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
+    let (bg, _jobs) = mpsc::channel();
+    e.bg = bg;
+    e.api = Some(Api::new(""));
+    e.uid = "account".into();
+    e.auth_gen = 2;
+    e.likes_read_epoch = None;
+    e.dislikes_read_epoch = Some(0);
+    let track = crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id": 7, "title": "Track"}).clone())).unwrap();
+    e.toggle_like(track, None);
+    e.handle(Msg::ReactionFinished { uid: "account".into(), id: "7".into(), seq: 1, kind: Reaction::Like, remove: false, result: Ok(()) });
+
+    // Старый ответ от предыдущего входа игнорируется и не сбрасывает эпоху текущего чтения.
+    e.handle(Msg::Dislikes { auth_gen: 1, uid: "account".into(), read_epoch: 0, res: Ok(vec!["7".into()]) });
+    assert_eq!(e.dislikes_read_epoch, Some(0));
+    assert!(!e.reaction_writes.is_empty());
+
+    // Настоящий ответ текущего входа приходит со своей эпохой 0 < 1 и не трогает подтверждённый лайк.
+    e.handle(Msg::Dislikes { auth_gen: 2, uid: "account".into(), read_epoch: 0, res: Ok(vec!["7".into()]) });
+    assert!(e.likes.lock().unwrap().contains("7"));
+    assert!(!e.dislikes.lock().unwrap().contains("7"));
+    assert!(e.dislikes_read_epoch.is_none());
+    assert!(e.reaction_writes.is_empty());
+}
+
+#[test]
+fn clear_queue_clears_batch_read_epoch_and_prunes_reactions() {
+    let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
+    let (bg, _jobs) = mpsc::channel();
+    e.bg = bg;
+    e.api = Some(Api::new(""));
+    e.uid = "account".into();
+    e.likes_read_epoch = None;
+    e.dislikes_read_epoch = None;
+    e.batch_read_epoch = Some(0);
+    let track = crate::api::parse_track(crate::api::json::tree(serde_json::json!({"id": 7, "title": "Track"}).clone())).unwrap();
+    e.toggle_like(track, None);
+    e.handle(Msg::ReactionFinished { uid: "account".into(), id: "7".into(), seq: 1, kind: Reaction::Like, remove: false, result: Ok(()) });
+    assert!(!e.reaction_writes.is_empty());
+
+    e.clear_queue();
+    assert!(e.batch_read_epoch.is_none());
     assert!(e.reaction_writes.is_empty());
 }

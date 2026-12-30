@@ -302,6 +302,8 @@ impl Engine {
 
     pub(super) fn clear_queue(&mut self) {
         self.wave.clear_queue(self.api.clone(), &self.bg);
+        self.batch_read_epoch = None;
+        self.prune_reaction_writes();
         self.q.clear_queue();
         self.drop_prefetch();
     }
@@ -567,15 +569,17 @@ impl Engine {
                         self.feedback("radioStarted", None, None);
                     }
                     if let Some(api) = self.api.clone() {
-                        self.likes_read_epoch = Some(self.reaction_epoch);
-                        self.dislikes_read_epoch = Some(self.reaction_epoch);
+                        let read_epoch = self.reaction_epoch;
+                        let auth_gen = self.auth_gen;
+                        self.likes_read_epoch = Some(read_epoch);
+                        self.dislikes_read_epoch = Some(read_epoch);
                         let tx = self.tx.clone();
                         let uid = acc.uid;
                         thread::spawn(move || {
                             let ids = api.liked_ids(&uid);
-                            let _ = tx.send(Msg::Likes(uid.clone(), ids));
+                            let _ = tx.send(Msg::Likes { auth_gen, uid: uid.clone(), read_epoch, res: ids });
                             let ids = api.disliked_ids(&uid);
-                            let _ = tx.send(Msg::Dislikes(uid, ids));
+                            let _ = tx.send(Msg::Dislikes { auth_gen, uid, read_epoch, res: ids });
                         });
                     } else {
                         self.likes_read_epoch = None;
@@ -615,18 +619,22 @@ impl Engine {
                     self.fetch_batch();
                 }
             },
-            Msg::Likes(uid, _) if uid != self.uid => {}
-            Msg::Likes(_, res) => {
-                let read_epoch = self.likes_read_epoch.take().unwrap_or(self.reaction_epoch);
+            Msg::Likes { auth_gen, uid, .. } if auth_gen != self.auth_gen || uid != self.uid => {}
+            Msg::Likes { read_epoch, res, .. } => {
+                if self.likes_read_epoch == Some(read_epoch) {
+                    self.likes_read_epoch = None;
+                }
                 match res {
                     Ok(ids) => self.merge_reactions(ids, Reaction::Like, read_epoch),
                     Err(e) => log(format!("likes: {e}")),
                 }
                 self.prune_reaction_writes();
             }
-            Msg::Dislikes(uid, _) if uid != self.uid => {}
-            Msg::Dislikes(_, res) => {
-                let read_epoch = self.dislikes_read_epoch.take().unwrap_or(self.reaction_epoch);
+            Msg::Dislikes { auth_gen, uid, .. } if auth_gen != self.auth_gen || uid != self.uid => {}
+            Msg::Dislikes { read_epoch, res, .. } => {
+                if self.dislikes_read_epoch == Some(read_epoch) {
+                    self.dislikes_read_epoch = None;
+                }
                 match res {
                     Ok(ids) => self.merge_reactions(ids, Reaction::Dislike, read_epoch),
                     Err(e) => log(format!("dislikes: {e}")),
@@ -638,12 +646,14 @@ impl Engine {
                     self.finish_reaction(&id, seq, kind, remove, result);
                 }
             }
-            Msg::Batch { res, replace, gen } => {
+            Msg::Batch { res, replace, gen, read_epoch } => {
                 if gen != self.wave.batch_gen {
                     return;
                 }
                 self.wave.fetching = false;
-                let read_epoch = self.batch_read_epoch.take().unwrap_or(self.reaction_epoch);
+                if self.batch_read_epoch == Some(read_epoch) {
+                    self.batch_read_epoch = None;
+                }
                 let sent = self.wave.in_flight.take();
                 match res {
                     Ok(b) => self.on_batch(b, replace, read_epoch),

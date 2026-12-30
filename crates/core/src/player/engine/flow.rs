@@ -51,7 +51,8 @@ impl Engine {
         let Some(station) = self.q.source.station().map(String::from) else { return };
         let Some(api) = self.api.clone() else { return };
         self.wave.fetching = true;
-        self.batch_read_epoch = Some(self.reaction_epoch);
+        let read_epoch = self.reaction_epoch;
+        self.batch_read_epoch = Some(read_epoch);
         self.wave.retry.cancel();
         let replace = replace | std::mem::take(&mut self.wave.retry_replaces);
         let request = self.wave.next_batch_request(&station, &self.uid, replace, &self.q.history, self.q.current.as_ref());
@@ -62,7 +63,7 @@ impl Engine {
         // Не в общей очереди фоновых задач: застрявший там лайк оставил бы волну без треков.
         std::thread::spawn(move || {
             let res = api.wave_session(&station, &request.session, &request.queue, &request.feedbacks);
-            let _ = tx.send(Msg::Batch { res, replace, gen });
+            let _ = tx.send(Msg::Batch { res, replace, gen, read_epoch });
         });
     }
 

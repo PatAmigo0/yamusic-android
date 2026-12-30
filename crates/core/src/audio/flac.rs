@@ -154,14 +154,7 @@ fn has_flac(stbl: &[u8]) -> bool {
     child(stbl, b"stsd").ok().and_then(|s| s.get(8..)).is_some_and(|e| child(e, b"fLaC").is_ok())
 }
 
-/// Переложить FLAC из MP4 `src` в файл `dst`; `extra` — свои блоки метаданных (теги, обложка).
-pub fn from_mp4(src: &Path, dst: &Path, extra: Vec<Block>) -> Res<()> {
-    let mut f = File::open(src).map_err(|e| e.to_string())?;
-    let Layout { mut blocks, parts } = layout(&read_moov(&mut f)?)?;
-    // Свои теги и обложка вместо тех, что были; отступ не нужен.
-    blocks.retain(|(t, _)| !matches!(t, 1 | 4 | 6));
-    blocks.extend(extra);
-    let mut out = std::io::BufWriter::new(File::create(dst).map_err(|e| e.to_string())?);
+fn write_blocks(blocks: &[Block], out: &mut impl Write) -> Res<()> {
     let mut head = b"fLaC".to_vec();
     for (i, (t, body)) in blocks.iter().enumerate() {
         let last = if i + 1 == blocks.len() { 0x80 } else { 0 };
@@ -173,7 +166,18 @@ pub fn from_mp4(src: &Path, dst: &Path, extra: Vec<Block>) -> Res<()> {
         head.extend_from_slice(&len.to_be_bytes()[1..]);
         head.extend_from_slice(body);
     }
-    out.write_all(&head).map_err(|e| e.to_string())?;
+    out.write_all(&head).map_err(|e| e.to_string())
+}
+
+/// Переложить FLAC из MP4 `src` в файл `dst`; `extra` — свои блоки метаданных (теги, обложка).
+pub fn from_mp4(src: &Path, dst: &Path, extra: Vec<Block>) -> Res<()> {
+    let mut f = File::open(src).map_err(|e| e.to_string())?;
+    let Layout { mut blocks, parts } = layout(&read_moov(&mut f)?)?;
+    // Свои теги и обложка вместо тех, что были; отступ не нужен.
+    blocks.retain(|(t, _)| !matches!(t, 1 | 4 | 6));
+    blocks.extend(extra);
+    let mut out = std::io::BufWriter::new(File::create(dst).map_err(|e| e.to_string())?);
+    write_blocks(&blocks, &mut out)?;
     for (off, len) in parts {
         f.seek(SeekFrom::Start(off)).map_err(|e| e.to_string())?;
         let n = std::io::copy(&mut (&mut f).take(len), &mut out).map_err(|e| e.to_string())?;
@@ -181,6 +185,48 @@ pub fn from_mp4(src: &Path, dst: &Path, extra: Vec<Block>) -> Res<()> {
             return Err("MP4 короче, чем в его таблицах".into());
         }
     }
+    out.into_inner().map_err(|e| e.to_string())?.sync_all().map_err(|e| e.to_string())
+}
+
+/// Переписать метаданные нативного FLAC `src` в `dst`, заменив теги, обложку и отступы на `extra`.
+pub fn retag(src: &Path, dst: &Path, extra: Vec<Block>) -> Res<()> {
+    let mut f = File::open(src).map_err(|e| e.to_string())?;
+    let file_len = f.metadata().map_err(|e| e.to_string())?.len();
+    let mut magic = [0u8; 4];
+    f.read_exact(&mut magic).map_err(|e| e.to_string())?;
+    if &magic != b"fLaC" {
+        return Err("файл не начинается с fLaC".into());
+    }
+    let mut blocks = Vec::new();
+    let mut pos = 4u64;
+    loop {
+        let mut hdr = [0u8; 4];
+        f.read_exact(&mut hdr).map_err(|e| e.to_string())?;
+        let is_last = (hdr[0] & 0x80) != 0;
+        let kind = hdr[0] & 0x7F;
+        let len = ((hdr[1] as usize) << 16) | ((hdr[2] as usize) << 8) | hdr[3] as usize;
+        pos = pos.checked_add(4 + len as u64).ok_or("битый размер блока FLAC")?;
+        if pos > file_len {
+            return Err("метаданные FLAC обрываются".into());
+        }
+        if matches!(kind, 1 | 4 | 6) {
+            f.seek(SeekFrom::Current(len as i64)).map_err(|e| e.to_string())?;
+        } else {
+            let mut body = vec![0u8; len];
+            f.read_exact(&mut body).map_err(|e| e.to_string())?;
+            blocks.push((kind, body));
+        }
+        if is_last {
+            break;
+        }
+    }
+    if blocks.first().map(|(t, _)| *t) != Some(0) {
+        return Err("во FLAC нет STREAMINFO".into());
+    }
+    blocks.extend(extra);
+    let mut out = std::io::BufWriter::new(File::create(dst).map_err(|e| e.to_string())?);
+    write_blocks(&blocks, &mut out)?;
+    std::io::copy(&mut f, &mut out).map_err(|e| e.to_string())?;
     out.into_inner().map_err(|e| e.to_string())?.sync_all().map_err(|e| e.to_string())
 }
 
@@ -239,6 +285,41 @@ mod tests {
         want.extend_from_slice(&[7u8; 34]);
         want.extend_from_slice(b"\x84\x00\x00\x04tags");
         want.extend_from_slice(b"AAABBC");
+        assert_eq!(out, want);
+    }
+
+    #[test]
+    fn retag_native_flac_replaces_tags_and_keeps_audio() {
+        let dir = std::env::temp_dir().join(format!("yamusic-flac-retag-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (src, dst) = (dir.join("in.flac"), dir.join("out.flac"));
+        let mut raw = b"fLaC".to_vec();
+        // STREAMINFO (0), old VORBIS_COMMENT (4), SEEKTABLE (3), PADDING (1, last)
+        raw.extend_from_slice(&[0x00, 0, 0, 34]);
+        raw.extend_from_slice(&[9u8; 34]);
+        raw.extend_from_slice(&[0x04, 0, 0, 3]);
+        raw.extend_from_slice(b"old");
+        raw.extend_from_slice(&[0x03, 0, 0, 2]);
+        raw.extend_from_slice(b"ST");
+        raw.extend_from_slice(&[0x81, 0, 0, 4]);
+        raw.extend_from_slice(&[0u8; 4]);
+        raw.extend_from_slice(b"FRAMES");
+        std::fs::write(&src, &raw).unwrap();
+
+        retag(&src, &dst, vec![(4, b"newtag".to_vec()), (6, b"pic".to_vec())]).unwrap();
+        let out = std::fs::read(&dst).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let mut want = b"fLaC".to_vec();
+        want.extend_from_slice(&[0x00, 0, 0, 34]);
+        want.extend_from_slice(&[9u8; 34]);
+        want.extend_from_slice(&[0x03, 0, 0, 2]);
+        want.extend_from_slice(b"ST");
+        want.extend_from_slice(&[0x04, 0, 0, 6]);
+        want.extend_from_slice(b"newtag");
+        want.extend_from_slice(&[0x86, 0, 0, 3]);
+        want.extend_from_slice(b"pic");
+        want.extend_from_slice(b"FRAMES");
         assert_eq!(out, want);
     }
 }
