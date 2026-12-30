@@ -202,6 +202,8 @@ impl<S: Source<Item = f32>> Resampler<S> {
         }
         let Some(filter) = self.filter.as_ref() else { return false };
         let (up, down) = (filter.up, filter.down);
+        // Шаг один на весь трек: делить на каждом сэмпле незачем.
+        let (step, step_part) = (down / up, down % up);
         let have = self.lines[0].len();
         let last = if self.input_done { (self.frames_in * up).div_ceil(down) } else { usize::MAX };
         while self.from + TAPS <= have && self.frames_out < last {
@@ -211,9 +213,12 @@ impl<S: Source<Item = f32>> Resampler<S> {
                 lines => self.ready.extend(lines.iter().flat_map(|line| dot([window_at(line, self.from)], taps))),
             }
             self.frames_out += 1;
-            self.part += down;
-            self.from += self.part / up;
-            self.part %= up;
+            self.from += step;
+            self.part += step_part;
+            if self.part >= up {
+                self.part -= up;
+                self.from += 1;
+            }
         }
         // Шаг бывает длиннее остатка входа: тогда начало окна ещё не прочитано.
         let used = self.from.min(have);
