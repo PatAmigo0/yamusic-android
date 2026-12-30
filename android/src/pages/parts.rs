@@ -287,7 +287,7 @@ fn first_images(page: &PageData, scale: f32) -> Vec<(String, u32)> {
 pub(super) fn warm(page: &PageData, scale: f32) {
     IMAGES.with(|images| {
         for (url, size) in first_images(page, scale) {
-            images.get(&url, size, |_| {});
+            images.prepare(&url, size);
         }
     });
 }

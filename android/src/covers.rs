@@ -226,6 +226,11 @@ impl Images {
         self.request(url, px, Ask::Shown, f)
     }
 
+    /// Приготовить картинку заранее, когда больше делать нечего.
+    pub fn prepare(&self, url: &str, px: u32) {
+        self.request(url, px, Ask::Ahead, |_| {})
+    }
+
     fn request(&self, url: &str, px: u32, ask: Ask, f: impl FnOnce(&Image) + 'static) {
         if url.trim_start_matches("https://").is_empty() {
             return;
@@ -363,6 +368,7 @@ impl Images {
 
     /// Окно свернули: ждать показа больше некому.
     pub fn shrink(&self) {
+        self.cancel_matching(|ask| ask == Ask::Ahead);
         discard_unseen();
     }
 

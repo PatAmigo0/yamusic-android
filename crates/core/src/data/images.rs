@@ -34,6 +34,8 @@ pub enum Ask {
     Page,
     /// И при прокрутке: строка спросит обложку снова, когда вернётся на экран.
     Shown,
+    /// Заготовка для ещё не открытой страницы: уступает всем остальным.
+    Ahead,
 }
 
 struct Job {
@@ -64,10 +66,11 @@ struct Jobs {
 }
 
 impl Jobs {
-    /// Самая свежая порция, а внутри неё то, что попросили раньше.
+    /// Самая свежая порция, а внутри неё то, что попросили раньше. Заготовки в самом конце.
     fn next(&mut self) -> Option<Job> {
-        let newest = self.list.iter().map(|job| job.batch).max()?;
-        let at = self.list.iter().position(|job| job.batch == newest)?;
+        let turn = |job: &Job| (job.ask != Ask::Ahead, job.batch);
+        let first = self.list.iter().map(turn).max()?;
+        let at = self.list.iter().position(|job| turn(job) == first)?;
         Some(self.list.remove(at))
     }
 
@@ -631,6 +634,16 @@ mod tests {
         }
         let order: Vec<_> = std::iter::from_fn(|| jobs.next()).map(|job| job.key).collect();
         assert_eq!(order, ["b1", "b2", "a1", "a2", "a3"]);
+    }
+
+    #[test]
+    fn pictures_prepared_ahead_wait_for_everything_on_the_screen() {
+        let mut jobs = Jobs::default();
+        for (batch, key, ask) in [(0, "cover", Ask::Never), (1, "ahead", Ask::Ahead), (0, "row", Ask::Shown)] {
+            jobs.list.push(Job { key: key.into(), px: 1, ask, batch, gen: 1 });
+        }
+        let order: Vec<_> = std::iter::from_fn(|| jobs.next()).map(|job| job.key).collect();
+        assert_eq!(order, ["cover", "row", "ahead"]);
     }
 
     #[test]
