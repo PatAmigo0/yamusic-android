@@ -68,6 +68,16 @@ QEMU_AUDIO_DRV=none emulator -avd a8 -cores 1 -no-window -no-snapshot -gpu swift
 
 **Мок не заменяет настоящий аккаунт.** Обложки концертов, пустые плитки и «…» вместо названия нашлись только на телефоне.
 
+## Тесты приложения на телефоне
+
+`atest_phone.sh` из `ab-2026-12-30` собирает тесты из `android/src` под телефон и печатает путь к файлу. Дальше он запускается без установки приложения, 30.12.2026 прошли 37 из 37:
+
+```sh
+adb shell mkdir -p /data/local/tmp/at && adb push <файл> /data/local/tmp/at/t
+adb shell 'cd /data/local/tmp/at && chmod +x t && ./t --test-threads 1'
+adb shell rm -rf /data/local/tmp/at
+```
+
 ## Замеры на телефоне
 
 Скрипты лежат в `~/.cache/yamusic-android/phone-2026-12-29` на shiro, результаты падают в `ph/` рядом.
