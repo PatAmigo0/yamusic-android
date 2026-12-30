@@ -172,11 +172,24 @@ impl Drop for Slots {
     }
 }
 
+/// Слой системы. Ответ о показанном буфере приходит и после [`Layer::destroy`], поэтому отпускает
+/// его последний, кому он нужен.
+struct Control {
+    ptr: Ptr,
+    api: &'static Api,
+}
+
+impl Drop for Control {
+    fn drop(&mut self) {
+        // SAFETY: ссылка наша и последняя, система разрешает отпускать её в любом потоке.
+        unsafe { (self.api.release_control)(self.ptr) };
+    }
+}
+
 struct Done {
     slots: Arc<Slots>,
     previous: Option<usize>,
-    control: usize,
-    api: &'static Api,
+    control: Arc<Control>,
 }
 
 /// Система показала новый буфер: прежний скоро освободится. Зовётся в потоке системы.
@@ -184,7 +197,7 @@ unsafe extern "C" fn shown(context: Ptr, stats: Ptr) {
     // SAFETY: `context` мы же и отдали, зовут один раз.
     let done = unsafe { Box::from_raw(context.cast::<Done>()) };
     if let Some(previous) = done.previous {
-        let fd = unsafe { (done.api.previous_release)(stats, done.control as Ptr) };
+        let fd = unsafe { (done.control.api.previous_release)(stats, done.control.ptr) };
         done.slots.0[previous].store(if fd < 0 { FREE } else { fd.into() }, Ordering::Release);
     }
 }
@@ -200,7 +213,7 @@ struct Buffer {
 
 pub struct Layer {
     api: &'static Api,
-    control: Ptr,
+    control: Arc<Control>,
     /// Контекст, в котором созданы текстуры.
     context: Ptr,
     display: Ptr,
@@ -224,6 +237,9 @@ impl Layer {
         if control.is_null() {
             return None;
         }
+        // Счёт ссылок атомарный ради ответа системы: он приходит в её потоке.
+        #[allow(clippy::arc_with_non_send_sync)]
+        let control = Arc::new(Control { ptr: control, api });
         let slots = Arc::new(Slots(std::array::from_fn(|_| AtomicI64::new(FREE))));
         let mut layer = Layer { api, control, context, display, width, height, buffers: Vec::new(), slots, on_screen: None, visible: false };
         let old_tex = unsafe { gl.get_parameter_i32(glow::TEXTURE_BINDING_2D) };
@@ -258,14 +274,20 @@ impl Layer {
                 (api.free)(hardware);
                 return None;
             }
-            let tex = gl.create_texture().ok()?;
-            gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+            let (tex, fbo) = (gl.create_texture().ok(), gl.create_framebuffer().ok());
+            gl.bind_texture(glow::TEXTURE_2D, tex);
             (api.image_to_texture)(glow::TEXTURE_2D, image);
-            let fbo = gl.create_framebuffer().ok()?;
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
-            gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(tex), 0);
-            let ok = gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;
-            ok.then_some(Buffer { hardware, image, tex, fbo, is_whole: false })
+            gl.bind_framebuffer(glow::FRAMEBUFFER, fbo);
+            gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, tex, 0);
+            let is_complete = gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;
+            if let (Some(tex), Some(fbo), true) = (tex, fbo, is_complete) {
+                return Some(Buffer { hardware, image, tex, fbo, is_whole: false });
+            }
+            fbo.into_iter().for_each(|fbo| gl.delete_framebuffer(fbo));
+            tex.into_iter().for_each(|tex| gl.delete_texture(tex));
+            (api.destroy_image)(self.display, image);
+            (api.free)(hardware);
+            None
         }
     }
 
@@ -324,18 +346,18 @@ impl Layer {
             if !sync.is_null() {
                 (api.destroy_sync)(self.display, sync);
             }
-            let t = (api.begin)();
-            (api.set_buffer)(t, self.control, self.buffers[buffer].hardware, fence);
+            let (t, control) = ((api.begin)(), self.control.ptr);
+            (api.set_buffer)(t, control, self.buffers[buffer].hardware, fence);
             let source = Rect { left: 0, top: 0, right: self.width, bottom: self.height };
             let place = Rect { left, top: 0, right: left + width, bottom: height };
-            (api.set_geometry)(t, self.control, &source, &place, MIRROR_VERTICAL);
+            (api.set_geometry)(t, control, &source, &place, MIRROR_VERTICAL);
             if !self.visible {
-                (api.set_z)(t, self.control, -1);
-                (api.set_transparency)(t, self.control, OPAQUE);
-                (api.set_visibility)(t, self.control, 1);
+                (api.set_z)(t, control, -1);
+                (api.set_transparency)(t, control, OPAQUE);
+                (api.set_visibility)(t, control, 1);
                 self.visible = true;
             }
-            let done = Done { slots: self.slots.clone(), previous: self.on_screen.replace(buffer), control: self.control as usize, api };
+            let done = Done { slots: self.slots.clone(), previous: self.on_screen.replace(buffer), control: self.control.clone() };
             (api.set_on_complete)(t, Box::into_raw(Box::new(done)).cast(), shown);
             (api.apply)(t);
             (api.delete)(t);
@@ -353,7 +375,7 @@ impl Layer {
         // SAFETY: слой ещё не освобождён.
         unsafe {
             let t = (self.api.begin)();
-            (self.api.set_visibility)(t, self.control, 0);
+            (self.api.set_visibility)(t, self.control.ptr, 0);
             (self.api.apply)(t);
             (self.api.delete)(t);
         }
@@ -375,6 +397,5 @@ impl Layer {
                 (self.api.free)(b.hardware);
             }
         }
-        unsafe { (self.api.release_control)(self.control) };
     }
 }

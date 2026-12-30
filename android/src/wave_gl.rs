@@ -543,14 +543,15 @@ impl Wave {
         let (width, height, shift) = place;
         let (w, h) = (width as i32 + 2 * shift.abs(), height as i32);
         let (tw, th) = ((w / DOWNSCALE).max(1), (h / DOWNSCALE).max(1));
+        // В чужом контексте под теми же номерами лежат картинки Skia: не трогаем ничего.
+        if self.layer.as_ref().is_some_and(|l| !l.is_current()) {
+            return Some(true);
+        }
         if self.layer.as_ref().is_none_or(|l| l.size() != (tw, th)) {
             if let Some(old) = self.layer.take() {
                 old.destroy(Some(&self.gl));
             }
             self.layer = Some(Layer::new(&self.gl, tw, th)?);
-        }
-        if !self.layer.as_ref()?.is_current() {
-            return Some(true);
         }
         let animating = self.animating(now);
         if self.dirty || animating {
