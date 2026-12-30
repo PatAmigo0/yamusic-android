@@ -624,9 +624,10 @@ fn main() {
                 if !differ.is_empty() {
                     // Lists that guessed their heights differently aren't stale pixels: those go away when
                     // the same window is repainted whole.
-                    use i_slint_core::renderer::RendererSealed;
-                    aw.renderer.mark_dirty_region(i_slint_core::lengths::LogicalRect::new(Default::default(), i_slint_core::lengths::LogicalSize::new(2000., 2000.)).into());
+                    aw.renderer.mark_whole();
                     let _ = aw.renderer.render().unwrap();
+                    // The whole window needs pictures that were lost, and gets them a frame later.
+                    draw(&aw, &bw);
                     y = pixels(&aw.state);
                     differ = x.iter().zip(&y).enumerate().filter(|(_, (p, q))| p.abs_diff(**q) > LIMIT).map(|(i, _)| i / 4).collect::<Vec<_>>();
                     if differ.len() < 16 { drift += 1; break 'seed; }
@@ -818,6 +819,12 @@ mod small {
                 MoveTo { x: 0; y: 0; } LineTo { x: 10; y: 0; } LineTo { x: 10; y: 10; } LineTo { x: 0; y: 10; } Close {}
             }
         }
+        export component Stripes inherits Window {
+            in property <length> scroll;
+            in property <color> late: red;
+            background: black;
+            for i in 40: Rectangle { y: root.scroll + i * 60px; height: 50px; background: i < 10 ? gray : root.late; }
+        }
         export component Row inherits Window {
             in property <length> cards;
             out property <int> clicks;
@@ -829,6 +836,20 @@ mod small {
             }
         }
     }
+}
+
+/// A texture made of `pixels()` counts as shown as well as one made of `take_pixels()`.
+#[cfg(test)]
+#[test]
+fn a_cover_uploaded_after_a_loss_is_made_again_for_a_snapshot() {
+    let image = DiscardableImage::image(pixels_of(7, 16), Arc::new(|| Some(pixels_of(7, 16))));
+    let picture = DiscardableImage::of(&image).unwrap();
+    assert!(picture.pixels().is_some());
+    picture.discard();
+    assert!(picture.snapshot_pixels().is_none(), "nobody has seen it yet");
+    picture.add_upload();
+    picture.remove_upload();
+    assert!(picture.snapshot_pixels().is_some());
 }
 
 #[cfg(test)]
@@ -882,6 +903,49 @@ fn every_tint_reaches_the_icon_and_the_path() {
         }
     }
     app.hide().unwrap();
+}
+
+/// While everything moves, the frames don't note what they draw. What came into view meanwhile has
+/// to be noted once the movement ends, and the window has to come to rest.
+#[cfg(test)]
+#[test]
+fn what_a_scroll_brings_into_view_still_changes_after_it() {
+    let _ = slint::platform::set_platform(Box::new(Host));
+    let (app, adapter) = window_of(true, PhysicalSize::new(262, 262), small::Stripes::new);
+    let frame = |ms: u64| {
+        NOW.set(NOW.get() + Duration::from_millis(ms));
+        slint::platform::update_timers_and_animations();
+        let asked = adapter.dirty.take();
+        if asked { let _ = adapter.renderer.render().unwrap(); }
+        asked
+    };
+    (0..5).for_each(|_| { frame(16); });
+    let searched = adapter.state.borrow().partial_frames;
+    for i in 1..=25 {
+        app.set_scroll(-40. * i as f32);
+        assert!(frame(8), "every step of the scroll is drawn, step {i}");
+    }
+    assert!(adapter.state.borrow().partial_frames - searched < 5, "the scroll is painted whole");
+
+    // Nothing has noted the color of the stripes that are in view now.
+    let before = pixels(&adapter.state);
+    app.set_late(slint::Color::from_rgb_u8(0, 200, 0));
+    let asked: Vec<_> = (0..30).map(|_| frame(8)).collect();
+    assert!(asked[..5].iter().any(|a| *a), "the movement ended: a frame notes everything");
+    assert!(asked[10..].iter().all(|a| !a), "the window comes to rest: {asked:?}");
+    assert_ne!(diff_count(&before, &pixels(&adapter.state)), 0, "the stripes changed their color");
+
+    app.set_late(slint::Color::from_rgb_u8(0, 0, 200));
+    assert!(frame(16), "noted by now: the change asks for a frame by itself");
+    app.hide().unwrap();
+}
+
+trait MarkWhole { fn mark_whole(&self); }
+impl MarkWhole for SkiaRenderer {
+    fn mark_whole(&self) {
+        use i_slint_core::renderer::RendererSealed;
+        self.mark_dirty_region(i_slint_core::lengths::LogicalRect::new(Default::default(), i_slint_core::lengths::LogicalSize::new(2000., 2000.)).into());
+    }
 }
 
 #[cfg(test)]

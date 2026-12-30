@@ -3,7 +3,7 @@
 
 // cSpell: ignore rrect skpath
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::pin::Pin;
 
 use super::{PhysicalBorderRadius, PhysicalLength, PhysicalPoint, PhysicalRect, PhysicalSize};
@@ -27,13 +27,14 @@ use skia_safe::{Matrix, TileMode};
 
 pub type SkiaBoxShadowCache = BoxShadowCache<skia_safe::Image>;
 
+type DeviceTransform = euclid::Transform2D<f32, PhysicalPx, PhysicalPx>;
+
 #[derive(Clone, Copy)]
 struct RenderState {
     alpha: f32,
     transform: i_slint_core::lengths::ItemTransform,
-    /// Mirror of `canvas.local_to_device_as_3x3()` in physical pixels, avoiding 10 C++ FFI calls
-    /// per drawn primitive on affine 2D canvases.
-    device_transform: euclid::Transform2D<f32, PhysicalPx, PhysicalPx>,
+    /// The transform that the canvas should have, see [`SkiaItemRenderer::canvas_in_place`].
+    device_transform: DeviceTransform,
     has_perspective: bool,
     /// True once an ancestor applied a real `clip_rrect` with non-zero radius so nested clips
     /// ask Skia for exact rounded-corner chord bounds.
@@ -42,6 +43,18 @@ struct RenderState {
     /// Skia inverts the canvas matrix for each answer.
     /// In the coordinates of the item. Asking Skia for it costs more than moving it along.
     clip: LogicalRect,
+}
+
+fn device_transform_of(canvas: &skia_safe::Canvas) -> DeviceTransform {
+    let m = canvas.local_to_device_as_3x3();
+    DeviceTransform::new(
+        m.scale_x(),
+        m.skew_y(),
+        m.skew_x(),
+        m.scale_y(),
+        m.translate_x(),
+        m.translate_y(),
+    )
 }
 
 /// The corners a rounded clip cuts off, as they were before its content was drawn.
@@ -90,11 +103,18 @@ impl CutCorners {
 
 pub(crate) struct SavedState {
     state: RenderState,
-    canvas_save_count: usize,
+    /// Only when the canvas was changed in a way that it has to undo itself, as by a clip: its
+    /// save count before that, and the transform that it had.
+    canvas: Option<(usize, DeviceTransform)>,
 }
 
 pub struct SkiaItemRenderer<'a> {
-    pub canvas: &'a skia_safe::Canvas,
+    /// To draw with [`Self::canvas_in_place`].
+    canvas: &'a skia_safe::Canvas,
+    /// The transform that the canvas has now.
+    canvas_transform: Cell<DeviceTransform>,
+    /// The pixels can't be reached, so Skia clips by itself.
+    is_gpu: bool,
     pub scale_factor: ScaleFactor,
     pub window: &'a i_slint_core::api::Window,
     surface: Option<&'a dyn crate::Surface>,
@@ -129,7 +149,42 @@ impl<'a> SkiaItemRenderer<'a> {
     }
 
     fn clip_from_canvas(&self) -> LogicalRect {
-        Self::clip_of(self.canvas, self.scale_factor)
+        Self::clip_of(self.canvas_in_place(), self.scale_factor)
+    }
+
+    /// The canvas with the transform of the current item. Most items draw nothing, so the canvas
+    /// doesn't follow the walk through them.
+    fn canvas_in_place(&self) -> &'a skia_safe::Canvas {
+        let t = self.current_state.device_transform;
+        if !self.current_state.has_perspective && self.canvas_transform.replace(t) != t {
+            self.canvas.set_matrix(&skia_safe::M44::new(
+                t.m11, t.m21, 0., t.m31, //
+                t.m12, t.m22, 0., t.m32, //
+                0., 0., 1., 0., //
+                0., 0., 0., 1.,
+            ));
+        }
+        #[cfg(debug_assertions)]
+        self.assert_device_transform();
+        self.canvas
+    }
+
+    /// The same, before a change that [`Self::restore_state`] has to undo on the canvas as well.
+    fn saved_canvas_in_place(&mut self) -> &'a skia_safe::Canvas {
+        if let Some(saved) = self.state_stack.last_mut()
+            && saved.canvas.is_none()
+        {
+            saved.canvas = Some((self.canvas.save(), self.canvas_transform.get()));
+        }
+        self.canvas_in_place()
+    }
+
+    /// After the canvas was rotated or scaled: Skia rounds in its own way.
+    fn take_transform_from_canvas(&mut self) {
+        let transform = device_transform_of(self.canvas);
+        self.current_state.device_transform = transform;
+        self.canvas_transform.set(transform);
+        self.current_state.clip = self.clip_from_canvas();
     }
 
     /// Moves the pixels to the GPU once. The texture of a raster image is looked up on every draw.
@@ -175,8 +230,6 @@ impl<'a> SkiaItemRenderer<'a> {
 
     /// The device position of the item's origin, when the canvas only translates the item.
     fn translation_origin(&self) -> Option<skia_safe::Point> {
-        #[cfg(debug_assertions)]
-        self.assert_device_transform();
         if self.current_state.has_perspective {
             let transform = self.canvas.local_to_device_as_3x3();
             return transform.is_translate().then(|| transform.map_point(skia_safe::Point::default()));
@@ -186,8 +239,6 @@ impl<'a> SkiaItemRenderer<'a> {
     }
 
     fn transform_max_scale(&self) -> f32 {
-        #[cfg(debug_assertions)]
-        self.assert_device_transform();
         if self.current_state.has_perspective {
             return self.canvas.local_to_device_as_3x3().max_scale();
         }
@@ -199,7 +250,7 @@ impl<'a> SkiaItemRenderer<'a> {
                 t.m11.abs().max(t.m22.abs())
             }
         } else {
-            self.canvas.local_to_device_as_3x3().max_scale()
+            self.canvas_in_place().local_to_device_as_3x3().max_scale()
         }
     }
 
@@ -289,17 +340,11 @@ impl<'a> SkiaItemRenderer<'a> {
             &'a RefCell<(Vec<skia_safe::GlyphId>, Vec<skia_safe::Point>)>,
         )>,
     ) -> Self {
-        let m = canvas.local_to_device_as_3x3();
-        let device_transform = euclid::Transform2D::new(
-            m.scale_x(),
-            m.skew_y(),
-            m.skew_x(),
-            m.scale_y(),
-            m.translate_x(),
-            m.translate_y(),
-        );
+        let device_transform = device_transform_of(canvas);
         Self {
             canvas,
+            canvas_transform: Cell::new(device_transform),
+            is_gpu: canvas.direct_context().is_some(),
             scale_factor,
             window,
             surface,
@@ -308,7 +353,7 @@ impl<'a> SkiaItemRenderer<'a> {
                 alpha: 1.0,
                 transform: i_slint_core::lengths::ItemTransform::identity(),
                 device_transform,
-                has_perspective: m.has_perspective(),
+                has_perspective: canvas.local_to_device_as_3x3().has_perspective(),
                 has_rrect_clip: false,
                 clip: Self::clip_of(canvas, scale_factor),
             },
@@ -349,8 +394,6 @@ impl<'a> SkiaItemRenderer<'a> {
     /// Skia leaves anti-aliasing off by default, which keeps an upright rectangle's edges crisp.
     /// A transform that tilts the rectangle turns those edges into stair steps instead.
     fn needs_anti_alias(&self) -> bool {
-        #[cfg(debug_assertions)]
-        self.assert_device_transform();
         if self.current_state.has_perspective {
             return !self.canvas.local_to_device_as_3x3().preserves_axis_alignment();
         }
@@ -868,7 +911,8 @@ impl<'a> SkiaItemRenderer<'a> {
         }
         .into();
 
-        let _saved_canvas = self.pixel_align_origin_auto_restore();
+        let unaligned = self.pixel_align_origin(PhysicalPoint::default());
+        let canvas = self.canvas_in_place();
         let draw_fit = |canvas: &skia_safe::Canvas, fit: i_slint_core::graphics::FitResult| {
             let dst = to_skia_rect(&PhysicalRect::new(fit.offset, fit.size));
             let src = skia_safe::IRect::from_xywh(
@@ -947,7 +991,7 @@ impl<'a> SkiaItemRenderer<'a> {
                 item.alignment(),
                 tiling,
             ) {
-                draw_fit(self.canvas, fit);
+                draw_fit(canvas, fit);
             }
         } else if let Some(fit) = i_slint_core::graphics::fit(
             item.image_fit(),
@@ -957,8 +1001,9 @@ impl<'a> SkiaItemRenderer<'a> {
             item.alignment(),
             tiling,
         ) {
-            draw_fit(self.canvas, fit);
+            draw_fit(canvas, fit);
         }
+        self.current_state.device_transform = unaligned;
     }
 
     fn render_and_blend_layer(&mut self, item_rc: &ItemRc) -> RenderingResult {
@@ -967,9 +1012,8 @@ impl<'a> SkiaItemRenderer<'a> {
         {
             self.current_state.device_transform =
                 self.current_state.device_transform.pre_translate(layer_offset.to_vector());
-            self.canvas.translate(skia_safe::Vector::from((layer_offset.x, layer_offset.y)));
-            let _saved_canvas = self.pixel_align_origin_auto_restore();
-            self.canvas.draw_image_with_sampling_options(
+            self.pixel_align_origin(PhysicalPoint::default());
+            self.canvas_in_place().draw_image_with_sampling_options(
                 layer_image,
                 skia_safe::Point::default(),
                 skia_safe::sampling_options::FilterMode::Linear,
@@ -983,6 +1027,9 @@ impl<'a> SkiaItemRenderer<'a> {
     /// times slower than in a plain rectangle. With access to the pixels, clip to the rectangle and
     /// put its corners back in `restore_state`. Returns false when that's not possible.
     fn clip_with_corners(&mut self, shape: &skia_safe::RRect) -> bool {
+        if self.is_gpu {
+            return false;
+        }
         let radii = shape.radii_ref();
         let Some(origin) = self.translation_origin() else { return false };
         let Some(layer) = self.canvas.access_top_layer_pixels() else { return false };
@@ -991,7 +1038,11 @@ impl<'a> SkiaItemRenderer<'a> {
         }
         // The same whole pixels an image inside of the clip is aligned to.
         let aligned = skia_safe::Point::new(origin.x.round(), origin.y.round());
-        self.canvas.clip_rect(shape.rect().with_offset(aligned - origin), None, false);
+        self.saved_canvas_in_place().clip_rect(
+            shape.rect().with_offset(aligned - origin),
+            None,
+            false,
+        );
         let Some(visible) = self.canvas.device_clip_bounds() else { return true };
         if radii[0].x > 0. {
             let mut corners = CutCorners {
@@ -1011,7 +1062,7 @@ impl<'a> SkiaItemRenderer<'a> {
 
     /// Clip to the whole pixels that the content of a plain rectangle is aligned to. Smoothing its
     /// edge leaves a seam next to it, which differs when only a part of the window is repainted.
-    fn clip_to_pixels(&self, shape: &skia_safe::RRect) -> bool {
+    fn clip_to_pixels(&mut self, shape: &skia_safe::RRect) -> bool {
         if !shape.is_rect() {
             return false;
         }
@@ -1019,50 +1070,19 @@ impl<'a> SkiaItemRenderer<'a> {
         let aligned = skia_safe::Point::new(origin.x.round(), origin.y.round());
         // Rounded here: the GPU takes the middle of a pixel now for one side, now for the other.
         let pixels = skia_safe::Rect::from(shape.rect().with_offset(aligned).round());
-        self.canvas.clip_rect(pixels.with_offset(-origin), None, false);
+        self.saved_canvas_in_place().clip_rect(pixels.with_offset(-origin), None, false);
         true
     }
 
-    // Snap the alignment anchor; the caller restores canvas and `device_transform` when Some.
-    fn save_canvas_and_pixel_align_origin(
-        &mut self,
-        anchor: PhysicalPoint,
-    ) -> Option<euclid::Transform2D<f32, PhysicalPx, PhysicalPx>> {
-        #[cfg(debug_assertions)]
-        self.assert_device_transform();
-        if !self.device_is_translate() {
-            return None;
+    /// Moves `anchor` to a whole pixel. Returns the transform for the caller to put back.
+    fn pixel_align_origin(&mut self, anchor: PhysicalPoint) -> DeviceTransform {
+        let before = self.current_state.device_transform;
+        if self.device_is_translate() {
+            let (x, y) = (before.m31 + anchor.x, before.m32 + anchor.y);
+            self.current_state.device_transform.m31 += x.round() - x;
+            self.current_state.device_transform.m32 += y.round() - y;
         }
-        let prev = self.current_state.device_transform;
-        let target_x = prev.m31 + anchor.x;
-        let target_y = prev.m32 + anchor.y;
-        let dx = target_x.round() - target_x;
-        let dy = target_y.round() - target_y;
-
-        self.canvas.save();
-        self.canvas.translate((dx, dy));
-        self.current_state.device_transform.m31 += dx;
-        self.current_state.device_transform.m32 += dy;
-
-        Some(prev)
-    }
-
-    fn pixel_align_origin_auto_restore(&self) -> Option<skia_safe::canvas::AutoRestoredCanvas<'_>> {
-        #[cfg(debug_assertions)]
-        self.assert_device_transform();
-        if !self.device_is_translate() {
-            return None;
-        }
-        let t = self.current_state.device_transform;
-        if t.m31 == 0.0 && t.m32 == 0.0 {
-            return None;
-        }
-        let dx = t.m31.round() - t.m31;
-        let dy = t.m32.round() - t.m32;
-
-        let restore_point = skia_safe::AutoCanvasRestore::guard(self.canvas, true);
-        self.canvas.translate((dx, dy));
-        Some(restore_point)
+        before
     }
 }
 
@@ -1117,7 +1137,7 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
             return;
         }
         paint.set_anti_alias(self.needs_anti_alias());
-        self.canvas.draw_rect(to_skia_rect(&geometry), &paint);
+        self.canvas_in_place().draw_rect(to_skia_rect(&geometry), &paint);
     }
 
     fn draw_border_rectangle(
@@ -1144,7 +1164,7 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
                 if !background_rect.is_rect() || self.needs_anti_alias() {
                     fill_paint.set_anti_alias(true);
                 }
-                self.canvas.draw_rrect(background_rect, &fill_paint);
+                self.canvas_in_place().draw_rrect(background_rect, &fill_paint);
             }
         }
 
@@ -1163,7 +1183,7 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
                 if !border_rect.is_rect() || self.needs_anti_alias() {
                     border_paint.set_anti_alias(true);
                 }
-                self.canvas.draw_rrect(border_rect, &border_paint);
+                self.canvas_in_place().draw_rrect(border_rect, &border_paint);
             }
         }
     }
@@ -1208,12 +1228,9 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
             horizontal,
             vertical,
         );
-        let prev_transform = self.save_canvas_and_pixel_align_origin(anchor);
+        let unaligned = self.pixel_align_origin(anchor);
         sharedparley::draw_text(self, text, Some(self_rc), size, Some(self.text_layout_cache));
-        if let Some(prev) = prev_transform {
-            self.canvas.restore();
-            self.current_state.device_transform = prev;
-        }
+        self.current_state.device_transform = unaligned;
     }
 
     fn draw_text_input(
@@ -1227,12 +1244,9 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
             text_input.horizontal_alignment(),
             text_input.vertical_alignment(),
         );
-        let prev_transform = self.save_canvas_and_pixel_align_origin(anchor);
+        let unaligned = self.pixel_align_origin(anchor);
         sharedparley::draw_text_input(self, text_input, self_rc, size, self.text_layout_cache);
-        if let Some(prev) = prev_transform {
-            self.canvas.restore();
-            self.current_state.device_transform = prev;
-        }
+        self.current_state.device_transform = unaligned;
     }
 
     fn draw_path(
@@ -1346,7 +1360,7 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
 
             if has_fill {
                 fill_paint.set_anti_alias(anti_alias);
-                self.canvas.draw_path(&skpath, &fill_paint);
+                self.canvas_in_place().draw_path(&skpath, &fill_paint);
             }
         }
         let mut border_paint = skia_safe::Paint::default();
@@ -1390,7 +1404,7 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
             }
 
             border_paint.set_stroke(true);
-            self.canvas.draw_path(&skpath, &border_paint);
+            self.canvas_in_place().draw_path(&skpath, &border_paint);
         }
     }
 
@@ -1426,7 +1440,7 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
 
         if inset {
             // Inset image is sized exactly to the geometry; blit at origin.
-            self.canvas.draw_image(
+            self.canvas_in_place().draw_image(
                 cached_shadow_image,
                 skia_safe::Point::new(0., 0.),
                 self.default_paint().as_ref(),
@@ -1435,7 +1449,7 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
             let blur = box_shadow.blur() * self.scale_factor;
             let pad = blur.get() + spread.get();
 
-            self.canvas.draw_image(
+            self.canvas_in_place().draw_image(
                 cached_shadow_image,
                 to_skia_point(offset - PhysicalPoint::new(pad, pad).to_vector()),
                 self.default_paint().as_ref(),
@@ -1458,9 +1472,10 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
         let Some(filter) = skia_safe::image_filters::blur((sigma, sigma), None, None, None) else {
             return;
         };
-        self.canvas.save();
+        let canvas = self.canvas_in_place();
+        canvas.save();
         let radius = backdrop_blur.logical_border_radius() * self.scale_factor;
-        self.canvas.clip_rrect(
+        canvas.clip_rrect(
             to_skia_rrect(&PhysicalRect::from_size(size * self.scale_factor), &radius),
             None,
             true,
@@ -1470,9 +1485,9 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
             .bounds(&bounds)
             .backdrop(&filter)
             .paint(&paint);
-        self.canvas.save_layer(&layer);
-        self.canvas.restore();
-        self.canvas.restore();
+        canvas.save_layer(&layer);
+        canvas.restore();
+        canvas.restore();
     }
 
     fn combine_clip(&mut self, rect: LogicalRect, radius: LogicalBorderRadius) -> bool {
@@ -1480,7 +1495,7 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
             to_skia_rrect(&(rect * self.scale_factor), &(radius * self.scale_factor));
         let snapped = self.clip_with_corners(&rounded_rect) || self.clip_to_pixels(&rounded_rect);
         if !snapped {
-            self.canvas.clip_rrect(rounded_rect, None, true);
+            self.saved_canvas_in_place().clip_rrect(rounded_rect, None, true);
         }
         let is_rect_clip = snapped || rounded_rect.is_rect();
         let had_rrect_clip = self.current_state.has_rrect_clip;
@@ -1550,7 +1565,7 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
                 }
             }
         }
-        let bounds = self.canvas.local_clip_bounds();
+        let bounds = self.canvas_in_place().local_clip_bounds();
         self.current_state.clip = from_skia_rect(&bounds.unwrap_or_default()) / self.scale_factor;
         bounds.is_some()
     }
@@ -1594,7 +1609,9 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
         let distance = distance * self.scale_factor;
         self.current_state.device_transform =
             self.current_state.device_transform.pre_translate(distance);
-        self.canvas.translate(skia_safe::Vector::from((distance.x, distance.y)));
+        if self.current_state.has_perspective {
+            self.canvas.translate(skia_safe::Vector::from((distance.x, distance.y)));
+        }
     }
 
     fn current_transform(&self) -> i_slint_core::lengths::ItemTransform {
@@ -1604,20 +1621,14 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
     fn rotate(&mut self, angle_in_degrees: f32) {
         self.current_state.transform =
             self.current_state.transform.pre_rotate(euclid::Angle::degrees(angle_in_degrees));
-        self.current_state.device_transform = self
-            .current_state
-            .device_transform
-            .pre_rotate(euclid::Angle::degrees(angle_in_degrees));
-        self.canvas.rotate(angle_in_degrees, None);
-        self.current_state.clip = self.clip_from_canvas();
+        self.canvas_in_place().rotate(angle_in_degrees, None);
+        self.take_transform_from_canvas();
     }
 
     fn scale(&mut self, x_factor: f32, y_factor: f32) {
         self.current_state.transform = self.current_state.transform.pre_scale(x_factor, y_factor);
-        self.current_state.device_transform =
-            self.current_state.device_transform.pre_scale(x_factor, y_factor);
-        self.canvas.scale((x_factor, y_factor));
-        self.current_state.clip = self.clip_from_canvas();
+        self.canvas_in_place().scale((x_factor, y_factor));
+        self.take_transform_from_canvas();
     }
 
     fn apply_opacity(&mut self, opacity: f32) {
@@ -1625,8 +1636,10 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
     }
 
     fn save_state(&mut self) {
-        let canvas_save_count = self.canvas.save();
-        self.state_stack.push(SavedState { state: self.current_state, canvas_save_count });
+        self.state_stack.push(SavedState { state: self.current_state, canvas: None });
+        if self.current_state.has_perspective {
+            self.saved_canvas_in_place();
+        }
     }
 
     fn restore_state(&mut self) {
@@ -1643,9 +1656,16 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
             });
         }
         let saved = self.state_stack.pop().unwrap();
-        debug_assert!(self.canvas.save_count() > saved.canvas_save_count);
         self.current_state = saved.state;
-        self.canvas.restore_to_count(saved.canvas_save_count);
+        if let Some((save_count, transform)) = saved.canvas {
+            debug_assert!(self.canvas.save_count() > save_count);
+            self.canvas.restore_to_count(save_count);
+            self.canvas_transform.set(transform);
+        }
+        if self.state_stack.is_empty() {
+            // Whoever draws next doesn't know about the renderer.
+            self.canvas_in_place();
+        }
     }
 
     fn scale_factor(&self) -> ScaleFactor {
@@ -1677,8 +1697,9 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
             Some(img) => img,
             None => return,
         };
-        let _saved_canvas = self.pixel_align_origin_auto_restore();
-        self.canvas.draw_image(skia_image, skia_safe::Point::default(), None);
+        let unaligned = self.pixel_align_origin(PhysicalPoint::default());
+        self.canvas_in_place().draw_image(skia_image, skia_safe::Point::default(), None);
+        self.current_state.device_transform = unaligned;
     }
 
     fn draw_string(&mut self, string: &str, color: i_slint_core::Color) {
@@ -1708,7 +1729,7 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
             None => return,
         };
 
-        self.canvas.draw_image(
+        self.canvas_in_place().draw_image(
             skia_image,
             skia_safe::Point::default(),
             self.default_paint().as_ref(),
@@ -1742,7 +1763,7 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
                 paint
             };
             // `restore_state` closes the layer after the children.
-            self.canvas.save_layer(&layer.paint(&paint));
+            self.saved_canvas_in_place().save_layer(&layer.paint(&paint));
             // Empty when Skia finds that nothing of the layer can be seen.
             self.current_state.clip = self.clip_from_canvas();
             self.current_state.alpha = 1.0;
@@ -1946,6 +1967,7 @@ impl GlyphRenderer for SkiaItemRenderer<'_> {
             font.set_skew_x(style.skew);
         }
 
+        let canvas = self.canvas_in_place();
         let (ids, positions) = &mut self.glyphs;
         ids.clear();
         positions.clear();
@@ -1956,10 +1978,10 @@ impl GlyphRenderer for SkiaItemRenderer<'_> {
         if let Some(blob) =
             self.text_blobs.and_then(|blobs| blobs.get(style, &font, ids, positions))
         {
-            self.canvas.draw_text_blob(&blob, skia_safe::Point::default(), paint);
+            canvas.draw_text_blob(&blob, skia_safe::Point::default(), paint);
             return;
         }
-        self.canvas.draw_glyphs_at(
+        canvas.draw_glyphs_at(
             ids,
             skia_safe::canvas::GlyphPositions::Points(positions),
             skia_safe::Point::default(),
@@ -1984,12 +2006,12 @@ impl GlyphRenderer for SkiaItemRenderer<'_> {
 
         let paint = paint.solid();
         if radius.get() <= 0.0 && border.is_none() {
-            self.canvas.draw_rect(rect, &paint);
+            self.canvas_in_place().draw_rect(rect, &paint);
             return;
         }
 
         let rrect = skia_safe::RRect::new_rect_xy(rect, radius.get(), radius.get());
-        self.canvas.draw_rrect(rrect, &paint);
+        self.canvas_in_place().draw_rrect(rrect, &paint);
 
         if let Some(sharedparley::RectangleBorder { brush, width }) = border
             && width.get() > 0.0
@@ -1998,7 +2020,7 @@ impl GlyphRenderer for SkiaItemRenderer<'_> {
             stroke_paint.set_style(skia_safe::PaintStyle::Stroke);
             stroke_paint.set_stroke_width(width.get());
             stroke_paint.set_anti_alias(true);
-            self.canvas.draw_rrect(rrect, &stroke_paint);
+            self.canvas_in_place().draw_rrect(rrect, &stroke_paint);
         }
     }
 }

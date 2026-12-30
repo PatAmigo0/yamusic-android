@@ -707,6 +707,10 @@ pub struct WindowInner {
     cursor_image_overlay: RefCell<Option<ImageOverlay>>,
     drag_image_overlay: RefCell<Option<ImageOverlay>>,
     has_active_animations: Cell<bool>,
+    /// The redraw tracker knows everything that a whole frame draws, see
+    /// [`Self::draw_contents_of`].
+    has_noted_whole_frame: Cell<bool>,
+    end_of_movement: crate::timers::Timer,
 
     /// ItemRC that currently have the focus (possibly an instance of TextInput)
     pub focus_item: RefCell<crate::item_tree::ItemWeak>,
@@ -783,6 +787,8 @@ impl WindowInner {
             cursor_image_overlay: Default::default(),
             drag_image_overlay: Default::default(),
             has_active_animations: Default::default(),
+            has_noted_whole_frame: Default::default(),
+            end_of_movement: Default::default(),
             pinned_fields: Box::pin(WindowPinnedFields {
                 redraw_tracker,
                 window_properties_tracker,
@@ -2068,6 +2074,20 @@ impl WindowInner {
             &dyn Fn(&mut dyn crate::item_rendering::ItemRenderer),
         ) -> T,
     ) -> Option<T> {
+        self.draw_contents_of(false, render_components)
+    }
+
+    /// The same for a window that `is_moving` as a whole, as in a scroll. Taking note of all that
+    /// a frame draws costs a lot, so most of these frames rely on what an earlier one noted. What
+    /// came into view since then is noted by one more frame when the movement ends.
+    pub fn draw_contents_of<T>(
+        &self,
+        is_moving: bool,
+        render_components: impl FnOnce(
+            &[(ItemTreeWeak, LogicalPoint)],
+            &dyn Fn(&mut dyn crate::item_rendering::ItemRenderer),
+        ) -> T,
+    ) -> Option<T> {
         crate::properties::evaluate_no_tracking(|| self.ensure_tree_instantiated());
         #[cfg(feature = "shared-parley")]
         if let Some(cache) = self.window_adapter().renderer().text_layout_cache() {
@@ -2115,18 +2135,49 @@ impl WindowInner {
                 render_components(&item_trees, &post_render)
             }
         };
+        // Without a change that was noted there is something else to see. And a search for what
+        // changed notes too little: it relies on the next search.
+        let is_dirty = self.pinned_fields.as_ref().project_ref().redraw_tracker.is_dirty();
+        let is_quiet = is_moving && is_dirty && self.has_noted_whole_frame.get();
         let (result, has_active_animations) =
             crate::animations::CURRENT_ANIMATION_DRIVER.with(|driver| {
                 driver.track_active_animations(|| {
-                    self.pinned_fields
-                        .as_ref()
-                        .project_ref()
-                        .redraw_tracker
-                        .evaluate_as_dependency_root(render)
+                    let tracker = self.pinned_fields.as_ref().project_ref().redraw_tracker;
+                    if is_quiet {
+                        tracker.evaluate_quietly_as_dependency_root(render)
+                    } else {
+                        tracker.evaluate_as_dependency_root(render)
+                    }
                 })
             });
+        if is_quiet {
+            self.redraw_after_movement();
+        } else {
+            self.has_noted_whole_frame.set(is_moving);
+            self.end_of_movement.stop();
+        }
         self.has_active_animations.set(has_active_animations);
         Some(result)
+    }
+
+    /// Schedules the frame that notes what the last ones didn't, once no more of them come.
+    fn redraw_after_movement(&self) {
+        // Longer than between two frames, and short enough for an animation that began meanwhile
+        // to lose no more than one.
+        const BREAK: core::time::Duration = core::time::Duration::from_millis(25);
+        if self.end_of_movement.running() {
+            self.end_of_movement.restart();
+            return;
+        }
+        let window_adapter = self.window_adapter_weak.clone();
+        self.end_of_movement.start(crate::timers::TimerMode::SingleShot, BREAK, move || {
+            if let Some(window_adapter) = window_adapter.upgrade() {
+                window_adapter.request_redraw();
+            }
+        });
+        if !self.end_of_movement.running() {
+            self.window_adapter().request_redraw();
+        }
     }
 
     pub(crate) fn has_active_animations(&self) -> bool {

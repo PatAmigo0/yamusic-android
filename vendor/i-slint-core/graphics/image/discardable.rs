@@ -105,13 +105,13 @@ impl DiscardableImage {
 
     /// Subscribes the active property tracker to pixel arrivals.
     pub fn track_arrivals(&self) {
-        self.arrivals.as_ref().get();
+        self.arrivals.as_ref().register_as_new_dependency();
     }
 
     /// For the renderer that uploads them. Without them it draws nothing, and draws again once
     /// they are made.
     pub fn take_pixels(&self, image: &Image) -> Option<Pixels> {
-        self.arrivals.as_ref().get();
+        self.arrivals.as_ref().register_as_new_dependency();
         let mut pixels = self.pixels.borrow_mut().take();
         if pixels.is_none() && !self.is_asked_for.replace(true) {
             let remaker = REMAKER.with(|r| r.borrow().clone());
@@ -146,6 +146,7 @@ impl DiscardableImage {
     /// For the renderer: it has made a texture of the picture.
     pub fn add_upload(&self) {
         self.uploads.set(self.uploads.get().saturating_add(1));
+        self.was_consumed.set(true);
     }
 
     /// For the renderer: it has dropped a texture counted by [`Self::add_upload`].

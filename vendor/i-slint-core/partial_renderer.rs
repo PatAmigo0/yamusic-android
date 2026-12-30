@@ -197,6 +197,22 @@ impl CachedItemBoundingBoxAndTransform {
     }
 }
 
+/// The items that are most of an interface and never draw past their geometry.
+fn has_plain_bounds(item: Pin<ItemRef>) -> bool {
+    use crate::items::*;
+    ItemRef::downcast_pin::<Empty>(item).is_some()
+        || ItemRef::downcast_pin::<Rectangle>(item).is_some()
+        || ItemRef::downcast_pin::<BasicBorderRectangle>(item).is_some()
+        || ItemRef::downcast_pin::<ImageItem>(item).is_some()
+        || ItemRef::downcast_pin::<ClippedImage>(item).is_some()
+        || ItemRef::downcast_pin::<TouchArea>(item).is_some()
+        || ItemRef::downcast_pin::<FocusScope>(item).is_some()
+        || ItemRef::downcast_pin::<Flickable>(item).is_some()
+        || ItemRef::downcast_pin::<Clip>(item).is_some()
+        || ItemRef::downcast_pin::<Opacity>(item).is_some()
+        || ItemRef::downcast_pin::<Layer>(item).is_some()
+}
+
 /// Counts the item trees that came and went.
 static ITEM_TREES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
@@ -234,12 +250,32 @@ struct PartialRenderingCachedData {
     pub data: CachedItemBoundingBoxAndTransform,
     /// The property tracker that should be used to evaluate whether the item needs to be re-rendered
     pub tracker: Pin<Box<PropertyTracker>>,
+    /// When the tracker took note of everything that the item draws with: what
+    /// [`entries_removed`](crate::item_rendering::entries_removed) was then, and the size of the
+    /// item, which it is told and doesn't read. `None`: it wasn't rendered.
+    ///
+    /// While none of it has changed, the item draws with the same properties and cache entries.
+    drawn_at: Option<(u64, LogicalSize)>,
+    /// The bounding rect depends on nothing but the geometry.
+    has_plain_bounds: bool,
     /// For items with children, once those were visited.
     branch: Option<Box<Branch>>,
 }
 impl PartialRenderingCachedData {
-    fn new(data: CachedItemBoundingBoxAndTransform) -> Self {
-        Self { data, tracker: Self::unrendered(), branch: None }
+    fn new(data: CachedItemBoundingBoxAndTransform, item: Pin<ItemRef>) -> Self {
+        Self {
+            data,
+            tracker: Self::unrendered(),
+            drawn_at: None,
+            has_plain_bounds: has_plain_bounds(item),
+            branch: None,
+        }
+    }
+
+    /// Whether the tracker knows everything that the item draws with, and nothing of it changed.
+    fn is_as_drawn(&self) -> bool {
+        self.drawn_at.is_some_and(|(entries, _)| entries == crate::item_rendering::entries_removed())
+            && !self.tracker.is_dirty()
     }
 
     /// The tracker of an item that was not rendered: nothing it shows can change.
@@ -516,6 +552,8 @@ struct ComputeDirtyRegionState {
     old_transform_to_screen: ItemTransform,
     clipped: LogicalRect,
     must_refresh_children: bool,
+    /// The items were visited before, and nothing that was read then has changed.
+    is_repeated: bool,
     /// Depth of the item in the tree, used to index `sibling_counters`.
     depth: usize,
 }
@@ -601,6 +639,7 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
             old_transform_to_screen: transform,
             clipped: LogicalRect::from_size(size),
             must_refresh_children: false,
+            is_repeated: false,
             depth: 0,
         };
         let mut pass = Pass { sibling_counters: Default::default(), is_full };
@@ -652,8 +691,9 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
             .get_entry(&mut self.cache.borrow_mut())
             .and_then(|entry| entry.branch.take());
         // Without the branch, the children are visited in full when they are seen again.
-        let Some(state) = children_state.filter(|_| has_children) else { return own };
+        let Some(mut state) = children_state.filter(|_| has_children) else { return own };
 
+        let is_new = branch.is_none();
         let known = branch.get_or_insert_default();
         let is_same = !pass.is_full
             && !known.tracker.is_dirty()
@@ -662,15 +702,22 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
             && state.transform_to_screen == known.transform
             && state.clipped == known.clipped;
         if !is_same {
-            known.children = known
-                .tracker
-                .as_ref()
-                .evaluate_as_dependency_root(|| {
-                    self.visit_children(pass, component, index as isize, &state)
-                });
+            // In a scroll the items only move.
+            state.is_repeated = !pass.is_full && !known.tracker.is_dirty();
+            let tracker = known.tracker.as_ref();
+            let visit = || self.visit_children(pass, component, index as isize, &state);
+            known.children = if state.is_repeated {
+                tracker.evaluate_again(visit)
+            } else {
+                tracker.evaluate_as_dependency_root(visit)
+            };
             (known.transform, known.clipped) = (state.transform_to_screen, state.clipped);
         }
-        known.tracker.as_ref().link_to_current_binding();
+        if is_new {
+            known.tracker.as_ref().link_new_to_current_binding();
+        } else {
+            known.tracker.as_ref().link_to_current_binding();
+        }
         known.whole = own.union(&known.children);
         let whole = known.whole;
         if let Some(entry) = rendering_data.get_entry(&mut self.cache.borrow_mut()) {
@@ -705,11 +752,19 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
         };
         new_state.depth = state.depth + 1;
 
-        let new_geom = CachedItemBoundingBoxAndTransform::new::<T>(
-            item_rc,
-            &self.window_adapter,
-            my_sibling_index,
-        );
+        let rendering_data = item.cached_rendering_data_offset();
+        // The rest of the bounding rect only depends on what the item draws with.
+        let known_geom = rendering_data
+            .get_entry(&mut self.cache.borrow_mut())
+            .filter(|entry| state.is_repeated && (entry.has_plain_bounds || entry.is_as_drawn()))
+            .map(|entry| entry.data.clone());
+        let new_geom = known_geom.unwrap_or_else(|| {
+            CachedItemBoundingBoxAndTransform::new::<T>(
+                item_rc,
+                &self.window_adapter,
+                my_sibling_index,
+            )
+        });
 
         // The region the item covers on screen. It is merged into the owning
         // tree's entry in `tree_screen_rects` so that destroying the tree can
@@ -720,7 +775,6 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
             clipped_screen_rect(new_geom.bounding_rect(), &state.transform_to_screen, &state.clipped)
                 .unwrap_or_default();
 
-        let rendering_data = item.cached_rendering_data_offset();
         let mut cache = self.cache.borrow_mut();
 
         let tree_key = vtable::VRef::as_ptr(crate::item_tree::ItemTreeRc::borrow(component))
@@ -748,7 +802,7 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
         }
 
         match rendering_data.get_entry(&mut cache) {
-            Some(PartialRenderingCachedData { data: cached_geom, tracker, .. }) => {
+            Some(PartialRenderingCachedData { data: cached_geom, tracker, drawn_at, .. }) => {
                 let rendering_dirty = tracker.is_dirty();
 
                 // Repaint when the rank among the previously known siblings changed,
@@ -771,6 +825,7 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
                 new_state.must_refresh_children |= sibling_index_changed;
 
                 let geometry_changed = !cached_geom.same_geometry(&new_geom);
+                let mut is_new = false;
                 if ItemRef::downcast_pin::<Clip>(item).is_some()
                     || ItemRef::downcast_pin::<Opacity>(item).is_some()
                 {
@@ -780,12 +835,17 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
 
                     if rendering_dirty {
                         // Destroy the tracker as we we might not re-render this clipped item but it would stay dirty
-                        *tracker = PartialRenderingCachedData::unrendered();
+                        (*tracker, *drawn_at) = (PartialRenderingCachedData::unrendered(), None);
+                        is_new = true;
                     }
                 }
                 // Dirty or not, rendered or not: whatever it depends on after this frame has to
                 // make the branch dirty.
-                tracker.as_ref().link_to_current_binding();
+                if is_new {
+                    tracker.as_ref().link_new_to_current_binding();
+                } else {
+                    tracker.as_ref().link_to_current_binding();
+                }
 
                 if geometry_changed {
                     let old_transform = cached_geom.transform();
@@ -846,8 +906,8 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
                 (new_screen_rect, (!new_state.clipped.is_empty()).then_some(new_state))
             }
             None => {
-                let cache_entry = PartialRenderingCachedData::new(new_geom.clone());
-                cache_entry.tracker.as_ref().link_to_current_binding();
+                let cache_entry = PartialRenderingCachedData::new(new_geom.clone(), item);
+                cache_entry.tracker.as_ref().link_new_to_current_binding();
                 rendering_data.cache_index.set(cache.insert(cache_entry));
                 rendering_data.cache_generation.set(cache.generation());
 
@@ -898,16 +958,25 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
         cache: &RefCell<PartialRendererCache>,
         rendering_data: &CachedRenderingData,
         item_rc: &ItemRc,
+        size: LogicalSize,
         render_fn: impl FnOnce(),
     ) {
         let mut cache = cache.borrow_mut();
         if let Some(entry) = rendering_data.get_entry(&mut cache) {
-            entry.tracker.as_ref().evaluate(render_fn);
+            if entry.is_as_drawn() && entry.drawn_at.is_some_and(|(_, drawn)| drawn == size) {
+                entry.tracker.as_ref().evaluate_again(render_fn);
+            } else {
+                // Before the evaluation: it can remove entries itself.
+                entry.drawn_at = Some((crate::item_rendering::entries_removed(), size));
+                entry.tracker.as_ref().evaluate(render_fn);
+            }
         } else {
             // This item was created between the computation of the dirty region and the actual rendering.
             // Register a dependency to the geometry since this wasn't done before
-            item_rc.geometry();
-            render_fn();
+            crate::properties::evaluate_not_quietly(|| {
+                item_rc.geometry();
+                render_fn();
+            });
         }
     }
 
@@ -930,7 +999,7 @@ macro_rules! forward_rendering_call {
     (fn $fn:ident($Ty:ty) $(-> $Ret:ty)?) => {
         fn $fn(&mut self, obj: Pin<&$Ty>, item_rc: &ItemRc, size: LogicalSize) $(-> $Ret)? {
             let mut ret = None;
-            Self::do_rendering(&self.cache, &obj.cached_rendering_data, item_rc, || {
+            Self::do_rendering(&self.cache, &obj.cached_rendering_data, item_rc, size, || {
                 ret = Some(self.actual_renderer.$fn(obj, item_rc, size));
             });
             ret.unwrap_or_default()
@@ -942,7 +1011,7 @@ macro_rules! forward_rendering_call2 {
     (fn $fn:ident($Ty:ty) $(-> $Ret:ty)?) => {
         fn $fn(&mut self, obj: Pin<&$Ty>, item_rc: &ItemRc, size: LogicalSize, cache: &CachedRenderingData) $(-> $Ret)? {
             let mut ret = None;
-            Self::do_rendering(&self.cache, &cache, item_rc, || {
+            Self::do_rendering(&self.cache, &cache, item_rc, size, || {
                 ret = Some(self.actual_renderer.$fn(obj, item_rc, size, &cache));
             });
             ret.unwrap_or_default()
@@ -990,7 +1059,9 @@ impl<T: ItemRenderer + ItemRendererFeatures> ItemRenderer for PartialRenderer<'_
         let draw = cached.map(|(draw, _)| draw).unwrap_or_else(|| {
             // The item was created between the computation of the dirty region and the
             // actual rendering.
-            self.item_is_drawn(&item_rc.bounding_rect(&item_geometry, window_adapter))
+            crate::properties::evaluate_not_quietly(|| {
+                self.item_is_drawn(&item_rc.bounding_rect(&item_geometry, window_adapter))
+            })
         });
 
         (draw, item_geometry.origin, Some(item_geometry.size))

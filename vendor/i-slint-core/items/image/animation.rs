@@ -157,7 +157,7 @@ impl ImageAnimation {
         if advanced {
             redraw.mark_dirty();
         }
-        redraw.get();
+        redraw.register_as_new_dependency();
         frame
     }
 }

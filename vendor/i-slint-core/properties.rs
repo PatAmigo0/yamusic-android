@@ -553,9 +553,22 @@ mod current_binding_storage {
     use super::BindingHolder;
     use core::cell::Cell;
 
+    /// What the current binding takes note of.
+    #[cfg(feature = "std")]
+    #[derive(Clone, Copy, PartialEq)]
+    pub(super) enum Mode {
+        /// Every property that is read.
+        Tracking,
+        /// Only trackers that are new. The properties are those it depends on already.
+        Repeating,
+        /// Only trackers that are new. Whoever evaluates sees to the properties in another way.
+        Quiet,
+    }
+
     #[cfg(feature = "std")]
     struct PropertyTls {
         current_binding: Cell<*const BindingHolder>,
+        mode: Cell<Mode>,
         free: super::single_linked_list_pin::PoolFree,
     }
 
@@ -564,40 +577,60 @@ mod current_binding_storage {
         static TLS: PropertyTls = const {
             PropertyTls {
                 current_binding: Cell::new(core::ptr::null()),
+                mode: Cell::new(Mode::Quiet),
                 free: super::single_linked_list_pin::PoolFree::new(),
             }
         };
     }
 
+    /// Threads whose current binding takes note of every property. Zero spares the TLS lookup.
     #[cfg(feature = "std")]
-    static BINDINGS_EVALUATING: core::sync::atomic::AtomicUsize =
+    static THREADS_TRACKING: core::sync::atomic::AtomicUsize =
         core::sync::atomic::AtomicUsize::new(0);
 
     #[cfg(feature = "std")]
     pub(super) fn set<T>(value: Option<*const BindingHolder>, f: impl FnOnce() -> T) -> T {
+        let mode = if value.is_some() { Mode::Tracking } else { Mode::Quiet };
+        set_with_mode(|_| value.unwrap_or(core::ptr::null()), mode, f)
+    }
+
+    #[cfg(feature = "std")]
+    pub(super) fn set_with_mode<T>(
+        new: impl FnOnce(*const BindingHolder) -> *const BindingHolder,
+        mode: Mode,
+        f: impl FnOnce() -> T,
+    ) -> T {
+        fn switch(tls: &PropertyTls, binding: *const BindingHolder, mode: Mode) -> Mode {
+            tls.current_binding.set(binding);
+            let old = tls.mode.replace(mode);
+            match (old == Mode::Tracking, mode == Mode::Tracking) {
+                (false, true) => {
+                    THREADS_TRACKING.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                }
+                (true, false) => {
+                    THREADS_TRACKING.fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
+                }
+                _ => {}
+            }
+            old
+        }
         struct Restore<'a> {
-            cell: &'a Cell<*const BindingHolder>,
-            old: *const BindingHolder,
-            counted: bool,
+            tls: &'a PropertyTls,
+            binding: *const BindingHolder,
+            mode: Mode,
         }
         impl Drop for Restore<'_> {
             #[inline]
             fn drop(&mut self) {
-                self.cell.set(self.old);
-                if self.counted {
-                    BINDINGS_EVALUATING.fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
-                }
+                switch(self.tls, self.binding, self.mode);
             }
         }
         let mut f = Some(f);
         match TLS.try_with(|tls| {
-            let new = value.unwrap_or(core::ptr::null());
-            let old = tls.current_binding.replace(new);
-            let counted = !new.is_null();
-            if counted {
-                BINDINGS_EVALUATING.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-            }
-            let _restore = Restore { cell: &tls.current_binding, old, counted };
+            let old = tls.current_binding.get();
+            let new = new(old);
+            let mode = if new.is_null() { Mode::Quiet } else { mode };
+            let _restore = Restore { tls, binding: old, mode: switch(tls, new, mode) };
             // SAFETY/invariant: `try_with` runs this closure at most once.
             f.take().unwrap()()
         }) {
@@ -609,30 +642,45 @@ mod current_binding_storage {
     #[cfg(feature = "std")]
     #[inline(always)]
     pub(super) fn any_binding_evaluating() -> bool {
-        BINDINGS_EVALUATING.load(core::sync::atomic::Ordering::Relaxed) != 0
+        THREADS_TRACKING.load(core::sync::atomic::Ordering::Relaxed) != 0
     }
 
     #[cfg(feature = "std")]
     pub(super) fn with<T>(f: impl FnOnce(Option<*const BindingHolder>) -> T) -> T {
-        if BINDINGS_EVALUATING.load(core::sync::atomic::Ordering::Relaxed) == 0 {
+        if !any_binding_evaluating() {
             return f(None);
         }
-        let ptr = TLS.try_with(|tls| tls.current_binding.get()).unwrap_or(core::ptr::null());
-        f(if ptr.is_null() { None } else { Some(ptr) })
+        let current = TLS.try_with(|tls| {
+            (tls.mode.get() == Mode::Tracking).then(|| tls.current_binding.get())
+        });
+        f(current.ok().flatten())
     }
 
+    /// Runs `f` when the current binding takes note of every property.
     #[cfg(feature = "std")]
     #[inline]
     pub(super) fn with_binding_and_free(
         f: impl FnOnce(Option<*const BindingHolder>, &super::single_linked_list_pin::PoolFree),
     ) {
-        if BINDINGS_EVALUATING.load(core::sync::atomic::Ordering::Relaxed) == 0 {
+        if !any_binding_evaluating() {
             return;
         }
         let _ = TLS.try_with(|tls| {
-            let ptr = tls.current_binding.get();
-            if !ptr.is_null() {
-                f(Some(ptr), &tls.free);
+            if tls.mode.get() == Mode::Tracking {
+                f(Some(tls.current_binding.get()), &tls.free);
+            }
+        });
+    }
+
+    /// Runs `f` when there is a current binding, whatever it takes note of.
+    #[cfg(feature = "std")]
+    pub(super) fn with_any_binding(
+        f: impl FnOnce(*const BindingHolder, Mode, &super::single_linked_list_pin::PoolFree),
+    ) {
+        let _ = TLS.try_with(|tls| {
+            let binding = tls.current_binding.get();
+            if !binding.is_null() {
+                f(binding, tls.mode.get(), &tls.free);
             }
         });
     }
@@ -674,6 +722,31 @@ mod current_binding_storage {
 /// Evaluate a function without registering any property dependencies.
 pub fn evaluate_no_tracking<T>(f: impl FnOnce() -> T) -> T {
     current_binding_storage::set(None, f)
+}
+
+/// Evaluates a function without registering what it reads, only the trackers that are new. The
+/// caller makes sure that a change of what was read gets noticed.
+pub fn evaluate_quietly<T>(f: impl FnOnce() -> T) -> T {
+    #[cfg(feature = "std")]
+    return current_binding_storage::set_with_mode(
+        |current| current,
+        current_binding_storage::Mode::Quiet,
+        f,
+    );
+    #[cfg(not(feature = "std"))]
+    f()
+}
+
+/// Registers everything again within [`evaluate_quietly`].
+pub(crate) fn evaluate_not_quietly<T>(f: impl FnOnce() -> T) -> T {
+    #[cfg(feature = "std")]
+    return current_binding_storage::set_with_mode(
+        |current| current,
+        current_binding_storage::Mode::Tracking,
+        f,
+    );
+    #[cfg(not(feature = "std"))]
+    f()
 }
 
 /// Returns true if a binding is currently being evaluated
@@ -734,6 +807,27 @@ impl BindingHolder {
             DependencyListHead::append(&*property_that_will_notify, node);
         }
     }
+}
+
+/// Whether `binding` is among those that `list` notifies.
+#[cfg(feature = "std")]
+fn depends_on(binding: *const BindingHolder, list: *mut DependencyListHead) -> bool {
+    let mut found = false;
+    // Safety: the list belongs to a live property or tracker.
+    unsafe { (*list).for_each(|other| found |= core::ptr::eq(*other, binding)) };
+    found
+}
+
+/// [`PropertyTracker::evaluate_again`] relies on reading the same properties as the last time.
+#[cfg(all(feature = "std", debug_assertions))]
+fn assert_known_when_repeating(list: *mut DependencyListHead) {
+    current_binding_storage::with_any_binding(|binding, mode, _| {
+        if mode == current_binding_storage::Mode::Repeating
+            && unsafe { *(list as *mut *mut ()) } != const_sentinel()
+        {
+            assert!(depends_on(binding, list), "a repeated evaluation reads something new");
+        }
+    });
 }
 
 fn alloc_binding_holder<T, B: BindingCallable<T> + 'static>(binding: B) -> *mut BindingHolder {
@@ -1028,6 +1122,14 @@ impl PropertyHandle {
         if Self::has_no_binding_or_lock(handle) {
             return;
         }
+        // Nearly every read finds the binding clean. A lock is a recursion, `update_slow` tells.
+        if handle.addr() & !BINDING_POINTER_MASK == BINDING_POINTER_TO_BINDING
+            && let Some(binding) = Self::pointer_to_binding(handle)
+            // Safety: the handle keeps the binding alive.
+            && !unsafe { (*binding).dirty.get() }
+        {
+            return;
+        }
         unsafe { self.update_slow(value) };
     }
 
@@ -1068,6 +1170,8 @@ impl PropertyHandle {
         self: Pin<&Self>,
         #[cfg(slint_debug_property)] debug_name: &str,
     ) {
+        #[cfg(all(feature = "std", debug_assertions))]
+        assert_known_when_repeating(self.dependencies());
         #[cfg(feature = "std")]
         if !current_binding_storage::any_binding_evaluating() {
             return;
@@ -1327,6 +1431,30 @@ impl<T: Clone> Property<T> {
             #[cfg(slint_debug_property)]
             self.debug_name.borrow().as_str(),
         );
+    }
+
+    /// Like [`Self::register_as_dependency`], also when the current binding repeats an evaluation
+    /// or doesn't take note of properties: for one that is read when a cache has lost something.
+    pub(crate) fn register_as_new_dependency(self: Pin<&Self>) {
+        #[cfg(feature = "std")]
+        current_binding_storage::with_any_binding(|binding, mode, free| {
+            let list = self.handle.dependencies();
+            if mode == current_binding_storage::Mode::Tracking {
+                self.register_as_dependency();
+            } else if unsafe { *(list as *mut *mut ()) } != const_sentinel()
+                && !depends_on(binding, list)
+            {
+                BindingHolder::register_self_as_dependency_with(
+                    binding,
+                    list,
+                    free,
+                    #[cfg(slint_debug_property)]
+                    self.debug_name.borrow().as_str(),
+                );
+            }
+        });
+        #[cfg(not(feature = "std"))]
+        self.register_as_dependency();
     }
 
     /// Get the cached value without registering any dependencies or executing any binding
@@ -1689,9 +1817,77 @@ impl<const NEEDS_SET_DIRTY: bool, DirtyHandler: PropertyDirtyHandler>
         self.holder.debug_name = debug_name;
     }
 
+    /// Tells the current binding about this tracker, which it can't have seen before.
+    pub(crate) fn link_new_to_current_binding(self: Pin<&Self>) {
+        #[cfg(feature = "std")]
+        current_binding_storage::with_any_binding(|binding, _, free| {
+            BindingHolder::register_self_as_dependency_with(
+                binding,
+                self.holder.dependencies.as_ptr() as *mut DependencyListHead,
+                free,
+                #[cfg(slint_debug_property)]
+                &self.holder.debug_name,
+            );
+        });
+        #[cfg(not(feature = "std"))]
+        self.link_to_current_binding();
+    }
+
+    /// Registers this tracker after an evaluation, which may be its first one.
+    fn register_evaluated(self: Pin<&Self>) {
+        #[cfg(feature = "std")]
+        current_binding_storage::with_any_binding(|binding, mode, _| {
+            if mode == current_binding_storage::Mode::Tracking {
+                self.register_as_dependency_slow();
+            } else if !depends_on(
+                binding,
+                self.holder.dependencies.as_ptr() as *mut DependencyListHead,
+            ) {
+                self.link_new_to_current_binding();
+            }
+        });
+        #[cfg(not(feature = "std"))]
+        self.register_as_dependency_to_current_binding();
+    }
+
+    /// Evaluates the function that was evaluated last, while the tracker is not dirty: all of its
+    /// dependencies are in place, so only the trackers that are new get registered.
+    pub(crate) fn evaluate_again<R>(self: Pin<&Self>, f: impl FnOnce() -> R) -> R {
+        debug_assert!(!self.is_dirty());
+        let holder_ptr = &raw const self.holder as *const BindingHolder;
+        #[cfg(feature = "std")]
+        return current_binding_storage::set_with_mode(
+            |_| holder_ptr,
+            current_binding_storage::Mode::Repeating,
+            f,
+        );
+        #[cfg(not(feature = "std"))]
+        self.evaluate_as_dependency_root(f)
+    }
+
+    /// Evaluates the function without looking for new dependencies. The tracker tells about the
+    /// next change of the old ones, so the caller has to evaluate it for real afterwards.
+    pub(crate) fn evaluate_quietly_as_dependency_root<R>(
+        self: Pin<&Self>,
+        f: impl FnOnce() -> R,
+    ) -> R {
+        let holder_ptr = &raw const self.holder as *const BindingHolder;
+        self.holder.dirty.set(false);
+        #[cfg(feature = "std")]
+        return current_binding_storage::set_with_mode(
+            |_| holder_ptr,
+            current_binding_storage::Mode::Quiet,
+            f,
+        );
+        #[cfg(not(feature = "std"))]
+        self.evaluate_as_dependency_root(f)
+    }
+
     /// The same for a tracker without dependencies: what it learns to depend on later makes
     /// the current binding dirty as well.
     pub(crate) fn link_to_current_binding(self: Pin<&Self>) {
+        #[cfg(all(feature = "std", debug_assertions))]
+        assert_known_when_repeating(self.holder.dependencies.as_ptr() as *mut DependencyListHead);
         #[cfg(feature = "std")]
         current_binding_storage::with_binding_and_free(|cur_binding, free| {
             if let Some(cur_binding) = cur_binding {
@@ -1720,6 +1916,12 @@ impl<const NEEDS_SET_DIRTY: bool, DirtyHandler: PropertyDirtyHandler>
     /// Registers this property tracker as a dependency to the current binding being evaluated.
     #[inline(never)]
     pub fn register_as_dependency_to_current_binding(self: Pin<&Self>) {
+        #[cfg(all(feature = "std", debug_assertions))]
+        if !unsafe { (*self.holder.dep_nodes.get()).is_empty() } {
+            assert_known_when_repeating(
+                self.holder.dependencies.as_ptr() as *mut DependencyListHead
+            );
+        }
         #[cfg(feature = "std")]
         if !current_binding_storage::any_binding_evaluating() {
             return;
@@ -1772,7 +1974,7 @@ impl<const NEEDS_SET_DIRTY: bool, DirtyHandler: PropertyDirtyHandler>
     /// any changes to accessed properties will also mark the other binding/tracker dirty.
     pub fn evaluate<R>(self: Pin<&Self>, f: impl FnOnce() -> R) -> R {
         let r = self.evaluate_as_dependency_root(f);
-        self.register_as_dependency_to_current_binding();
+        self.register_evaluated();
         r
     }
 
@@ -1792,9 +1994,11 @@ impl<const NEEDS_SET_DIRTY: bool, DirtyHandler: PropertyDirtyHandler>
     /// Call [`Self::evaluate`] if and only if it is dirty.
     /// But register a dependency in any case.
     pub fn evaluate_if_dirty<R>(self: Pin<&Self>, f: impl FnOnce() -> R) -> Option<R> {
-        let r = self.is_dirty().then(|| self.evaluate_as_dependency_root(f));
+        if self.is_dirty() {
+            return Some(self.evaluate(f));
+        }
         self.register_as_dependency_to_current_binding();
-        r
+        None
     }
 
     /// Like [`Self::evaluate_as_dependency_root`] and only if it is dirty, but when the function

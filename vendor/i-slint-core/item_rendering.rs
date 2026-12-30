@@ -68,6 +68,19 @@ impl core::hash::Hasher for FastHasher {
     }
 }
 
+static ENTRIES_REMOVED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Counts the times that a live item lost its entry in an [`ItemCache`]. The next entry has another
+/// tracker, which the item doesn't depend on until it takes note of its dependencies anew.
+pub(crate) fn entries_removed() -> u64 {
+    ENTRIES_REMOVED.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(feature = "std")]
+fn note_removed_entries() {
+    ENTRIES_REMOVED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+}
+
 /// A per-item cache.
 ///
 /// Cache rendering information for a given item.
@@ -185,6 +198,7 @@ impl<T> ItemCache<T> {
     /// free the whole cache
     pub fn clear_all(&self) {
         self.map.borrow_mut().clear();
+        note_removed_entries();
     }
 
     /// Function that must be called when a component is destroyed.
@@ -204,8 +218,10 @@ impl<T> ItemCache<T> {
     /// free the cache for a given item
     pub fn release(&self, item_rc: &ItemRc) {
         let component = &(**item_rc.item_tree()) as *const _;
-        if let Some(sub) = self.map.borrow_mut().get_mut(&component) {
-            sub.remove(&item_rc.index());
+        if let Some(sub) = self.map.borrow_mut().get_mut(&component)
+            && sub.remove(&item_rc.index()).is_some()
+        {
+            note_removed_entries();
         }
     }
 

@@ -992,8 +992,11 @@ impl SkiaRenderer {
 
         let window_inner = WindowInner::from_pub(window);
 
+        // Forced means every frame, for tests.
+        let is_busy = !is_snapshot && self.skips_search() && !self.partial_rendering_forced;
+
         let dirty_region = window_inner
-            .draw_contents(|components, post_render| {
+            .draw_contents_of(is_busy, |components, post_render| {
                 self.render_components_to_canvas(
                     skia_canvas,
                     gr_context,
@@ -1002,6 +1005,7 @@ impl SkiaRenderer {
                     window,
                     invoke_rendering_notifier,
                     is_snapshot,
+                    is_busy,
                     components,
                     post_render,
                 )
@@ -1019,6 +1023,13 @@ impl SkiaRenderer {
         dirty_region
     }
 
+    fn skips_search(&self) -> bool {
+        let mut busy = self.busy.get();
+        let skips = busy.skips_search(std::time::Instant::now());
+        self.busy.set(busy);
+        skips
+    }
+
     fn render_components_to_canvas(
         &self,
         skia_canvas: &skia_safe::Canvas,
@@ -1028,6 +1039,7 @@ impl SkiaRenderer {
         window: &i_slint_core::api::Window,
         invoke_rendering_notifier: bool,
         is_snapshot: bool,
+        is_busy: bool,
         components: &[(ItemTreeWeak, LogicalPoint)],
         post_render: &dyn Fn(&mut dyn ItemRenderer),
     ) -> Result<Option<DirtyRegion>, PlatformError> {
@@ -1098,11 +1110,6 @@ impl SkiaRenderer {
             Underlay::None
         };
         let has_underlay = underlay != Underlay::None;
-        let mut busy = self.busy.get();
-        // Forced means every frame, for tests.
-        let is_busy = !is_snapshot
-            && busy.skips_search(std::time::Instant::now())
-            && !self.partial_rendering_forced;
         let mut paints_whole = is_snapshot || is_busy || underlay == Underlay::Whole;
         // A snapshot goes to another target and tells nothing about the window.
         if invoke_rendering_notifier && !is_snapshot {
@@ -1172,7 +1179,9 @@ impl SkiaRenderer {
                 // the underlay are known without a search.
                 if !starts_over && !matches!(underlay, Underlay::Changed { .. }) {
                     let changed: f32 = dirty_region_for_this_frame.iter().map(|b| b.area()).sum();
+                    let mut busy = self.busy.get();
                     busy.changed(changed / logical_window_size.area());
+                    self.busy.set(busy);
                 }
 
                 dirty_region_history.rotate_right(1);
@@ -1261,15 +1270,23 @@ impl SkiaRenderer {
                 }
             }
 
-            for (component, origin) in components {
-                if let Some(component) = ItemTreeWeak::upgrade(component) {
-                    i_slint_core::item_rendering::render_component_items(
-                        &component,
-                        item_renderer,
-                        *origin,
-                        &window_adapter,
-                    );
+            let mut render_items = || {
+                for (component, origin) in components {
+                    if let Some(component) = ItemTreeWeak::upgrade(component) {
+                        i_slint_core::item_rendering::render_component_items(
+                            &component,
+                            item_renderer,
+                            *origin,
+                            &window_adapter,
+                        );
+                    }
                 }
+            };
+            if dirty_region.is_some() {
+                // The search for what changed has read all of it and tells about the next change.
+                i_slint_core::properties::evaluate_quietly(render_items);
+            } else {
+                render_items();
             }
 
             post_render(item_renderer);
@@ -1304,7 +1321,6 @@ impl SkiaRenderer {
         }
         if !is_snapshot {
             self.text_blobs.end_frame();
-            self.busy.set(busy);
         }
 
         Ok(dirty_region)
