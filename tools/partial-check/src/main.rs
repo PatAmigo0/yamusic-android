@@ -151,7 +151,7 @@ impl Surface for GlSurface {
         callback: &dyn Fn(&skia_safe::Canvas, Option<&mut skia_safe::gpu::DirectContext>, u8) -> Result<Option<DirtyRegion>, PlatformError>,
         pre: &RefCell<Option<Box<dyn FnMut()>>>) -> Result<DrawOutcome, PlatformError> {
         let started = cpu_time();
-        self.inner.render(window, size, &|canvas, context, age| {
+        let _ = self.inner.render(window, size, &|canvas, context, age| {
             let region = callback(canvas, context, age)?;
             if let Some(region) = &region {
                 let mut state = self.state.borrow_mut();
@@ -393,8 +393,8 @@ fn draw(a: &Adapter, b: &Adapter) {
     remake_pictures();
     let (x, y) = (a.dirty.take(), b.dirty.take());
     if x || y || a.window.has_active_animations() || b.window.has_active_animations() {
-        a.renderer.render().unwrap();
-        b.renderer.render().unwrap();
+        let _ = a.renderer.render().unwrap();
+        let _ = b.renderer.render().unwrap();
     }
 }
 
@@ -442,7 +442,7 @@ fn bench() {
                 NOW.set(NOW.get() + Duration::from_millis(8));
                 slint::platform::update_timers_and_animations();
                 let before = adapter.state.borrow().spent;
-                adapter.renderer.render().unwrap();
+                let _ = adapter.renderer.render().unwrap();
                 if i >= 100 { each.push((adapter.state.borrow().spent - before).as_secs_f64() * 1e3); }
             }
             each.sort_by(f64::total_cmp);
@@ -461,7 +461,7 @@ fn bench_wave() {
         let now = app.global::<Now>();
         now.set_has_track(true); now.set_title("Трек".into()); now.set_artists("Группа".into()); now.set_playing(true);
         app.global::<Prof>().set_wave_pace(1);
-        adapter.renderer.render().unwrap();
+        let _ = adapter.renderer.render().unwrap();
         std::thread::sleep(Duration::from_millis(700));
         let (mut each, mut looks) = (Vec::new(), 0);
         for i in 0..1200 {
@@ -471,7 +471,7 @@ fn bench_wave() {
             if !adapter.dirty.take() { continue; }
             looks += 1;
             let before = adapter.state.borrow().spent;
-            adapter.renderer.render().unwrap();
+            let _ = adapter.renderer.render().unwrap();
             if i > 120 { each.push((adapter.state.borrow().spent - before).as_secs_f64() * 1e3); }
         }
         each.sort_by(f64::total_cmp);
@@ -620,7 +620,7 @@ fn main() {
                     // the same window is repainted whole.
                     use i_slint_core::renderer::RendererSealed;
                     aw.renderer.mark_dirty_region(i_slint_core::lengths::LogicalRect::new(Default::default(), i_slint_core::lengths::LogicalSize::new(2000., 2000.)).into());
-                    aw.renderer.render().unwrap();
+                    let _ = aw.renderer.render().unwrap();
                     y = pixels(&aw.state);
                     differ = x.iter().zip(&y).enumerate().filter(|(_, (p, q))| p.abs_diff(**q) > LIMIT).map(|(i, _)| i / 4).collect::<Vec<_>>();
                     if differ.len() < 16 { drift += 1; break 'seed; }

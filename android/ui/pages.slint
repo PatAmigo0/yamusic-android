@@ -844,7 +844,7 @@ component BlockView inherits Rectangle {
         : root.kind == K.chips ? 52px
         : root.kind == K.wave ? 104px
         : root.kind == K.concerts ? root.card-rows * (root.cell * 1.4 + 88px)
-        : root.kind == K.shortcuts ? 112px
+        : root.kind == K.shortcuts ? 108px
         : root.kind == K.link ? 96px
         : root.kind == K.about ? root.about-w * 0.9 + 32px
         : root.kind == K.tiles ? ceil(root.block.cards.length / root.tile-columns) * 92px
@@ -1258,31 +1258,31 @@ component BlockView inherits Rectangle {
     }
     if root.kind == K.shortcuts: Flickable {
         y: root.top;
-        height: 112px;
+        height: 108px;
         property <int> count: max(1, root.block.cards.length);
-        property <length> slot: max(80px, (self.width - 16px) / self.count);
-        content-width: max(self.width, 16px + self.count * self.slot);
+        property <length> slot: max(74px, (self.width - 12px) / self.count);
+        content-width: max(self.width, 12px + self.count * self.slot);
         content-height: self.height;
         for c[i] in root.block.cards: Rectangle {
-            x: 8px + i * parent.slot;
+            x: 6px + i * parent.slot;
             width: parent.slot;
-            height: 112px;
+            height: 108px;
             Rectangle {
-                x: (parent.width - 60px) / 2;
+                x: (parent.width - 56px) / 2;
                 y: 8px;
-                width: 60px;
-                height: 60px;
-                border-radius: 19px;
+                width: 56px;
+                height: 56px;
+                border-radius: 18px;
                 background: @linear-gradient(135deg, c.bg 0%, c.fg 100%);
                 Image {
-                    width: 30px;
-                    height: 30px;
+                    width: 28px;
+                    height: 28px;
                     source: c.cover;
                     colorize: #fff;
                 }
             }
             Text {
-                y: 76px;
+                y: 72px;
                 x: 2px;
                 width: parent.width - 4px;
                 text: c.title;
