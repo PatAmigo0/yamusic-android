@@ -45,11 +45,12 @@ case "${1:-}" in
   count)
     [ -f "$WORK/linked.so" ] || stop "сначала tools/apk.sh: он оставит $WORK/linked.so"
     # Приложение не завершается, его убивают: счёт раз в четыре секунды пишет отдельный процесс.
-    functions "$WORK/linked.so" > "$WORK/counted"
     llvm-bolt "$WORK/linked.so" -o "$WORK/counting.so" -instrument "${COMMON[@]}" \
       --runtime-instrumentation-lib="$PWD/$(runtime)" --instrumentation-file="$CACHE/bolt.fdata" \
       --instrumentation-binpath="$CACHE/libcounting.so" --instrumentation-sleep-time=4 --instrumentation-no-counters-clear > "$WORK/count.log" 2>&1 \
       || stop "BOLT не вставил счётчики, подробности в $WORK/count.log"
+    # Раньше нельзя: сорвавшийся счёт подписал бы прошлую запись чужим именем.
+    functions "$WORK/linked.so" > "$WORK/counted"
     LIBRARY="$WORK/counting.so" AAPT_FLAGS=--debug-mode tools/apk.sh
     adb install -r target/apk/yamusic-android-arm64-v8a.apk
     # Имена функций наблюдатель читает из самой библиотеки, а в /data/app её путь каждый раз новый.
