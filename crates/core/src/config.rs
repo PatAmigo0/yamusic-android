@@ -76,6 +76,8 @@ pub struct Config {
     pub add_to_end: bool,
     /// Движение «Моей волны»: 0 нет, 1 30 кадров в секунду, 2 60, 3 с частотой экрана.
     pub wave_pace: u8,
+    /// То же, пока музыка не играет: 0 стоит, 1 20 кадров в секунду, 2 30, 3 60.
+    pub wave_idle_pace: u8,
     /// Память под обложки: 0 экономно, 1 обычно, 2 больше.
     pub cover_memory: u8,
     /// Рисовать каждый кадр целиком, а не только изменившееся.
@@ -146,6 +148,7 @@ impl Default for Config {
             allow_explicit: true,
             add_to_end: false,
             wave_pace: 1,
+            wave_idle_pace: 2,
             cover_memory: 1,
             whole_frames: false,
             wallpaper_colors: true,

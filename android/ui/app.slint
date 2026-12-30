@@ -194,9 +194,9 @@ export component App inherits EdgeSwipeGuard {
     // Плавное появление первого кадра при запуске приложения (180-220 мс).
     in property <bool> entered: true;
     property <int> pace: root.on-screen && !root.calm ? Prof.wave-pace : 0;
-    // 0 стоит, -1 спокойная волна на паузе, 1..3 движение под музыку.
+    // 0 стоит, -1..-3 спокойная волна на паузе, 1..3 движение под музыку.
     out property <int> wave-pace: root.logged-in && !root.on-page && !player.open && root.pace > 0
-        ? (Now.playing ? root.pace : -1)
+        ? (Now.playing ? root.pace : -Prof.wave-idle-pace)
         : 0;
     callback wave-pace-changed(int);
     changed wave-pace => { root.wave-pace-changed(self.wave-pace); }

@@ -20,13 +20,14 @@ pub enum Beat {
 
 const BEATS: [Beat; 3] = [Beat::Place, Beat::Wave, Beat::Line];
 
-/// Частота украшений по режиму: -1 спокойная волна на паузе (18 кадров), 0 стоят, 1 30 раз в секунду,
-/// 2 60, 3 с каждым кадром экрана.
+/// Частота украшений по режиму: 0 стоят, 1 30 раз в секунду, 2 60, 3 с каждым кадром экрана.
+/// Волна на паузе: -1 20 раз, -2 30, -3 60. Частота обязана делить 60 Гц нацело, иначе кадры
+/// держатся на экране то дольше, то меньше, и движение кажется рваным.
 pub fn pace(setting: i32) -> Option<Duration> {
     let frames = match setting {
-        -1 => 18,
-        1 => 30,
-        2 => 60,
+        -1 => 20,
+        1 | -2 => 30,
+        2 | -3 => 60,
         _ => return None,
     };
     Some(Duration::from_secs(1) / frames)
@@ -186,11 +187,11 @@ mod tests {
     }
 
     #[test]
-    fn idle_wave_pace_runs_at_18_fps_while_zero_and_native_return_none() {
-        assert_eq!(pace(-1), Some(Duration::from_secs(1) / 18));
-        assert_eq!(pace(0), None);
-        assert_eq!(pace(1), Some(Duration::from_secs(1) / 30));
-        assert_eq!(pace(2), Some(Duration::from_secs(1) / 60));
-        assert_eq!(pace(3), None);
+    fn every_pace_keeps_a_frame_for_the_same_number_of_refreshes() {
+        for setting in [-3, -2, -1, 1, 2] {
+            let refreshes = pace(setting).unwrap().as_secs_f64() * 60.0;
+            assert!((refreshes - refreshes.round()).abs() < 1e-6, "{setting}: {refreshes}");
+        }
+        assert_eq!((pace(0), pace(3)), (None, None));
     }
 }

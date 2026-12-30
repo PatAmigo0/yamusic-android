@@ -13,13 +13,18 @@ const FALL: f32 = 0.30;
 const ROUND: f32 = 0.07;
 /// Скорость течения меняется медленнее ударов, иначе пятно бежит рывками.
 const FLOW: f32 = 1.0;
-/// На паузе всё стихает за столько.
+/// Когда звук пропал, всё стихает за столько.
 const HUSH: f32 = 0.12;
 /// Столько звуковой поток может не писать: дальше звука нет, и громкость старая.
 const SILENCE: f32 = 0.25;
+/// Дыхание на паузе для каждой полосы: обычный уровень, размах и период в секундах. Периоды не
+/// кратны друг другу, поэтому узор не повторяется.
+const BREATH: [(f32, f32, f32); BANDS] = [(0.26, 0.12, 7.0), (0.20, 0.08, 9.5), (0.14, 0.06, 5.5)];
+/// За сколько секунд музыка переходит в дыхание.
+const CALM: f32 = 0.8;
 
 /// Какую часть пути к цели пройти за `dt` секунд при постоянной времени `time`.
-fn step(dt: f32, time: f32) -> f32 {
+pub(crate) fn step(dt: f32, time: f32) -> f32 {
     1.0 - (-dt / time).exp()
 }
 
@@ -32,6 +37,8 @@ pub struct AudioMeter {
     swing: [f32; BANDS],
     bands: [f32; BANDS],
     flow: f32,
+    /// Сколько секунд волна дышит без музыки.
+    breath: f32,
 }
 
 impl AudioMeter {
@@ -39,7 +46,7 @@ impl AudioMeter {
     pub fn sample(&mut self, playing: bool, dt: f32) -> [f32; BANDS] {
         let dt = dt.clamp(0.0, 0.1);
         if !playing {
-            self.rest(dt);
+            self.breathe(dt);
             return self.bands;
         }
         let (writes, levels) = TAP.levels();
@@ -56,6 +63,18 @@ impl AudioMeter {
     /// Насколько музыка сейчас подгоняет течение, от 0 до 1.
     pub fn flow(&self) -> f32 {
         self.flow
+    }
+
+    /// Музыки нет, а волна живёт: полосы медленно поднимаются и опадают, каждая в своём ритме. На
+    /// таком движении редкие кадры не видны.
+    fn breathe(&mut self, dt: f32) {
+        self.breath += dt;
+        for (band, (calm, sway, period)) in self.bands.iter_mut().zip(BREATH) {
+            let goal = calm + sway * (std::f32::consts::TAU * self.breath / period).sin();
+            *band += (goal - *band) * step(dt, CALM);
+        }
+        self.swing = self.bands;
+        self.flow -= self.flow * step(dt, CALM);
     }
 
     fn rest(&mut self, dt: f32) {
@@ -113,7 +132,20 @@ mod tests {
     }
 
     #[test]
-    fn silence_and_pause_calm_the_wave_down() {
+    fn on_pause_the_wave_breathes_slowly_and_never_stops() {
+        let mut meter = AudioMeter::default();
+        meter.follow([1.0; BANDS], 0.1);
+        // На 20 кадрах в секунду, как в самом экономном режиме.
+        let low: Vec<f32> = (0..1200).map(|_| meter.sample(false, 0.05)[0]).skip(100).collect();
+        let biggest = low.windows(2).fold(0.0f32, |most, w| most.max((w[1] - w[0]).abs()));
+        let (least, most) = low.iter().fold((1.0f32, 0.0f32), |(a, b), x| (a.min(*x), b.max(*x)));
+        assert!(biggest < 0.006, "шаг за кадр {biggest}");
+        assert!(least > 0.05 && most < 0.5 && most - least > 0.1, "{least}..{most}");
+        assert!(meter.flow() < 0.01);
+    }
+
+    #[test]
+    fn silence_calms_the_wave_down() {
         let mut meter = AudioMeter::default();
         meter.follow([0.5; BANDS], 0.1);
         (0..120).for_each(|_| meter.rest(FRAME));

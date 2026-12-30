@@ -133,6 +133,7 @@ pub fn bind(ui: &App, player: &Player) {
     p.set_kids(!c.allow_explicit);
     p.set_to_end(c.add_to_end);
     p.set_wave_pace(c.wave_pace.into());
+    p.set_wave_idle_pace(c.wave_idle_pace.into());
     p.set_cover_memory(c.cover_memory.into());
     p.set_whole_frames(c.whole_frames);
     tune(&c);
@@ -172,6 +173,7 @@ pub fn bind(ui: &App, player: &Player) {
         let allow = !p.get_kids();
         let add_to_end = p.get_to_end();
         let wave_pace = p.get_wave_pace().clamp(0, 3) as u8;
+        let wave_idle_pace = p.get_wave_idle_pace().clamp(0, 3) as u8;
         let cover_memory = p.get_cover_memory().clamp(0, 2) as u8;
         let whole_frames = p.get_whole_frames();
         let want_crossfade = p.get_crossfade();
@@ -187,6 +189,7 @@ pub fn bind(ui: &App, player: &Player) {
             c.allow_explicit = allow;
             c.add_to_end = add_to_end;
             c.wave_pace = wave_pace;
+            c.wave_idle_pace = wave_idle_pace;
             c.cover_memory = cover_memory;
             c.whole_frames = whole_frames;
             tune(&c);
@@ -219,6 +222,7 @@ pub fn bind(ui: &App, player: &Player) {
             c.allow_explicit = allow;
             c.add_to_end = add_to_end;
             c.wave_pace = wave_pace;
+            c.wave_idle_pace = wave_idle_pace;
             c.cover_memory = cover_memory;
             c.whole_frames = whole_frames;
             c.crossfade_secs = crossfade;

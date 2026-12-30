@@ -6,7 +6,7 @@
 
 use crate::mood::{self, Palette, WaveMood};
 use crate::pulse::{self, Beat};
-use crate::wave_audio::AudioMeter;
+use crate::wave_audio::{step, AudioMeter};
 use glow::HasContext;
 use i_slint_renderer_skia::Underlay;
 use slint::ComponentHandle;
@@ -28,6 +28,8 @@ const ENERGY_SPEED: f32 = 0.42;
 const AUDIO_SPEED: f32 = 0.40;
 /// Секунд времени шейдера за секунду на паузе: спокойное течение волны.
 const IDLE_MOTION_SPEED: f32 = 0.2;
+/// За сколько секунд течение привыкает к новой скорости: на паузе волна тормозит, а не дёргается.
+const SPEED_EASE: f32 = 0.7;
 
 /// Шейдер волны.
 pub struct Scene {
@@ -213,6 +215,8 @@ pub struct Wave {
     place: (u32, u32, i32),
     /// Прошлый кадр с движением: от него отсчитывается ход времени.
     last_tick: Option<Instant>,
+    /// С какой скоростью волна течёт сейчас.
+    speed: f32,
     /// Нужно ли пересчитать текстуру волны перед блитом на экран.
     dirty: bool,
     alpha: Tween,
@@ -337,6 +341,7 @@ impl Wave {
             scene,
             place: (0, 0, 0),
             last_tick: None,
+            speed: IDLE_MOTION_SPEED,
             dirty: true,
             alpha,
             blobs,
@@ -418,7 +423,8 @@ impl Wave {
             } else {
                 IDLE_MOTION_SPEED
             };
-            self.scene.time.set(self.scene.time.get() + dt * speed);
+            self.speed += (speed - self.speed) * step(dt, SPEED_EASE);
+            self.scene.time.set(self.scene.time.get() + dt * self.speed);
         }
 
         let saved = self.save();

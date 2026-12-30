@@ -20,6 +20,7 @@ export global Prof {
     in-out property <bool> to-end;
     // 0 стоит, 1 30 кадров в секунду, 2 60, 3 с частотой экрана.
     in-out property <int> wave-pace;
+    in-out property <int> wave-idle-pace: 2;
     // 0 экономно, 1 обычно, 2 больше.
     in-out property <int> cover-memory;
     in-out property <bool> whole-frames;
@@ -725,7 +726,7 @@ component TuningPage inherits Screen {
     content-height: col.preferred-height + 16px;
     col := VerticalLayout {
         alignment: start;
-        Section { text: "Движение волны"; }
+        Section { text: "Волна под музыку"; }
         Rectangle { height: 8px; }
         ChoiceList {
             picked: Prof.wave-pace;
@@ -738,6 +739,22 @@ component TuningPage inherits Screen {
                 { title: "30 кадров в секунду", text: "Волна переливается под музыку и почти не тратит заряд" },
                 { title: "60 кадров в секунду", text: "Плавнее, работы видеочипу вдвое больше" },
                 { title: "Как экран", text: "До 120 кадров в секунду и больше, если экран умеет" }
+            ];
+        }
+        // Выключенная волна стоит всегда.
+        if Prof.wave-pace != 0: Section { text: "Волна на паузе"; }
+        if Prof.wave-pace != 0: Rectangle { height: 8px; }
+        if Prof.wave-pace != 0: ChoiceList {
+            picked: Prof.wave-idle-pace;
+            pick(i) => {
+                Prof.wave-idle-pace = i;
+                Prof.changed();
+            }
+            choices: [
+                { title: "Стоит", text: "Пока музыка не играет, волна не движется и заряд не тратит" },
+                { title: "20 кадров в секунду", text: "Экономнее, на медленном течении почти незаметно" },
+                { title: "30 кадров в секунду", text: "Ровно и плавно" },
+                { title: "60 кадров в секунду", text: "Плавнее всего, работы втрое больше, чем на 20" }
             ];
         }
         Section { text: "Память под обложки"; }
