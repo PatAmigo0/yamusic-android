@@ -1997,7 +1997,7 @@ impl<const NEEDS_SET_DIRTY: bool, DirtyHandler: PropertyDirtyHandler>
         if self.is_dirty() {
             return Some(self.evaluate(f));
         }
-        self.register_as_dependency_to_current_binding();
+        self.register_evaluated();
         None
     }
 
@@ -2091,6 +2091,21 @@ fn test_property_handler_binding() {
         false
     );
     assert_eq!(PropertyHandle::has_no_binding_or_lock(core::ptr::null_mut()), true);
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn a_clean_tracker_met_for_the_first_time_is_linked_when_repeating() {
+    let prop = Box::pin(Property::new(1));
+    let inner = Box::pin(PropertyTracker::<false>::default());
+    let outer = Box::pin(PropertyTracker::<false>::default());
+    inner.as_ref().evaluate(|| prop.as_ref().get());
+    outer.as_ref().evaluate(|| {});
+    outer.as_ref().evaluate_again(|| {
+        assert!(inner.as_ref().evaluate_if_dirty(|| panic!("should not be dirty")).is_none());
+    });
+    prop.as_ref().set(2);
+    assert!(outer.is_dirty());
 }
 
 #[test]

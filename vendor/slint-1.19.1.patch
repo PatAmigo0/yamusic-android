@@ -3988,11 +3988,12 @@ diff -ruN orig/i-slint-core/properties.rs new/i-slint-core/properties.rs
      /// But register a dependency in any case.
      pub fn evaluate_if_dirty<R>(self: Pin<&Self>, f: impl FnOnce() -> R) -> Option<R> {
 -        let r = self.is_dirty().then(|| self.evaluate_as_dependency_root(f));
+-        self.register_as_dependency_to_current_binding();
+-        r
 +        if self.is_dirty() {
 +            return Some(self.evaluate(f));
 +        }
-         self.register_as_dependency_to_current_binding();
--        r
++        self.register_evaluated();
 +        None
 +    }
 +
@@ -4009,6 +4010,28 @@ diff -ruN orig/i-slint-core/properties.rs new/i-slint-core/properties.rs
      }
  
      /// Sets the specified callback handler function, which will be called if any
+@@ -1518,6 +2093,21 @@
+     assert_eq!(PropertyHandle::has_no_binding_or_lock(core::ptr::null_mut()), true);
+ }
+ 
++#[cfg(feature = "std")]
++#[test]
++fn a_clean_tracker_met_for_the_first_time_is_linked_when_repeating() {
++    let prop = Box::pin(Property::new(1));
++    let inner = Box::pin(PropertyTracker::<false>::default());
++    let outer = Box::pin(PropertyTracker::<false>::default());
++    inner.as_ref().evaluate(|| prop.as_ref().get());
++    outer.as_ref().evaluate(|| {});
++    outer.as_ref().evaluate_again(|| {
++        assert!(inner.as_ref().evaluate_if_dirty(|| panic!("should not be dirty")).is_none());
++    });
++    prop.as_ref().set(2);
++    assert!(outer.is_dirty());
++}
++
+ #[test]
+ fn test_property_listener_scope() {
+     let scope = Box::pin(PropertyTracker::default());
 diff -ruN orig/i-slint-core/textlayout/sharedparley/cache.rs new/i-slint-core/textlayout/sharedparley/cache.rs
 --- i-slint-core/textlayout/sharedparley/cache.rs	2026-12-30 01:53:27.800574775 +0100
 +++ i-slint-core/textlayout/sharedparley/cache.rs	2026-12-29 09:09:24.444247007 +0100

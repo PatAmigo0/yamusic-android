@@ -127,6 +127,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_flat_block_does_not_leave_a_short_buffer() {
+        let mut out = [-1i16; 64];
+        choose_idct_1x1_func(&DecoderOptions::new_fast())(&mut [0; 64], &mut out, 16);
+        assert!(out.chunks(16).all(|row| row[..8].iter().all(|v| *v != -1) && row[8..].iter().all(|v| *v == -1)));
+    }
+
+    #[test]
     fn idct_test0() {
         let stride = 8;
         let mut coeff = [10; 64];
