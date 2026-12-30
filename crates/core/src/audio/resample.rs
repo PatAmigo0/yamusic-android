@@ -109,7 +109,11 @@ fn dot<const N: usize>(channels: [&[f32; TAPS]; N], taps: &[f32; TAPS]) -> [f32;
             }
         }
     }
-    sums.map(|sums| sums.iter().sum())
+    // Векторами, а не по одному: иначе шестнадцать сложений ждали бы друг друга.
+    sums.map(|s| {
+        let [a, b, c, d]: [f32; 4] = std::array::from_fn(|i| (s[i] + s[i + 4]) + (s[i + 8] + s[i + 12]));
+        (a + b) + (c + d)
+    })
 }
 
 /// Кусок канала под фильтром.
@@ -171,6 +175,27 @@ impl<S: Source<Item = f32>> Resampler<S> {
         Ok(())
     }
 
+    /// Прочитать до `BLOCK` кадров. `false`: трек кончился.
+    fn read_block(&mut self) -> bool {
+        let [left, right] = &mut self.lines[..] else {
+            return (0..BLOCK).all(|_| self.read_frame());
+        };
+        let start = left.len();
+        left.resize(start + BLOCK, 0.0);
+        right.resize(start + BLOCK, 0.0);
+        let mut read = 0;
+        for (left, right) in left[start..].iter_mut().zip(&mut right[start..]) {
+            let Some(l) = self.source.next() else { break };
+            let Some(r) = self.source.next() else { break };
+            (*left, *right) = (l, r);
+            read += 1;
+        }
+        left.truncate(start + read);
+        right.truncate(start + read);
+        self.frames_in += read;
+        read == BLOCK
+    }
+
     /// Прочитать кадр. Оборванный кадр в конце файла не считается.
     fn read_frame(&mut self) -> bool {
         for channel in 0..self.lines.len() {
@@ -193,12 +218,9 @@ impl<S: Source<Item = f32>> Resampler<S> {
         if self.input_done {
             return false;
         }
-        for _ in 0..BLOCK {
-            if !self.read_frame() {
-                self.input_done = true;
-                self.lines.iter_mut().for_each(|line| line.resize(line.len() + HALF, 0.0));
-                break;
-            }
+        if !self.read_block() {
+            self.input_done = true;
+            self.lines.iter_mut().for_each(|line| line.resize(line.len() + HALF, 0.0));
         }
         let Some(filter) = self.filter.as_ref() else { return false };
         let (up, down) = (filter.up, filter.down);

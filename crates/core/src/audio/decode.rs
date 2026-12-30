@@ -121,6 +121,18 @@ impl Decoded {
         Ok(d)
     }
 
+    /// Пакет без сэмплов (весь обрезан как заполнение кодера) ещё не конец трека.
+    #[cold]
+    #[inline(never)]
+    fn first_of_next_packet(&mut self) -> Option<f32> {
+        while self.decode_next().unwrap_or(false) {
+            if let Some(&sample) = self.buffer.samples().first() {
+                return Some(sample);
+            }
+        }
+        None
+    }
+
     /// Следующий пакет своей дорожки в буфер. `false`: трек кончился; ошибка: чтение сорвалось.
     fn decode_next(&mut self) -> std::io::Result<bool> {
         let mut errors = 0;
@@ -154,13 +166,14 @@ impl Decoded {
 impl Iterator for Decoded {
     type Item = f32;
 
+    #[inline]
     fn next(&mut self) -> Option<f32> {
-        if self.at >= self.buffer.len() && !self.decode_next().unwrap_or(false) {
-            return None;
-        }
-        let x = *self.buffer.samples().get(self.at)?;
+        let sample = match self.buffer.samples().get(self.at) {
+            Some(&sample) => sample,
+            None => self.first_of_next_packet()?,
+        };
         self.at += 1;
-        Some(x)
+        Some(sample)
     }
 }
 

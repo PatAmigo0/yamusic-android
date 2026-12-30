@@ -216,19 +216,28 @@ impl Slot {
         part.resize(frames * from, 0.0);
         let read = voice.read(part);
         let played = read / from;
-        for (to, sound) in out.chunks_exact_mut(channels).zip(part[..played * from].chunks_exact(from)) {
-            if self.gain != target {
-                let left = target - self.gain;
-                // С запасом на округление, иначе до цели оставался бы ещё один ничтожный шаг.
-                self.gain = if left.abs() < step * 1.01 { target } else { self.gain + step.copysign(left) };
+        let sound = &part[..played * from];
+        if self.gain == target && (from, channels) == (2, 2) {
+            // Почти всегда так и играет. Сплошной проход компилятор сам считает векторами.
+            out.iter_mut().zip(sound).for_each(|(to, x)| *to += x * target);
+        } else {
+            for (to, sound) in out.chunks_exact_mut(channels).zip(sound.chunks_exact(from)) {
+                self.gain = step_towards(self.gain, target, step);
+                add_frame(to, sound, self.gain);
             }
-            add_frame(to, sound, self.gain);
         }
         deck.frames.fetch_add(played as u64, Ordering::Relaxed);
         if read < part.len() {
             deck.empty.store(true, Ordering::Release);
         }
     }
+}
+
+/// Громкость на следующем кадре.
+fn step_towards(gain: f32, target: f32, step: f32) -> f32 {
+    let left = target - gain;
+    // С запасом на округление, иначе до цели оставался бы ещё один ничтожный шаг.
+    if left.abs() < step * 1.01 { target } else { gain + step.copysign(left) }
 }
 
 /// Моно звучит в обеих колонках. Лишние каналы карты молчат, лишние каналы трека пропадают.

@@ -1,6 +1,6 @@
 //! Кольцевой буфер сэмплов без блокировок: один поток пишет, другой читает. Устройство взято из
-//! PatAmigo0/yamusic-rs. Сэмплы лежат в атомиках: порядок им задают `head` и `tail`, поэтому
-//! обычные чтения и записи обходятся без `unsafe`.
+//! PatAmigo0/yamusic-rs. Порядок сэмплам задают `head` и `tail`: ячейки от `head` до `tail` трогает
+//! только читатель, остальные только писатель. Поэтому их копируют целыми кусками.
 
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -69,11 +69,11 @@ impl Producer {
         let tail = self.position();
         let (a, b) = self.0.slices(tail, samples.len());
         let (sa, sb) = samples.split_at(a.len());
-        for (cell, &sample) in a.iter().zip(sa) {
-            cell.store(sample.to_bits(), Ordering::Relaxed);
-        }
-        for (cell, &sample) in b.iter().zip(sb) {
-            cell.store(sample.to_bits(), Ordering::Relaxed);
+        for (cells, samples) in [(a, sa), (b, sb)] {
+            assert_eq!(cells.len(), samples.len());
+            // SAFETY: длины равны, `AtomicU32` хранится как `u32` и разрешает запись через `&`.
+            // Места хватает, значит ячейки за `tail` читатель уже отдал и до записи `tail` не тронет.
+            unsafe { std::ptr::copy_nonoverlapping(samples.as_ptr().cast(), cells.as_ptr().cast::<u32>().cast_mut(), cells.len()) };
         }
         self.0.tail.0.store(tail.wrapping_add(samples.len()), Ordering::SeqCst);
         true
@@ -95,11 +95,11 @@ impl Consumer {
         let head = self.0.head.0.load(Ordering::Relaxed);
         let (a, b) = self.0.slices(head, count);
         let (oa, ob) = out[..count].split_at_mut(a.len());
-        for (sample, cell) in oa.iter_mut().zip(a) {
-            *sample = f32::from_bits(cell.load(Ordering::Relaxed));
-        }
-        for (sample, cell) in ob.iter_mut().zip(b) {
-            *sample = f32::from_bits(cell.load(Ordering::Relaxed));
+        for (samples, cells) in [(oa, a), (ob, b)] {
+            assert_eq!(cells.len(), samples.len());
+            // SAFETY: длины равны, `u32` и `f32` одного размера. Ячейки до `tail` писатель закончил и
+            // не тронет, пока не увидит новый `head`.
+            unsafe { std::ptr::copy_nonoverlapping(cells.as_ptr().cast::<u32>(), samples.as_mut_ptr().cast(), cells.len()) };
         }
         self.0.head.0.store(head.wrapping_add(count), Ordering::SeqCst);
         count

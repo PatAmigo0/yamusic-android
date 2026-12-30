@@ -202,6 +202,76 @@ fn neighbours(from: usize, to: usize) -> Vec<u32> {
         .collect()
 }
 
+/// Откуда берётся каждая точка сжатой строки, `C` байт на точку.
+struct Columns<const C: usize> {
+    /// Как у [`neighbours`], только левая точка задана байтом.
+    taps: Vec<u32>,
+    /// Длина строки в байтах.
+    line: usize,
+    /// У скольких первых точек от левого соседа до конца строки есть восемь байт.
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+    wide: usize,
+}
+
+impl<const C: usize> Columns<C> {
+    fn new(from: usize, to: usize) -> Self {
+        assert!(C == 3 || C == 4);
+        let line = from * C;
+        let taps: Vec<u32> = neighbours(from, to).iter().map(|tap| (tap >> 9) * C as u32 * 512 + (tap & 0x1ff)).collect();
+        let wide = taps.iter().take_while(|&tap| (tap >> 9) as usize + 8 <= line).count();
+        Self { taps, line, wide }
+    }
+
+    /// Сжать строку. На выходе по четыре канала, у RGB альфа 255 * 256: вертикальный проход сразу
+    /// пишет RGBA.
+    fn squeeze(&self, line: &[u8], row: &mut [u16]) {
+        assert!(line.len() == self.line && row.len() == self.taps.len() * 4);
+        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+        let done = self.squeeze_pairs(line, row);
+        #[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
+        let done = 0;
+        for (o, &tap) in row[done * 4..].chunks_exact_mut(4).zip(&self.taps[done..]) {
+            let k = (tap & 0x1ff) as u16;
+            let pair = &line[(tap >> 9) as usize..][..C * 2];
+            for (c, o) in o.iter_mut().enumerate() {
+                *o = if c < C { pair[c] as u16 * (256 - k) + pair[c + C] as u16 * k } else { 255 * 256 };
+            }
+        }
+    }
+
+    /// То же по две точки за раз. Возвращает, сколько точек готово.
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    fn squeeze_pairs(&self, line: &[u8], row: &mut [u16]) -> usize {
+        use std::arch::aarch64::*;
+        assert_eq!(line.len(), self.line);
+        let (pairs, _) = self.taps[..self.wide].as_chunks::<2>();
+        let (outs, _) = row.as_chunks_mut::<8>();
+        // SAFETY: у первых `wide` точек от левого соседа до конца строки есть восемь байт, длина
+        // строки сверена. Остальное читает `taps` и пишет `out` ровно по их длине.
+        unsafe {
+            let spread = vcreate_u8(0xff05_0403_ff02_0100);
+            let weight = vreinterpretq_u8_u64(vcombine_u64(vcreate_u64(0x0100_0100_0100_0100), vcreate_u64(0x0504_0504_0504_0504)));
+            let opaque = vdup_n_u32(if C == 3 { 0xff00_0000 } else { 0 });
+            for (taps, out) in pairs.iter().zip(outs) {
+                let two = |tap: u32| {
+                    let two = vld1_u8(line.as_ptr().add((tap >> 9) as usize));
+                    vreinterpret_u32_u8(if C == 3 { vtbl1_u8(two, spread) } else { two })
+                };
+                let (first, second) = (two(taps[0]), two(taps[1]));
+                let left = vzip1_u32(first, second);
+                let right = vreinterpret_u8_u32(vzip2_u32(first, second));
+                let k = vand_u32(vld1_u32(taps.as_ptr()), vdup_n_u32(0x1ff));
+                let k = vreinterpretq_u16_u8(vqtbl1q_u8(vcombine_u8(vreinterpret_u8_u32(k), vdup_n_u8(0)), weight));
+                // left * 256 + (right - left) * k: по модулю 65536 это та же взвешенная сумма.
+                let step = vsubl_u8(right, vreinterpret_u8_u32(left));
+                let base = vshll_n_u8::<8>(vreinterpret_u8_u32(vorr_u32(left, opaque)));
+                vst1q_u16(out.as_mut_ptr(), vmlaq_u16(base, step, k));
+            }
+        }
+        pairs.len() * 2
+    }
+}
+
 /// Уменьшить картинку, где на точку `C` байт (3 или 4). На выходе RGBA. `image::imageops::resize`
 /// тратит на это втрое больше, чем на разбор самого JPEG.
 fn shrink<const C: usize>(mut src: Vec<u8>, (mut w, mut h): (usize, usize), (nw, nh): (usize, usize)) -> Vec<u8> {
@@ -211,85 +281,8 @@ fn shrink<const C: usize>(mut src: Vec<u8>, (mut w, mut h): (usize, usize), (nw,
         (w, h) = (w / 2, h / 2);
     }
     assert!(w >= 2 && h >= 2 && src.len() >= w * h * C);
-    let columns = neighbours(w, nw);
-    // Промежуточные строки всегда в 4 каналах (для RGB альфа = 255 * 256): вертикальный проход
-    // сразу пишет RGBA-выход без `memset(255)` и отдельного копирования строки.
-    let squeeze = |y: usize, row: &mut [u16]| {
-        let line = &src[y * w * C..][..w * C];
-        let ptr = line.as_ptr();
-        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
-        {
-            use std::arch::aarch64::*;
-            // SAFETY: caller guarantees `p` points to at least 6 bytes for C=3 or 8 bytes for C=4.
-            #[inline(always)]
-            unsafe fn pair64<const C: usize>(p: *const u8) -> u64 {
-                if C == 3 {
-                    let lo = p.cast::<u32>().read_unaligned();
-                    let hi = p.add(4).cast::<u16>().read_unaligned();
-                    let raw = u64::from(lo) | (u64::from(hi) << 32);
-                    let a_rgba = (lo & 0x00FF_FFFF) | 0xFF00_0000;
-                    let b_rgba = (((raw >> 24) as u32) & 0x00FF_FFFF) | 0xFF00_0000;
-                    u64::from(a_rgba) | (u64::from(b_rgba) << 32)
-                } else {
-                    p.cast::<u64>().read_unaligned()
-                }
-            }
-            let mut out_chunks = row.chunks_exact_mut(8);
-            let mut col_pairs = columns.chunks_exact(2);
-            for (o, taps) in (&mut out_chunks).zip(&mut col_pairs) {
-                let (t0, t1) = (taps[0], taps[1]);
-                let (left0, left1) = ((t0 >> 9) as usize, (t1 >> 9) as usize);
-                let (k0, k1) = ((t0 & 0x1ff) as u16, (t1 & 0x1ff) as u16);
-                debug_assert!(left0 + 2 <= w && left1 + 2 <= w);
-                // SAFETY: `neighbours(w, nw)` clamps `left <= w - 2` with `w >= 2`, so both
-                // `[left * C .. (left + 2) * C]` pairs stay in `line`, and `o` has 8 `u16`s.
-                unsafe {
-                    let q0 = pair64::<C>(ptr.add(left0 * C));
-                    let q1 = pair64::<C>(ptr.add(left1 * C));
-                    let a = vmovl_u8(vreinterpret_u8_u64(vcreate_u64((q0 & 0xFFFF_FFFF) | ((q1 & 0xFFFF_FFFF) << 32))));
-                    let b = vmovl_u8(vreinterpret_u8_u64(vcreate_u64((q0 >> 32) | (q1 & 0xFFFF_FFFF_0000_0000))));
-                    let iv = vcombine_u16(vdup_n_u16(256 - k0), vdup_n_u16(256 - k1));
-                    let kv = vcombine_u16(vdup_n_u16(k0), vdup_n_u16(k1));
-                    vst1q_u16(o.as_mut_ptr(), vmlaq_u16(vmulq_u16(a, iv), b, kv));
-                }
-            }
-            if let (Some(&tap), o) = (col_pairs.remainder().first(), out_chunks.into_remainder()) {
-                let left = (tap >> 9) as usize;
-                let k = (tap & 0x1ff) as u16;
-                let inv = 256 - k;
-                debug_assert!(left + 2 <= w && o.len() >= 4);
-                // SAFETY: `left <= w - 2` with `w >= 2`, and `o` holds the remaining 4 `u16`s.
-                unsafe {
-                    let pair = vreinterpret_u8_u64(vcreate_u64(pair64::<C>(ptr.add(left * C))));
-                    let wide = vmovl_u8(pair);
-                    let res = vmla_n_u16(vmul_n_u16(vget_low_u16(wide), inv), vget_high_u16(wide), k);
-                    vst1_u16(o.as_mut_ptr(), res);
-                }
-            }
-        }
-        #[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
-        for (o, &tap) in row.chunks_exact_mut(4).zip(&columns) {
-            let left = (tap >> 9) as usize;
-            let k = (tap & 0x1ff) as u16;
-            let inv = 256 - k;
-            debug_assert!(left + 2 <= w);
-            // SAFETY: `neighbours(w, nw)` clamps `left <= w - 2` with `w >= 2`, so
-            // `[left * C .. (left + 2) * C]` (6 bytes for C=3, 8 bytes for C=4) stays within `line`.
-            unsafe {
-                let p = ptr.add(left * C);
-                if C == 3 {
-                    o[0] = *p as u16 * inv + *p.add(3) as u16 * k;
-                    o[1] = *p.add(1) as u16 * inv + *p.add(4) as u16 * k;
-                    o[2] = *p.add(2) as u16 * inv + *p.add(5) as u16 * k;
-                    o[3] = 255 * 256;
-                } else {
-                    for c in 0..4 {
-                        o[c] = *p.add(c) as u16 * inv + *p.add(c + 4) as u16 * k;
-                    }
-                }
-            }
-        }
-    };
+    let columns = Columns::<C>::new(w, nw);
+    let squeeze = |y: usize, row: &mut [u16]| columns.squeeze(&src[y * w * C..][..w * C], row);
     let (mut top, mut bottom) = (vec![0u16; nw * 4], vec![0u16; nw * 4]);
     let mut shown = None;
     let mut out = vec![0u8; nw * nh * 4];
