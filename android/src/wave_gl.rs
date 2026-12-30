@@ -234,18 +234,17 @@ struct Saved {
     texture: u32,
     active_texture: i32,
     vao: Option<u32>,
-    sampler: Option<u32>,
+    /// Ноль и там, где их нет: в GLES 2.
+    sampler: u32,
     attrib0: Option<Attrib0>,
     viewport: [i32; 4],
     scissor_box: [i32; 4],
-    clear_color: [f32; 4],
     color_mask: [bool; 4],
-    blend: bool,
-    scissor: bool,
-    depth: bool,
-    stencil: bool,
-    cull: bool,
+    switches: [bool; SWITCHES.len()],
 }
+
+/// Всё, что волне мешало бы рисовать.
+const SWITCHES: [u32; 5] = [glow::BLEND, glow::SCISSOR_TEST, glow::DEPTH_TEST, glow::STENCIL_TEST, glow::CULL_FACE];
 
 impl Wave {
     /// `eases`: проявить волну плавно, а не сразу.
@@ -459,12 +458,14 @@ impl Wave {
             return false;
         };
 
-        gl.disable(glow::BLEND);
-        gl.disable(glow::SCISSOR_TEST);
-        gl.disable(glow::DEPTH_TEST);
-        gl.disable(glow::STENCIL_TEST);
-        gl.disable(glow::CULL_FACE);
-        gl.color_mask(true, true, true, true);
+        for (cap, on) in SWITCHES.into_iter().zip(saved.switches) {
+            if on {
+                gl.disable(cap);
+            }
+        }
+        if saved.color_mask != [true; 4] {
+            gl.color_mask(true, true, true, true);
+        }
         if let Some(vao) = self.vao {
             gl.bind_vertex_array(Some(vao));
         }
@@ -506,15 +507,13 @@ impl Wave {
         gl.viewport(left, 0, w, h);
         gl.enable(glow::SCISSOR_TEST);
         gl.use_program(Some(self.blit));
-        gl.active_texture(glow::TEXTURE0);
-        if saved.sampler.is_some() {
+        if saved.sampler != 0 {
             gl.bind_sampler(0, None);
         }
         gl.bind_texture(glow::TEXTURE_2D, Some(target.tex));
-        gl.clear_color(0.0, 0.0, 0.0, 1.0);
         for &[x, y, width, height] in region {
             gl.scissor(x, y, width, height);
-            // Видеочип не читает из памяти то, что сейчас закрасят целиком.
+            // Видеочип не читает из памяти то, что сейчас закрасят целиком. Цвет поэтому любой.
             gl.clear(glow::COLOR_BUFFER_BIT);
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
         }
@@ -530,49 +529,45 @@ impl Wave {
         gl.get_parameter_i32_slice(glow::VIEWPORT, &mut viewport);
         let mut scissor_box = [0; 4];
         gl.get_parameter_i32_slice(glow::SCISSOR_BOX, &mut scissor_box);
-        let mut clear_color = [0.0; 4];
-        gl.get_parameter_f32_slice(glow::COLOR_CLEAR_VALUE, &mut clear_color);
         let color_mask = gl.get_parameter_bool_array(glow::COLOR_WRITEMASK);
         let es3 = self.vao.is_some();
         let active_texture = int(glow::ACTIVE_TEXTURE);
-        gl.active_texture(glow::TEXTURE0);
-        let saved = Saved {
+        // Волна рисует нулевой текстурой, прежнюю вернёт `restore`.
+        if active_texture as u32 != glow::TEXTURE0 {
+            gl.active_texture(glow::TEXTURE0);
+        }
+        Saved {
             program: int(glow::CURRENT_PROGRAM) as u32,
             array_buffer: int(glow::ARRAY_BUFFER_BINDING) as u32,
             framebuffer: int(glow::FRAMEBUFFER_BINDING) as u32,
             texture: int(glow::TEXTURE_BINDING_2D) as u32,
             active_texture,
             vao: es3.then(|| int(glow::VERTEX_ARRAY_BINDING) as u32),
-            sampler: es3.then(|| int(glow::SAMPLER_BINDING) as u32),
+            sampler: if es3 { int(glow::SAMPLER_BINDING) as u32 } else { 0 },
             attrib0: self.es2_attrib0.as_ref().map(|api| api.save()),
             viewport,
             scissor_box,
-            clear_color,
             color_mask,
-            blend: gl.is_enabled(glow::BLEND),
-            scissor: gl.is_enabled(glow::SCISSOR_TEST),
-            depth: gl.is_enabled(glow::DEPTH_TEST),
-            stencil: gl.is_enabled(glow::STENCIL_TEST),
-            cull: gl.is_enabled(glow::CULL_FACE),
-        };
-        gl.active_texture(active_texture as u32);
-        saved
+            switches: SWITCHES.map(|cap| gl.is_enabled(cap)),
+        }
     }
 
     unsafe fn restore(&self, s: &Saved) {
         let gl = &self.gl;
-        let flag = |cap, on: bool| if on { gl.enable(cap) } else { gl.disable(cap) };
-        flag(glow::BLEND, s.blend);
-        flag(glow::SCISSOR_TEST, s.scissor);
-        flag(glow::DEPTH_TEST, s.depth);
-        flag(glow::STENCIL_TEST, s.stencil);
-        flag(glow::CULL_FACE, s.cull);
-        gl.active_texture(glow::TEXTURE0);
-        gl.bind_texture(glow::TEXTURE_2D, native(s.texture as i32).map(glow::NativeTexture));
-        if let Some(sampler) = s.sampler {
-            gl.bind_sampler(0, native(sampler as i32).map(glow::NativeSampler));
+        for (cap, on) in SWITCHES.into_iter().zip(s.switches) {
+            if on {
+                gl.enable(cap);
+            } else if cap == glow::SCISSOR_TEST {
+                gl.disable(cap);
+            }
         }
-        gl.active_texture(s.active_texture as u32);
+        gl.bind_texture(glow::TEXTURE_2D, native(s.texture as i32).map(glow::NativeTexture));
+        if s.sampler != 0 {
+            gl.bind_sampler(0, native(s.sampler as i32).map(glow::NativeSampler));
+        }
+        if s.active_texture as u32 != glow::TEXTURE0 {
+            gl.active_texture(s.active_texture as u32);
+        }
         if let Some(vao) = s.vao {
             gl.bind_vertex_array(native(vao as i32).map(glow::NativeVertexArray));
         } else if let (Some(api), Some(a)) = (&self.es2_attrib0, &s.attrib0) {
@@ -585,10 +580,10 @@ impl Wave {
         gl.viewport(x, y, w, h);
         let [x, y, w, h] = s.scissor_box;
         gl.scissor(x, y, w, h);
-        let [r, g, b, a] = s.clear_color;
-        gl.clear_color(r, g, b, a);
-        let [r, g, b, a] = s.color_mask;
-        gl.color_mask(r, g, b, a);
+        if s.color_mask != [true; 4] {
+            let [r, g, b, a] = s.color_mask;
+            gl.color_mask(r, g, b, a);
+        }
     }
 }
 
