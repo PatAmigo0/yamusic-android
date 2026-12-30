@@ -29,6 +29,7 @@ mod pulse;
 #[allow(dead_code)]
 #[path = "../../../android/src/wave_audio.rs"]
 mod wave_audio;
+mod wave_layer;
 #[allow(dead_code)]
 #[path = "../../../android/src/wave_gl.rs"]
 mod wave_gl;

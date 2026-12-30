@@ -7,6 +7,7 @@
 use crate::mood::{self, Palette, WaveMood};
 use crate::pulse::{self, Beat};
 use crate::wave_audio::{step, AudioMeter};
+use crate::wave_layer::{self, Layer};
 use glow::HasContext;
 use i_slint_renderer_skia::Underlay;
 use slint::ComponentHandle;
@@ -226,6 +227,8 @@ pub struct Wave {
     audio: AudioMeter,
     /// Прежний GL-контекст потерян без `RenderingTeardown`: удалять объекты в новом контексте нельзя.
     abandoned: bool,
+    /// Свой слой под окном. Пока его нет, волна рисуется в самом окне.
+    layer: Option<Layer>,
 }
 
 /// Состояние GL, которое Skia держит у себя в кэше: после волны его надо вернуть как было.
@@ -339,6 +342,7 @@ impl Wave {
             mood: None,
             audio: AudioMeter::default(),
             abandoned: false,
+            layer: None,
         })
     }
 
@@ -398,23 +402,7 @@ impl Wave {
             return false;
         }
         self.place = place;
-        let dt = if moves {
-            self.last_tick.replace(now).map_or(0.0, |last| now.duration_since(last).as_secs_f32().min(0.1))
-        } else {
-            0.0
-        };
-        let audio = self.audio.sample(playing && moves, dt);
-        if moves && dt > 0.0 {
-            let speed = if playing {
-                let energy = self.mood.map_or(0.5, |m| m.energy);
-                BASE_PLAY_SPEED + ENERGY_SPEED * energy + AUDIO_SPEED * self.audio.flow()
-            } else {
-                IDLE_MOTION_SPEED
-            };
-            self.speed += (speed - self.speed) * step(dt, SPEED_EASE);
-            self.scene.time.set(self.scene.time.get() + dt * self.speed);
-        }
-
+        let audio = self.advance(moves, playing, now);
         let saved = self.save();
         let gl = &self.gl;
         // Со сдвигом кадр волны шире экрана, чтобы его центр встал куда надо, а края не обрезались.
@@ -452,45 +440,10 @@ impl Wave {
             return false;
         };
 
-        for (cap, on) in SWITCHES.into_iter().zip(saved.switches) {
-            if on {
-                gl.disable(cap);
-            }
-        }
-        if saved.color_mask != [true; 4] {
-            gl.color_mask(true, true, true, true);
-        }
-        if let Some(vao) = self.vao {
-            gl.bind_vertex_array(Some(vao));
-        }
-        gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.quad));
-        gl.enable_vertex_attrib_array(0);
-        gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 0, 0);
-
+        self.prepare(&saved);
         // Волна в маленькую текстуру: при неподвижной картинке пересчёт шейдера не нужен.
         if self.dirty || moves || animating {
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.fbo));
-            gl.viewport(0, 0, tw, th);
-            if !self.dirty && !animating {
-                // Ниже пятна всё осталось прежним.
-                let moving = (th as f32 * bottom()).ceil() as i32;
-                gl.enable(glow::SCISSOR_TEST);
-                gl.scissor(0, th - moving, tw, moving);
-            }
-            gl.use_program(Some(self.wave));
-            let u = &self.u;
-            gl.uniform_1_f32(u.time.as_ref(), self.scene.time.get());
-            gl.uniform_1_f32(u.alpha.as_ref(), self.alpha.get(now));
-            gl.uniform_1_f32(u.blobs_alpha.as_ref(), self.blobs.get(now));
-            gl.uniform_2_f32(u.size.as_ref(), tw as f32, th as f32);
-            gl.uniform_1_f32_slice(u.audio.as_ref(), &audio);
-            let palette = self.palette(now);
-            let mut colors = [0.0f32; 18];
-            for (i, c) in palette.iter().enumerate() {
-                colors[i * 3..i * 3 + 3].copy_from_slice(c);
-            }
-            gl.uniform_3_f32_slice(u.color.as_ref(), &colors);
-            gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+            self.paint(target.fbo, tw, th, !self.dirty && !animating, &audio, now);
             // Если переход ещё идёт, пересчитать ещё раз после его завершения до точного t = 1.0.
             self.dirty = animating;
         }
@@ -513,6 +466,107 @@ impl Wave {
 
         self.restore(&saved);
         self.dirty || animating
+    }
+
+    /// Время, громкость и скорость к этому кадру. Возвращает полосы для шейдера.
+    fn advance(&mut self, moves: bool, playing: bool, now: Instant) -> [f32; 3] {
+        let dt = if moves {
+            self.last_tick.replace(now).map_or(0.0, |last| now.duration_since(last).as_secs_f32().min(0.1))
+        } else {
+            0.0
+        };
+        let audio = self.audio.sample(playing && moves, dt);
+        if moves && dt > 0.0 {
+            let speed = if playing {
+                let energy = self.mood.map_or(0.5, |m| m.energy);
+                BASE_PLAY_SPEED + ENERGY_SPEED * energy + AUDIO_SPEED * self.audio.flow()
+            } else {
+                IDLE_MOTION_SPEED
+            };
+            self.speed += (speed - self.speed) * step(dt, SPEED_EASE);
+            self.scene.time.set(self.scene.time.get() + dt * self.speed);
+        }
+        audio
+    }
+
+    /// Состояние GL, в котором рисует волна.
+    unsafe fn prepare(&self, saved: &Saved) {
+        let gl = &self.gl;
+        for (cap, on) in SWITCHES.into_iter().zip(saved.switches) {
+            if on {
+                gl.disable(cap);
+            }
+        }
+        if saved.color_mask != [true; 4] {
+            gl.color_mask(true, true, true, true);
+        }
+        if let Some(vao) = self.vao {
+            gl.bind_vertex_array(Some(vao));
+        }
+        gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.quad));
+        gl.enable_vertex_attrib_array(0);
+        gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 0, 0);
+    }
+
+    /// Шейдер волны в картинку `tw` на `th`; `only_moving`: низ в ней уже есть и не меняется.
+    unsafe fn paint(&self, fbo: glow::Framebuffer, tw: i32, th: i32, only_moving: bool, audio: &[f32; 3], now: Instant) {
+        let gl = &self.gl;
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+        gl.viewport(0, 0, tw, th);
+        if only_moving {
+            let moving = (th as f32 * bottom()).ceil() as i32;
+            gl.enable(glow::SCISSOR_TEST);
+            gl.scissor(0, th - moving, tw, moving);
+        }
+        gl.use_program(Some(self.wave));
+        let u = &self.u;
+        gl.uniform_1_f32(u.time.as_ref(), self.scene.time.get());
+        gl.uniform_1_f32(u.alpha.as_ref(), self.alpha.get(now));
+        gl.uniform_1_f32(u.blobs_alpha.as_ref(), self.blobs.get(now));
+        gl.uniform_2_f32(u.size.as_ref(), tw as f32, th as f32);
+        gl.uniform_1_f32_slice(u.audio.as_ref(), audio);
+        let palette = self.palette(now);
+        let mut colors = [0.0f32; 18];
+        for (i, c) in palette.iter().enumerate() {
+            colors[i * 3..i * 3 + 3].copy_from_slice(c);
+        }
+        gl.uniform_3_f32_slice(u.color.as_ref(), &colors);
+        gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+    }
+
+    /// Кадр волны на её собственном слое. Возвращает, нужен ли следующий сразу; `None`: слой не
+    /// получился.
+    ///
+    /// # Safety
+    /// Зовётся из потока окна. Контекст GL между кадрами остаётся текущим, это проверяется.
+    unsafe fn draw_layer(&mut self, place: (u32, u32, i32), moves: bool, playing: bool, now: Instant) -> Option<bool> {
+        let (width, height, shift) = place;
+        let (w, h) = (width as i32 + 2 * shift.abs(), height as i32);
+        let (tw, th) = ((w / DOWNSCALE).max(1), (h / DOWNSCALE).max(1));
+        if self.layer.as_ref().is_none_or(|l| l.size() != (tw, th)) {
+            if let Some(old) = self.layer.take() {
+                old.destroy(Some(&self.gl));
+            }
+            self.layer = Some(Layer::new(&self.gl, tw, th)?);
+        }
+        if !self.layer.as_ref()?.is_current() {
+            return Some(true);
+        }
+        let animating = self.animating(now);
+        if self.dirty || animating {
+            self.layer.as_mut()?.repaint_whole();
+        }
+        self.place = place;
+        let Some(buffer) = self.layer.as_ref()?.free_buffer() else { return Some(true) };
+        let audio = self.advance(moves, playing, now);
+        let (fbo, is_whole) = self.layer.as_ref()?.target(buffer);
+        let saved = self.save();
+        self.prepare(&saved);
+        self.paint(fbo, tw, th, is_whole, &audio, now);
+        self.restore(&saved);
+        self.dirty = animating;
+        self.layer.as_mut()?.show(&self.gl, buffer, shift.min(0) * 2, w, h);
+        Some(animating)
     }
 
     unsafe fn save(&self) -> Saved {
@@ -582,6 +636,10 @@ impl Wave {
 
 impl Drop for Wave {
     fn drop(&mut self) {
+        if let Some(layer) = self.layer.take() {
+            // SAFETY: контекст текущий, если он не потерян.
+            unsafe { layer.destroy((!self.abandoned).then_some(&self.gl)) };
+        }
         if self.abandoned {
             return;
         }
@@ -701,6 +759,11 @@ struct Motion {
     want_tap: Cell<bool>,
     /// Создан ли сейчас живой OpenGL-объект `Wave`.
     gl_ready: Cell<bool>,
+    /// Волна живёт на своём слое.
+    on_layer: Cell<bool>,
+    /// На своём слое: раз в сколько движется, ноль значит с каждым обновлением экрана.
+    every: Cell<Option<std::time::Duration>>,
+    is_scheduled: Cell<bool>,
     /// Параметры окна, время и флаг перехода, уже снятые в `underlay_query` в этом же кадре.
     frame: Cell<Option<((u32, u32, i32), Instant, bool)>>,
 }
@@ -716,7 +779,10 @@ impl Motion {
         self.due.set(setting != 0);
         self.want_tap.set(setting > 0);
         self.sync_tap();
-        pulse::every(Beat::Wave, pulse::pace(setting));
+        let pace = pulse::pace(setting);
+        let on_layer = self.on_layer.get();
+        self.every.set(pace.or((setting == 3).then_some(std::time::Duration::ZERO)).filter(|_| on_layer));
+        pulse::every(Beat::Wave, pace.filter(|_| !on_layer));
         ui.window().request_redraw();
     }
 
@@ -779,14 +845,93 @@ fn teardown_wave(wave: &RefCell<Option<Wave>>, motion: &Motion) {
     *wave.borrow_mut() = None;
 }
 
+/// Рисует волну на своём слое, не трогая окна.
+#[derive(Clone)]
+struct Conductor {
+    ui: slint::Weak<crate::App>,
+    wave: Rc<RefCell<Option<Wave>>>,
+    motion: Rc<Motion>,
+}
+
+impl Conductor {
+    /// Следующий кадр не раньше чем через `wait`. Уже назначенный остаётся.
+    fn schedule(&self, wait: std::time::Duration) {
+        if self.motion.is_scheduled.replace(true) {
+            return;
+        }
+        let me = self.clone();
+        wave_layer::on_refresh(wait, move || {
+            me.motion.is_scheduled.set(false);
+            me.tick();
+        });
+    }
+
+    fn tick(&self) {
+        let Some(ui) = self.ui.upgrade().filter(|ui| ui.get_wave_visible()) else { return };
+        let every = self.motion.every.get();
+        let drawn = self.wave.borrow_mut().as_mut().map(|w| {
+            // SAFETY: мы в потоке окна.
+            unsafe { w.draw_layer(place(&ui), every.is_some(), self.motion.playing(), Instant::now()) }
+        });
+        match drawn {
+            // Окно ещё не готово: позовут, когда появится.
+            None => {}
+            Some(None) => self.give_up(&ui),
+            Some(Some(true)) => self.schedule(std::time::Duration::ZERO),
+            Some(Some(false)) => {
+                let Some(every) = every else { return };
+                if !every.is_zero() {
+                    wave_layer::moved(&ui, 1.0 / every.as_secs_f32());
+                }
+                // Чуть раньше срока: ближайшее обновление экрана и будет нужным.
+                self.schedule(every.saturating_sub(std::time::Duration::from_millis(5)));
+            }
+        }
+    }
+
+    /// Слоя не будет: волна рисуется в окне, как на старых Android.
+    fn give_up(&self, ui: &crate::App) {
+        log("волна: отдельный слой не получился");
+        self.motion.on_layer.set(false);
+        self.motion.set(ui, ui.get_wave_pace());
+    }
+
+    /// Окно рисует свой кадр: волну могли открыть, закрыть, сдвинуть или перекрасить.
+    fn window_draws(&self, ui: &crate::App) {
+        let visible = ui.get_wave_visible();
+        let mut slot = self.wave.borrow_mut();
+        let Some(w) = slot.as_mut() else { return };
+        if !visible {
+            if let Some(layer) = &mut w.layer {
+                layer.hide();
+            }
+            return;
+        }
+        let is_shown = w.layer.as_ref().is_some_and(Layer::is_shown);
+        let is_stale = w.dirty || w.place != place(ui);
+        drop(slot);
+        if !is_shown {
+            // Слой должен успеть к этому же кадру, иначе под интерфейсом мелькнёт чернота.
+            self.tick();
+        } else if is_stale {
+            self.schedule(std::time::Duration::ZERO);
+        }
+    }
+}
+
 /// Волна рисуется под интерфейсом перед каждым кадром, пока её видно.
 pub fn install_wave(ui: &crate::App, scene: Rc<Scene>, wave: Rc<RefCell<Option<Wave>>>) {
     let motion = Rc::<Motion>::default();
+    motion.on_layer.set(wave_layer::is_possible());
     motion.set(ui, ui.get_wave_pace());
-    let (weak, moves) = (ui.as_weak(), motion.clone());
+    let conductor = Conductor { ui: ui.as_weak(), wave: wave.clone(), motion: motion.clone() };
+    let (weak, moves, leads) = (ui.as_weak(), motion.clone(), conductor.clone());
     ui.on_wave_pace_changed(move |setting| {
         if let Some(ui) = weak.upgrade() {
             moves.set(&ui, setting);
+            if moves.every.get().is_some() {
+                leads.schedule(std::time::Duration::ZERO);
+            }
         }
     });
     let (weak, moves) = (ui.as_weak(), motion.clone());
@@ -799,6 +944,15 @@ pub fn install_wave(ui: &crate::App, scene: Rc<Scene>, wave: Rc<RefCell<Option<W
 
     let (shown, below, moves) = (ui.as_weak(), wave.clone(), motion.clone());
     i_slint_renderer_skia::set_underlay_query(move || {
+        if conductor.motion.on_layer.get() {
+            if let Some(ui) = shown.upgrade() {
+                conductor.window_draws(&ui);
+            }
+            // Под интерфейсом ничего нет: окно там прозрачное.
+            if conductor.motion.on_layer.get() {
+                return Underlay::None;
+            }
+        }
         let Some(ui) = shown.upgrade().filter(|ui| ui.get_wave_visible()) else {
             moves.frame.set(None);
             return Underlay::None;

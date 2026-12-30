@@ -22,6 +22,7 @@ mod sys;
 mod vector;
 mod wave_audio;
 mod wave_gl;
+mod wave_layer;
 
 use branding::*;
 use covers::Images;
@@ -111,6 +112,7 @@ fn android_main(app: slint::android::AndroidApp) {
     allocator::keep_nothing_big();
     sys::init(&app);
     rate::init(&app);
+    wave_layer::prepare();
     config::init(config::resolve_app_dir(&sys::config_base()), sys::cache_base().join("yamusic-rs"), Secrets::noop());
     // cpal на Android сам берёт 44,1 кГц. Пока выход не на частоте микшера, sinc не запускается,
     // а систему слышно: она пересчитывает поток быстрым ресемплером.

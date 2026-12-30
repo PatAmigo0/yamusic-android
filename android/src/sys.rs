@@ -16,11 +16,13 @@ struct Phone {
 }
 
 static PHONE: OnceLock<Phone> = OnceLock::new();
+static APP: OnceLock<AndroidApp> = OnceLock::new();
 static FILES: OnceLock<PathBuf> = OnceLock::new();
 static SCALE: OnceLock<f32> = OnceLock::new();
 
 /// Звать, пока окно живо: сразу в начале `android_main`.
 pub fn init(app: &AndroidApp) {
+    let _ = APP.set(app.clone());
     if let Some(files) = app.internal_data_path() {
         let _ = FILES.set(files);
     }
@@ -37,6 +39,20 @@ pub fn init(app: &AndroidApp) {
         Ok(phone) => drop(PHONE.set(phone)),
         Err(e) => yamusic_core::config::log(format!("Java недоступна: {e}")),
     }
+}
+
+/// Окно приложения, пока оно есть.
+pub fn window() -> Option<slint::android::android_activity::ndk::native_window::NativeWindow> {
+    APP.get()?.native_window()
+}
+
+/// Сделать окно прозрачным там, где интерфейс ничего не рисует.
+pub fn let_layers_through() {
+    let _ = with_env(|env, activity| {
+        let class = app_class(env, activity, "io.github.spolzermod.yamusicrs.WindowAlpha")?;
+        env.call_static_method(class, "allow", "(Landroid/app/Activity;)V", &[JValue::Object(activity)])?;
+        Ok(())
+    });
 }
 
 /// Пикселей экрана в одном dp при запуске, как их считает Slint.
