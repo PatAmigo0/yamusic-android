@@ -149,8 +149,8 @@ impl Tween {
         self.from = self.get(now);
         self.to = to;
         self.start = now;
-        self.ms = ms.max(1.0);
-        self.end = now + std::time::Duration::from_secs_f32(self.ms / 1000.0);
+        self.ms = ms;
+        self.end = now + std::time::Duration::from_secs_f32(ms / 1000.0);
     }
 
     fn get(&self, now: Instant) -> f32 {
@@ -161,6 +161,11 @@ impl Tween {
         let eased = ((t + 1.0) * std::f32::consts::PI).cos() / 2.0 + 0.5;
         self.from + (self.to - self.from) * eased
     }
+}
+
+/// Без плавности переход кончается, не начавшись: каждый его кадр рисуется целиком.
+fn eased(ms: f32, eases: bool) -> f32 {
+    if eases { ms } else { 0.0 }
 }
 
 struct Target {
@@ -311,9 +316,11 @@ struct Saved {
 }
 
 impl Wave {
+    /// `eases`: проявить волну плавно, а не сразу.
+    ///
     /// # Safety
     /// `gl` должен быть контекстом, который сейчас текущий в этом потоке.
-    unsafe fn new(gl: glow::Context, scene: Rc<Scene>, es2_attrib0: Option<Es2Attrib0>) -> Result<Wave, String> {
+    unsafe fn new(gl: glow::Context, scene: Rc<Scene>, es2_attrib0: Option<Es2Attrib0>, eases: bool) -> Result<Wave, String> {
         let es3 = gl.version().major >= 3;
         if !es3 && es2_attrib0.is_none() {
             return Err("волна: OpenGL ES 2 без glGetVertexAttrib*".into());
@@ -377,9 +384,9 @@ impl Wave {
         let now = Instant::now();
         let palette = mood::palette(None);
         let mut alpha = Tween::new(0.01, now);
-        alpha.go(1.0, 220.0, now);
+        alpha.go(1.0, eased(220.0, eases), now);
         let mut blobs = Tween::new(0.01, now);
-        blobs.go(1.0, 320.0, now);
+        blobs.go(1.0, eased(320.0, eases), now);
         Ok(Wave {
             gl,
             wave,
@@ -406,8 +413,8 @@ impl Wave {
         })
     }
 
-    /// Сменился трек: цвета плавно переходят к новым. Вернёт true, если надо перерисовать.
-    pub fn set_mood(&mut self, mood: Option<WaveMood>) -> bool {
+    /// Сменился трек: цвета переходят к новым, при `eases` плавно. Вернёт true, если надо перерисовать.
+    pub fn set_mood(&mut self, mood: Option<WaveMood>, eases: bool) -> bool {
         if mood == self.mood {
             return false;
         }
@@ -415,7 +422,7 @@ impl Wave {
         self.from = self.palette(now);
         self.to = mood::palette(mood);
         self.mix = Tween::new(0.0, now);
-        self.mix.go(1.0, TRANSITION_MS, now);
+        self.mix.go(1.0, eased(TRANSITION_MS, eases), now);
         self.mood = mood;
         self.dirty = true;
         true
@@ -693,31 +700,37 @@ fn random_start() -> f32 {
 unsafe fn program(gl: &glow::Context, vertex: &str, fragment: &str) -> Result<glow::Program, String> {
     let p = gl.create_program()?;
     let mut shaders = Vec::new();
-    for (kind, src) in [(glow::VERTEX_SHADER, vertex), (glow::FRAGMENT_SHADER, fragment)] {
+    let built = build_program(gl, p, [(glow::VERTEX_SHADER, vertex), (glow::FRAGMENT_SHADER, fragment)], &mut shaders);
+    for s in shaders {
+        if built.is_ok() {
+            gl.detach_shader(p, s);
+        }
+        gl.delete_shader(s);
+    }
+    if built.is_err() {
+        gl.delete_program(p);
+    }
+    built.map(|()| p)
+}
+
+/// Собрать `p`. Созданные шейдеры остаются в `shaders` и при ошибке: удаляет их вызвавший.
+unsafe fn build_program(gl: &glow::Context, p: glow::Program, sources: [(u32, &str); 2], shaders: &mut Vec<glow::Shader>) -> Result<(), String> {
+    for (kind, src) in sources {
         let s = gl.create_shader(kind)?;
+        shaders.push(s);
         gl.shader_source(s, src);
         gl.compile_shader(s);
         if !gl.get_shader_compile_status(s) {
-            let log = gl.get_shader_info_log(s);
-            gl.delete_shader(s);
-            gl.delete_program(p);
-            return Err(format!("шейдер не собрался: {log}"));
+            return Err(format!("шейдер не собрался: {}", gl.get_shader_info_log(s)));
         }
         gl.attach_shader(p, s);
-        shaders.push(s);
     }
     gl.bind_attrib_location(p, 0, "a_position");
     gl.link_program(p);
-    for s in shaders {
-        gl.detach_shader(p, s);
-        gl.delete_shader(s);
-    }
     if !gl.get_program_link_status(p) {
-        let log = gl.get_program_info_log(p);
-        gl.delete_program(p);
-        return Err(format!("шейдер не слинковался: {log}"));
+        return Err(format!("шейдер не слинковался: {}", gl.get_program_info_log(p)));
     }
-    Ok(p)
+    Ok(())
 }
 
 unsafe fn make_target(gl: &glow::Context, width: i32, height: i32) -> Result<Target, String> {
@@ -826,7 +839,8 @@ fn setup_wave(
     // SAFETY: Slint вызывает колбэк с текущим контекстом GL своего окна.
     let gl = unsafe { glow::Context::from_loader_function_cstr(|name| get_proc_address(name)) };
     let es2_attrib0 = (gl.version().major < 3).then(|| unsafe { Es2Attrib0::load(|name| get_proc_address(name)) }).flatten();
-    match unsafe { Wave::new(gl, scene.clone(), es2_attrib0) } {
+    let eases = weak.upgrade().is_some_and(|ui| ui.get_wave_eases());
+    match unsafe { Wave::new(gl, scene.clone(), es2_attrib0, eases) } {
         Ok(w) => {
             *wave.borrow_mut() = Some(w);
             motion.gl_ready.set(true);
@@ -916,6 +930,19 @@ pub fn install_wave(ui: &crate::App, scene: Rc<Scene>, wave: Rc<RefCell<Option<W
         motion.sync_tap();
         log(format!("волна: {e:?}"));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn without_easing_a_transition_asks_for_no_frames() {
+    let now = Instant::now();
+    let mut mix = Tween::new(0.0, now);
+    mix.go(1.0, eased(TRANSITION_MS, false), now);
+    assert!(mix.done(now) && mix.get(now) == 1.0);
+    let mut mix = Tween::new(0.0, now);
+    mix.go(1.0, eased(TRANSITION_MS, true), now);
+    let later = |ms| now + std::time::Duration::from_millis(ms);
+    assert!(!mix.done(later(999)) && mix.done(later(1000)) && mix.get(now) == 0.0);
 }
 
 #[cfg(test)]

@@ -119,6 +119,14 @@ impl PageData {
         }
     }
 
+    /// Лайк, который поставили здесь, новее того, что знает страница.
+    pub(super) fn mark_liked(self: &mut Rc<Self>, liked: Option<bool>) {
+        let Some(liked) = liked else { return };
+        if self.head.first().is_some_and(|h| h.liked != liked) {
+            Rc::make_mut(self).head[0].liked = liked;
+        }
+    }
+
     /// Перенести на свежую страницу то, что на прежней выбрали руками: вкладки, сортировку.
     pub(super) fn keep_choices(&mut self, old: &PageData) {
         if old.tab < self.tabs.len() {
@@ -199,6 +207,19 @@ fn a_tapped_card_becomes_the_head_of_its_page() {
     assert_eq!((page.head[0].kind, page.head[0].image.as_deref(), page.overlay), (ALBUM_HEAD, Some("u/%%"), true));
     assert!(page.unsure, "шапка не сойдёт за целую страницу");
     assert!(preview(&Key::Likes, &card).is_none() && preview(&Key::Album("5".into()), &LCard::default()).is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn a_like_still_on_its_way_shows_on_the_card_head() {
+    let card = LCard { title: "Альбом".into(), ..Default::default() };
+    let mut page = Rc::new(preview(&Key::Album("5".into()), &card).unwrap());
+    let same = page.clone();
+    page.mark_liked(None);
+    page.mark_liked(Some(false));
+    assert!(Rc::ptr_eq(&page, &same), "без перемены страницу не копируем");
+    page.mark_liked(Some(true));
+    assert!(page.head[0].liked && !same.head[0].liked);
 }
 
 #[cfg(test)]

@@ -149,6 +149,10 @@ pub(super) fn start_login(ui: &App, player: Player) {
                 auth::Poll::SlowDown => interval += auth::SLOWER,
                 auth::Poll::Failed(e) => return set(String::new(), e),
                 auth::Poll::Done(token) => {
+                    // Пока ждали ответ, вход могли начать заново.
+                    if !session.is_current() {
+                        return;
+                    }
                     Config::update(|c| {
                         c.token = Some(token.access.clone());
                         c.refresh_token = token.refresh;

@@ -212,6 +212,8 @@ export component App inherits EdgeSwipeGuard {
         }
     }
     out property <bool> wave-visible: !root.logged-in || (!root.on-page && !root.player-covers);
+    // Цвета и яркость волны меняются плавно, только пока это видно и украшениям можно двигаться.
+    out property <bool> wave-eases: root.wave-visible && root.pace > 0;
     // Экран светлый и непрозрачный: страница или профиль, открытый прямо с волны.
     property <bool> on-page: Pages.shown || Prof.screen > 0;
     out property <bool> player-open: player.open;

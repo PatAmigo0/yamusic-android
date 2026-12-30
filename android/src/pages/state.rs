@@ -110,6 +110,17 @@ pub(super) fn wait_uid(player: &Player) -> String {
     }
 }
 
+/// Нажатие, которое ждало треки страницы `id`. Пока до него дошла очередь, могли уйти назад: блок с
+/// тем же номером на другой странице включил бы чужую музыку.
+fn act_later(id: u64, pending: Option<(usize, i32)>) {
+    let Some((block, button)) = pending else { return };
+    let _ = slint::invoke_from_event_loop(move || {
+        if with(|s| s.top().is_some_and(|e| e.id == id)) == Some(true) {
+            action(block, button);
+        }
+    });
+}
+
 impl St {
     /// Экраны профиля лежат поверх страниц: новая страница осталась бы под ними.
     pub(super) fn leave_profile(&self) {
@@ -241,9 +252,6 @@ impl St {
         if let Some(old) = &e.data {
             saved.keep_choices(old);
         }
-        if let (Some(liked), Some(head)) = (e.liked, saved.head.first_mut()) {
-            head.liked = liked;
-        }
         // Свежая уже не пришла или оказалась неполной: иначе здесь была бы она.
         e.is_preview = false;
         // Запрос уже не удался или был неполным: обновить, когда вернётся сеть.
@@ -252,6 +260,7 @@ impl St {
         let has_tracks = !saved.tracks().is_empty();
         let pending = has_tracks.then(|| e.pending_action.take()).flatten();
         let mut saved = Rc::new(saved);
+        saved.mark_liked(e.liked);
         saved.mark_artist();
         let old = e.data.replace(saved);
         let is_top = self.stack.last().is_some_and(|e| e.id == id);
@@ -260,9 +269,7 @@ impl St {
                 Some(old) => self.refresh(&old),
                 None => self.show(),
             }
-            if let Some((b, n)) = pending {
-                let _ = slint::invoke_from_event_loop(move || action(b, n));
-            }
+            act_later(id, pending);
         }
     }
 
@@ -293,11 +300,9 @@ impl St {
             if let Some(old) = &e.data {
                 saved.keep_choices(old);
             }
-            if let (Some(liked), Some(head)) = (e.liked, saved.head.first_mut()) {
-                head.liked = liked;
-            }
             (e.is_preview, e.outdated) = (false, true);
             let mut saved = Rc::new(saved);
+            saved.mark_liked(e.liked);
             saved.mark_artist();
             let old = e.data.replace(saved);
             if let Some(old) = old.filter(|_| is_top) {
@@ -317,10 +322,8 @@ impl St {
                         e.scroll = scroll;
                     }
                 }
-                if let (Some(liked), Some(head)) = (e.liked, d.head.first_mut()) {
-                    head.liked = liked;
-                }
                 let mut d = Rc::new(d);
+                d.mark_liked(e.liked);
                 d.mark_artist();
                 self.cache.insert(key, d.clone(), id.max(e.edited));
                 e.error.clear();
@@ -330,25 +333,19 @@ impl St {
                 if e.data.as_ref() == Some(&d) {
                     if is_top {
                         self.reload_images();
-                        if let Some((b, n)) = pending {
-                            let _ = slint::invoke_from_event_loop(move || action(b, n));
-                        }
+                        act_later(id, pending);
                     }
                     return;
                 }
                 let old = e.data.replace(d);
                 if let Some(old) = old.filter(|_| is_top) {
                     self.refresh(&old);
-                    if let Some((b, n)) = pending {
-                        let _ = slint::invoke_from_event_loop(move || action(b, n));
-                    }
+                    act_later(id, pending);
                     return;
                 }
                 if is_top {
                     self.show();
-                    if let Some((b, n)) = pending {
-                        let _ = slint::invoke_from_event_loop(move || action(b, n));
-                    }
+                    act_later(id, pending);
                 }
                 return;
             }
@@ -428,6 +425,7 @@ impl St {
         let pages = ui.global::<Pages>();
         let Some(e) = self.stack.last_mut() else { return hide(&ui) };
         if let Some(d) = e.data.as_mut() {
+            d.mark_liked(e.liked);
             d.mark_artist();
         }
         let icons = ui.global::<Icons>();

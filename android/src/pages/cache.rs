@@ -20,8 +20,8 @@ struct Kept {
 #[derive(Default)]
 pub(super) struct Cache {
     pages: Vec<Kept>,
-    /// Последняя правка страницы, которая ещё не пришла целиком: ответ на прежний запрос о ней не знает.
-    ahead: Option<(Key, u64)>,
+    /// Последние правки страниц, которых здесь ещё нет: ответы на прежние запросы о них не знают.
+    ahead: HashMap<Key, u64>,
 }
 
 impl Cache {
@@ -33,7 +33,7 @@ impl Cache {
     }
 
     pub(super) fn insert(&mut self, key: Key, data: Rc<PageData>, rev: u64) {
-        let is_late = self.ahead.as_ref().is_some_and(|(edited, at)| *edited == key && *at > rev);
+        let is_late = self.ahead.get(&key).is_some_and(|&edited| edited > rev);
         if is_late || self.pages.iter().any(|k| k.key == key && (k.rev > rev || data.unsure)) {
             return;
         }
@@ -42,6 +42,8 @@ impl Cache {
     }
 
     fn put(&mut self, page: Kept) {
+        // Дальше опоздавших отсеивает номер самой страницы.
+        self.ahead.remove(&page.key);
         self.pages.retain(|k| k.key != page.key);
         if self.pages.len() >= PAGES {
             self.pages.remove(0);
@@ -57,7 +59,8 @@ impl Cache {
 
     /// Правка страницы, которой здесь ещё нет.
     pub(super) fn edited_ahead(&mut self, key: Key, rev: u64) {
-        self.ahead = Some((key, rev));
+        let edited = self.ahead.entry(key).or_default();
+        *edited = rev.max(*edited);
     }
 
     pub(super) fn contains(&self, key: &Key) -> bool {
@@ -113,6 +116,19 @@ mod tests {
         assert!(!cache.contains(&key), "страницу спросят заново");
         cache.insert(key.clone(), page(true, false), 6);
         assert!(cache.is_fresh(&key));
+    }
+
+    #[test]
+    fn likes_on_two_pages_on_their_way_are_both_kept() {
+        let mut cache = Cache::default();
+        let [first, second] = ["1", "2"].map(|id| Key::Album(id.into()));
+        cache.edited_ahead(first.clone(), 5);
+        cache.edited_ahead(second.clone(), 7);
+        cache.insert(first.clone(), page(false, false), 3);
+        cache.insert(second.clone(), page(false, false), 6);
+        assert!(!cache.contains(&first) && !cache.contains(&second), "страницы спросят заново");
+        cache.insert(first.clone(), page(true, false), 8);
+        assert!(cache.is_fresh(&first) && cache.ahead.len() == 1);
     }
 
     #[test]

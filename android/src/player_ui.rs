@@ -133,7 +133,7 @@ pub(super) fn bind_player(ui: &App, player: &Player, sleep: &Rc<RefCell<SleepTim
     now.on_set_quality(move |i| {
         let q = [3, 0, 1, 2][i.clamp(0, 3) as usize];
         api::QUALITY.store(q, std::sync::atomic::Ordering::Relaxed);
-        Config::update(|c| c.quality = q);
+        crate::profile::save_config_async(move |c| c.quality = q);
         if let Some(ui) = weak.upgrade() {
             ui.global::<Now>().set_quality(i);
         }
@@ -307,7 +307,7 @@ pub(super) fn sync(ui: &App, player: &Player, s: &Shared, wave: &Rc<RefCell<Opti
         set_queue(ui, &s.upcoming);
         *queue.borrow_mut() = s.upcoming.clone();
     }
-    if wave.borrow_mut().as_mut().is_some_and(|w| w.set_mood(crate::mood::WaveMood::from_track(s.track.as_ref()))) {
+    if wave.borrow_mut().as_mut().is_some_and(|w| w.set_mood(crate::mood::WaveMood::from_track(s.track.as_ref()), ui.get_wave_eases())) {
         ui.window().request_redraw();
     }
 }
