@@ -11,7 +11,8 @@ pub fn set_uid(uid: &str) {
         s.uid = uid.to_string();
         if s.last_uid != uid {
             s.last_uid = uid.to_string();
-            Config::update(|c| c.uid = uid.to_string());
+            let uid = uid.to_string();
+            crate::profile::save_config_async(move |c| c.uid = uid);
         }
         load_playlists(s);
         load_marks(s.api.clone(), uid.to_string());

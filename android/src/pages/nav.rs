@@ -11,20 +11,18 @@ pub fn clear() {
 pub fn trim(keep: usize) {
     with(|s| {
         s.cache.trim(keep);
+        // Предзагруженные копии уже лежат на диске: в фоне и при нехватке памяти их не держим.
+        s.saved.clear();
+        s.saved.shrink_to_fit();
         let len = s.stack.len();
-        let drop_until = if keep == 0 {
-            s.saved.clear();
-            s.saved.shrink_to_fit();
-            len.saturating_sub(1)
-        } else {
-            len.saturating_sub(keep)
-        };
+        let drop_until = if keep == 0 { len.saturating_sub(1) } else { len.saturating_sub(keep) };
         for (i, e) in s.stack.iter_mut().enumerate() {
-            if i + 1 < len {
+            if keep == 0 || i + 1 < len {
                 e.saved = None;
             }
             if i < drop_until {
                 e.data = None;
+                e.found.clear();
                 e.is_preview = false;
                 e.is_live = false;
                 e.outdated = false;

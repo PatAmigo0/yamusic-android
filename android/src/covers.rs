@@ -123,7 +123,8 @@ struct Inner {
     cache: HashMap<String, Entry>,
     bytes: usize,
     tick: u64,
-    waiting: HashMap<String, Vec<Waiter>>,
+    /// Ожидающие по ключу хранят свой `Ask`, чтобы `cancel_track` не снимал чужие карточки страниц.
+    waiting: HashMap<String, Vec<(Ask, Waiter)>>,
     /// Текстуру этих потеряли, пиксели делаются заново.
     remade: HashMap<u64, Image>,
 }
@@ -235,7 +236,7 @@ impl Images {
             return;
         }
         let first = !inner.waiting.contains_key(&key);
-        inner.waiting.entry(key.clone()).or_default().push(Box::new(f));
+        inner.waiting.entry(key.clone()).or_default().push((ask, Box::new(f)));
         drop(inner);
         if !first {
             self.loader.promote(&key, ask);
@@ -259,37 +260,88 @@ impl Images {
         drop(waiters);
     }
 
+    /// Снять только ожидающих, подходящих под `pred`; задача из очереди уходит, лишь когда
+    /// у ключа не осталось ни одного другого ожидающего.
+    fn cancel_matching(&self, pred: impl Fn(Ask) -> bool) {
+        let mut dropped: Vec<Waiter> = Vec::new();
+        let mut empty_keys: Vec<String> = Vec::new();
+        let mut reprioritize: Vec<(String, Ask)> = Vec::new();
+        {
+            let mut inner = self.inner.borrow_mut();
+            inner.waiting.retain(|key, list| {
+                let before = list.len();
+                let mut i = 0;
+                while i < list.len() {
+                    if pred(list[i].0) {
+                        let (_, cb) = list.swap_remove(i);
+                        dropped.push(cb);
+                    } else {
+                        i += 1;
+                    }
+                }
+                if list.is_empty() {
+                    empty_keys.push(key.clone());
+                    false
+                } else {
+                    if list.len() != before {
+                        if let Some(min_ask) = list.iter().map(|(a, _)| *a).min() {
+                            reprioritize.push((key.clone(), min_ask));
+                        }
+                    }
+                    true
+                }
+            });
+        }
+        drop(dropped);
+        self.loader.remove_keys(&empty_keys);
+        for (key, ask) in reprioritize {
+            self.loader.set_ask(&key, ask);
+        }
+    }
+
     /// Убрать из очереди отменяемые запросы страницы, которые ещё не начали качать.
     pub fn cancel_pending(&self) {
-        for key in self.loader.cancel_pending() {
-            self.forget(&key);
-        }
+        self.cancel_matching(|ask| ask >= Ask::Page);
     }
 
-    /// Убрать из очереди обложки прежнего трека.
+    /// Убрать из очереди обложки прежнего трека, не затрагивая общие загрузки страниц.
     pub fn cancel_track(&self) {
-        for key in self.loader.cancel_track() {
-            self.forget(&key);
-        }
+        self.cancel_matching(|ask| ask == Ask::Track);
     }
 
-    /// Мало памяти: отменить очередь, сбросить кэш сжатых файлов и все невыгруженные пиксели.
+    /// Мало памяти: сбросить кэш сжатых файлов, непоказанные пиксели и GPU-текстуры, не ломая
+    /// текущие пересоздания (`remade`) и активные загрузки видимого экрана.
     pub fn clear(&self) {
-        for key in self.loader.cancel_all() {
-            self.forget(&key);
-        }
         discard_unseen();
-        let mut inner = self.inner.borrow_mut();
-        inner.cache.clear();
-        inner.cache.shrink_to_fit();
-        inner.bytes = 0;
-        inner.waiting.clear();
-        inner.remade.clear();
+        {
+            let mut inner = self.inner.borrow_mut();
+            inner.cache.clear();
+            inner.cache.shrink_to_fit();
+            inner.bytes = 0;
+        }
+        clear_texture_cache();
     }
 
-    /// Выход из аккаунта: отменить очередь, забыть ждущих и очистить кэш текстур.
+    /// Выход из аккаунта: отменить очередь, забыть ждущих, сбросить `is_asked_for` и очистить текстуры.
     pub fn reset(&self) {
-        self.clear();
+        let _ = self.loader.cancel_all();
+        discard_unseen();
+        let (waiters, remade) = {
+            let mut inner = self.inner.borrow_mut();
+            inner.cache.clear();
+            inner.cache.shrink_to_fit();
+            inner.bytes = 0;
+            (
+                std::mem::take(&mut inner.waiting),
+                std::mem::take(&mut inner.remade),
+            )
+        };
+        drop(waiters);
+        for (_, image) in remade {
+            if let Some(picture) = DiscardableImage::of(&image) {
+                picture.put(None);
+            }
+        }
         clear_texture_cache();
     }
 
@@ -323,7 +375,7 @@ impl Images {
         inner.cache.insert(key, Entry { image: image.clone(), bytes, tick });
         Self::evict(&mut inner, FILES);
         drop(inner);
-        for w in waiters {
+        for (_, w) in waiters {
             w(&image);
         }
     }

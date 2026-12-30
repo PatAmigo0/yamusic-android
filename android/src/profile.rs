@@ -33,6 +33,23 @@ thread_local! {
     /// «Меньше ИИ», о котором сервер ещё не ответил.
     static LESS_AI: RefCell<Edits<(), bool>> = RefCell::default();
     static PICTURES_ASKED: Cell<bool> = const { Cell::new(false) };
+    /// Кэш настроек в UI-потоке, чтобы клики не читали и не `sync_all()` config.json на кадре.
+    static UI_CFG: RefCell<Config> = RefCell::new(Config::default());
+}
+
+/// Записать правку `config.json` по порядку в отдельном потоке, не тормозя `sync_all()` поток окна.
+pub fn save_config_async(f: impl FnOnce(&mut Config) + Send + 'static) {
+    static TX: std::sync::OnceLock<std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>> = std::sync::OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
+        let _ = std::thread::Builder::new().name("cfg".into()).spawn(move || {
+            while let Ok(job) = rx.recv() {
+                job();
+            }
+        });
+        tx
+    });
+    let _ = tx.send(Box::new(move || Config::update(f)));
 }
 
 /// Ленивая загрузка превью тем в фоне при открытии настроек: в размер 64 dp и через `DiscardableImage`.
@@ -67,6 +84,7 @@ fn load_pictures_async(ui: &App) {
 /// Настройки из config.json в интерфейс и плеер, кнопки экранов настроек.
 pub fn bind(ui: &App, player: &Player) {
     let c = Config::load();
+    UI_CFG.with(|cfg| *cfg.borrow_mut() = c.clone());
     let p = ui.global::<Prof>();
     p.set_theme(match c.theme.as_str() {
         "light" => 1,
@@ -111,37 +129,61 @@ pub fn bind(ui: &App, player: &Player) {
     p.on_changed(move || {
         let Some(ui) = weak.upgrade() else { return };
         let p = ui.global::<Prof>();
-        let mut c = Config::load();
         let new_theme = ["system", "light", "dark"][p.get_theme().clamp(0, 2) as usize];
         let new_wallpaper = p.get_wallpaper_colors();
-        let theme_changed = c.theme != new_theme || c.wallpaper_colors != new_wallpaper;
-        c.theme = new_theme.into();
-        c.wallpaper_colors = new_wallpaper;
+        let allow = !p.get_kids();
+        let add_to_end = p.get_to_end();
+        let wave_pace = p.get_wave_pace().clamp(0, 3) as u8;
+        let cover_memory = p.get_cover_memory().clamp(0, 2) as u8;
+        let whole_frames = p.get_whole_frames();
+        let want_crossfade = p.get_crossfade();
+        let want_updates = p.get_updates();
+
+        let (theme_changed, allow_changed, crossfade_changed, start_updates, crossfade, crossfade_dur) = UI_CFG.with(|cfg| {
+            let mut c = cfg.borrow_mut();
+            let theme_changed = c.theme != new_theme || c.wallpaper_colors != new_wallpaper;
+            let allow_changed = allow != c.allow_explicit;
+            c.theme = new_theme.into();
+            c.wallpaper_colors = new_wallpaper;
+            c.allow_explicit = allow;
+            c.add_to_end = add_to_end;
+            c.wave_pace = wave_pace;
+            c.cover_memory = cover_memory;
+            c.whole_frames = whole_frames;
+            tune(&c);
+            let crossfade = if want_crossfade { c.crossfade_len() } else { 0 };
+            let crossfade_changed = crossfade != c.crossfade_secs;
+            c.crossfade_secs = crossfade;
+            let start_updates = want_updates && !c.check_updates;
+            c.check_updates = want_updates;
+            (theme_changed, allow_changed, crossfade_changed, start_updates, crossfade, c.crossfade())
+        });
         if theme_changed {
             apply_theme(&ui);
         }
-        let allow = !p.get_kids();
-        if allow != c.allow_explicit {
+        if allow_changed {
             api::ALLOW_EXPLICIT.store(allow, Relaxed);
             pl.send(Cmd::AllowExplicit(allow));
         }
-        c.allow_explicit = allow;
-        c.add_to_end = p.get_to_end();
-        c.wave_pace = p.get_wave_pace().clamp(0, 3) as u8;
-        c.cover_memory = p.get_cover_memory().clamp(0, 2) as u8;
-        c.whole_frames = p.get_whole_frames();
-        tune(&c);
-        let crossfade = if p.get_crossfade() { c.crossfade_len() } else { 0 };
-        if crossfade != c.crossfade_secs {
-            c.crossfade_secs = crossfade;
-            pl.send(Cmd::Crossfade(c.crossfade()));
+        if crossfade_changed {
+            pl.send(Cmd::Crossfade(crossfade_dur));
         }
-        api::ADD_TO_END.store(c.add_to_end, Relaxed);
-        if p.get_updates() && !c.check_updates {
+        api::ADD_TO_END.store(add_to_end, Relaxed);
+        if start_updates {
             check_updates(&ui);
         }
-        c.check_updates = p.get_updates();
-        c.save();
+        let theme = new_theme.to_string();
+        save_config_async(move |c| {
+            c.theme = theme;
+            c.wallpaper_colors = new_wallpaper;
+            c.allow_explicit = allow;
+            c.add_to_end = add_to_end;
+            c.wave_pace = wave_pace;
+            c.cover_memory = cover_memory;
+            c.whole_frames = whole_frames;
+            c.crossfade_secs = crossfade;
+            c.check_updates = want_updates;
+        });
     });
 
     let weak = ui.as_weak();
@@ -167,12 +209,20 @@ pub fn bind(ui: &App, player: &Player) {
     let (weak, pl) = (ui.as_weak(), player.clone());
     p.on_eq_changed(move || {
         let Some(ui) = weak.upgrade() else { return };
-        let mut c = Config::load();
         let p = ui.global::<Prof>();
-        c.eq_on = p.get_eq_on();
-        c.eq_gains = shown_gains(&p);
-        pl.eq.set(c.eq_on, c.eq_preamp, &c.eq_gains);
-        c.save();
+        let eq_on = p.get_eq_on();
+        let eq_gains = shown_gains(&p);
+        let eq_preamp = UI_CFG.with(|cfg| {
+            let mut c = cfg.borrow_mut();
+            c.eq_on = eq_on;
+            c.eq_gains = eq_gains;
+            c.eq_preamp
+        });
+        pl.eq.set(eq_on, eq_preamp, &eq_gains);
+        save_config_async(move |c| {
+            c.eq_on = eq_on;
+            c.eq_gains = eq_gains;
+        });
     });
 
     let (weak, pl) = (ui.as_weak(), player.clone());
@@ -190,10 +240,15 @@ pub fn bind(ui: &App, player: &Player) {
         model.set_row_data(i, gain);
         p.set_eq_preset(0);
         let gains = shown_gains(&p);
+        UI_CFG.with(|cfg| {
+            let mut c = cfg.borrow_mut();
+            c.eq_preset = 0;
+            c.eq_gains = gains;
+        });
         pl.eq.set(p.get_eq_on(), preamp, &gains);
         // Ползунок шлёт десятки значений в секунду, а на диск нужно последнее.
         saving.start(slint::TimerMode::SingleShot, EQ_SAVE_DELAY, move || {
-            Config::update(|c| (c.eq_preset, c.eq_gains) = (0, gains));
+            save_config_async(move |c| (c.eq_preset, c.eq_gains) = (0, gains));
         });
     });
 
@@ -203,18 +258,25 @@ pub fn bind(ui: &App, player: &Player) {
         let i = (i.max(0) as usize).min(eq::PRESETS.len() - 1);
         // Отложенная запись ползунка затёрла бы пресет.
         picked.stop();
-        let mut c = Config::load();
-        c.eq_preset = i;
-        c.eq_gains = shown_gains(&ui.global::<Prof>());
+        let mut gains = shown_gains(&ui.global::<Prof>());
         // «Своя настройка» оставляет то, что накручено руками.
         if i > 0 {
-            c.eq_gains = eq::PRESETS[i].1;
+            gains = eq::PRESETS[i].1;
         }
+        let (eq_on, eq_preamp) = UI_CFG.with(|cfg| {
+            let mut c = cfg.borrow_mut();
+            c.eq_preset = i;
+            c.eq_gains = gains;
+            (c.eq_on, c.eq_preamp)
+        });
         let p = ui.global::<Prof>();
         p.set_eq_preset(i as i32);
-        p.set_eq_gains(gains_model(&c.eq_gains));
-        pl.eq.set(c.eq_on, c.eq_preamp, &c.eq_gains);
-        c.save();
+        p.set_eq_gains(gains_model(&gains));
+        pl.eq.set(eq_on, eq_preamp, &gains);
+        save_config_async(move |c| {
+            c.eq_preset = i;
+            c.eq_gains = gains;
+        });
     });
 
     let weak = ui.as_weak();
@@ -341,9 +403,19 @@ fn check_updates(ui: &App) {
                 let Some(ui) = weak.upgrade() else { return };
                 ui.global::<Prof>().set_update(r.version.as_str().into());
                 // Один раз на версию: дальше о ней напоминают настройки.
-                if Config::load().told_update != r.version {
+                let tell = UI_CFG.with(|cfg| {
+                    let mut c = cfg.borrow_mut();
+                    if c.told_update != r.version {
+                        c.told_update = r.version.clone();
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if tell {
                     crate::toast_update(&r.version);
-                    Config::update(|c| c.told_update = r.version);
+                    let ver = r.version;
+                    save_config_async(move |c| c.told_update = ver);
                 }
             });
         }

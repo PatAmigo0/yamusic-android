@@ -144,8 +144,9 @@ pub fn start(player: Player) {
 struct Covers {
     url: String,
     tries: u32,
-    busy: Arc<AtomicBool>,
-    epoch: Arc<std::sync::atomic::AtomicU64>,
+    next_epoch: u64,
+    /// `0`, если ничего не качается; иначе номер активной попытки (CAS исключает гонку со старым потоком).
+    in_flight: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Covers {
@@ -156,25 +157,25 @@ impl Covers {
     /// Положить обложку на диск и разбудить шторку.
     fn fetch(&mut self, url: String) {
         if self.url == url {
-            if self.busy.load(Ordering::Acquire) || self.tries >= Self::TRIES {
+            if self.in_flight.load(Ordering::Acquire) != 0 || self.tries >= Self::TRIES {
                 return;
             }
         } else {
             (self.url, self.tries) = (url, 0);
         }
         self.tries += 1;
-        let my_epoch = self.epoch.fetch_add(1, Ordering::AcqRel) + 1;
-        self.busy.store(true, Ordering::Release);
-        let (url, busy, epoch) = (self.url.clone(), self.busy.clone(), self.epoch.clone());
+        self.next_epoch = self.next_epoch.wrapping_add(1).max(1);
+        let my_epoch = self.next_epoch;
+        self.in_flight.store(my_epoch, Ordering::Release);
+        let (url, in_flight) = (self.url.clone(), self.in_flight.clone());
         std::thread::spawn(move || {
             if let Err(e) = images::load(&url, Self::TIMEOUT) {
                 log(format!("обложка шторки: {e}"));
-                if epoch.load(Ordering::Acquire) == my_epoch {
+                if in_flight.load(Ordering::Acquire) == my_epoch {
                     std::thread::sleep(Self::PAUSE);
                 }
             }
-            if epoch.load(Ordering::Acquire) == my_epoch {
-                busy.store(false, Ordering::Release);
+            if in_flight.compare_exchange(my_epoch, 0, Ordering::AcqRel, Ordering::Acquire).is_ok() {
                 changed();
             }
         });

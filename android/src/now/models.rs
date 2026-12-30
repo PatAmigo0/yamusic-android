@@ -84,7 +84,7 @@ impl State {
     pub(super) fn row_image<T: Clone + 'static>(&self, model: &Rc<VecModel<T>>, i: usize, uri: Option<&String>, px: u32, set: fn(&mut T, Image)) {
         let Some(uri) = uri else { return };
         let m = model.clone();
-        self.images.get(&api::pic(uri, px), px, move |img| {
+        self.images.get_track(&api::pic(uri, px), px, move |img| {
             if let Some(mut row) = m.row_data(i) {
                 set(&mut row, img.clone());
                 m.set_row_data(i, row);

@@ -251,7 +251,9 @@ impl St {
         e.error.clear();
         let has_tracks = !saved.tracks().is_empty();
         let pending = has_tracks.then(|| e.pending_action.take()).flatten();
-        let old = e.data.replace(Rc::new(saved));
+        let mut saved = Rc::new(saved);
+        saved.mark_artist();
+        let old = e.data.replace(saved);
         let is_top = self.stack.last().is_some_and(|e| e.id == id);
         if is_top {
             match old {
@@ -295,7 +297,9 @@ impl St {
                 head.liked = liked;
             }
             (e.is_preview, e.outdated) = (false, true);
-            let old = e.data.replace(Rc::new(saved));
+            let mut saved = Rc::new(saved);
+            saved.mark_artist();
+            let old = e.data.replace(saved);
             if let Some(old) = old.filter(|_| is_top) {
                 self.refresh(&old);
             }
@@ -520,13 +524,31 @@ impl St {
             }
         };
         self.serial += 1;
+        let cached = self.cache.get(key);
+        let mut updated_cached: Option<Rc<PageData>> = None;
+        let mut shown: Option<Rc<PageData>> = None;
         for e in self.stack.iter_mut().filter(|e| e.key == *key) {
             (e.liked, e.edited) = (Some(liked), self.serial);
-            e.data.as_mut().map(mark);
+            if let Some(data) = e.data.as_mut() {
+                if cached.as_ref().is_some_and(|c| Rc::ptr_eq(c, data)) {
+                    if let Some(reused) = &updated_cached {
+                        *data = reused.clone();
+                    } else {
+                        mark(data);
+                        updated_cached = Some(data.clone());
+                    }
+                } else {
+                    mark(data);
+                }
+                if !e.is_preview && shown.is_none() {
+                    shown = Some(data.clone());
+                }
+            }
         }
         // Страницы с диска в памяти нет: без записи опоздавший ответ принёс бы туда старую отметку.
-        let shown = self.stack.iter().find(|e| e.key == *key && !e.is_preview).and_then(|e| e.data.clone());
-        if let Some(mut data) = self.cache.get(key).or(shown) {
+        if let Some(data) = updated_cached.or(shown) {
+            self.cache.update(key.clone(), data, self.serial);
+        } else if let Some(mut data) = cached {
             mark(&mut data);
             self.cache.update(key.clone(), data, self.serial);
         } else {

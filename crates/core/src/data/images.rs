@@ -490,6 +490,25 @@ impl Loader {
         let mut q = lock.lock().unwrap();
         q.list.drain(..).map(|job| job.key).collect()
     }
+
+    /// Снять из очереди конкретные ключи, у которых не осталось ни одного ожидающего.
+    pub fn remove_keys(&self, keys: &[String]) {
+        if keys.is_empty() {
+            return;
+        }
+        let (lock, _) = &*self.queue;
+        let mut q = lock.lock().unwrap();
+        q.list.retain(|job| !keys.iter().any(|k| k == &job.key));
+    }
+
+    /// Пересчитать приоритет стоящей в очереди задачи после снятия части её ожидающих.
+    pub fn set_ask(&self, key: &str, ask: Ask) {
+        let (lock, _) = &*self.queue;
+        let mut q = lock.lock().unwrap();
+        if let Some(job) = q.list.iter_mut().find(|job| job.key == key) {
+            job.ask = ask;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -577,6 +596,22 @@ mod tests {
         assert_eq!(loader.cancel_pending(), vec!["page", "shown"]);
         assert_eq!(loader.cancel_track(), vec!["track"]);
         assert_eq!(loader.cancel_all(), vec!["never"]);
+    }
+
+    #[test]
+    fn remove_keys_and_set_ask_update_queue_selectively() {
+        let queue: Queue = Default::default();
+        {
+            let mut q = queue.0.lock().unwrap();
+            for (key, ask) in [("shared", Ask::Track), ("only_track", Ask::Track), ("page", Ask::Page)] {
+                q.list.push(Job { key: key.into(), px: 1, ask, batch: 1 });
+            }
+        }
+        let loader = Loader { queue };
+        loader.remove_keys(&["only_track".to_string()]);
+        loader.set_ask("shared", Ask::Page);
+        let left: Vec<_> = loader.queue.0.lock().unwrap().list.iter().map(|j| (j.key.clone(), j.ask)).collect();
+        assert!(left == vec![("shared".to_string(), Ask::Page), ("page".to_string(), Ask::Page)]);
     }
 
     #[test]

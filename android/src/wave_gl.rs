@@ -89,6 +89,9 @@ impl Tween {
     }
 
     fn get(&self, now: Instant) -> f32 {
+        if self.done(now) {
+            return self.to;
+        }
         let t = (now.duration_since(self.start).as_secs_f32() * 1000.0 / self.ms).clamp(0.0, 1.0);
         let eased = ((t + 1.0) * std::f32::consts::PI).cos() / 2.0 + 0.5;
         self.from + (self.to - self.from) * eased
@@ -130,6 +133,8 @@ pub struct Wave {
     quad: glow::Buffer,
     vao: Option<glow::VertexArray>,
     target: Option<Target>,
+    /// Размер цели, для которого `make_target` уже не удался, чтобы не утекать текстурами в цикле.
+    failed_target: Option<(i32, i32)>,
     u: Uniforms,
     scene: Rc<Scene>,
     /// Размер окна и сдвиг пятна в прошлом кадре.
@@ -170,16 +175,41 @@ impl Wave {
     /// # Safety
     /// `gl` должен быть контекстом, который сейчас текущий в этом потоке.
     unsafe fn new(gl: glow::Context, scene: Rc<Scene>) -> Result<Wave, String> {
+        // Без VAO на GLES2 изменение vertex attrib 0 портит кэш состояния Skia.
+        if gl.version().major < 3 {
+            return Err("волна требует OpenGL ES 3 (VAO)".into());
+        }
         let wave = program(&gl, VERTEX, &scene.fragment)?;
-        let blit = program(&gl, VERTEX, BLIT)?;
-        let quad = gl.create_buffer()?;
+        let blit = match program(&gl, VERTEX, BLIT) {
+            Ok(p) => p,
+            Err(e) => {
+                gl.delete_program(wave);
+                return Err(e);
+            }
+        };
+        let quad = match gl.create_buffer() {
+            Ok(b) => b,
+            Err(e) => {
+                gl.delete_program(blit);
+                gl.delete_program(wave);
+                return Err(e);
+            }
+        };
         let saved_buffer = gl.get_parameter_i32(glow::ARRAY_BUFFER_BINDING);
         gl.bind_buffer(glow::ARRAY_BUFFER, Some(quad));
         let verts: [f32; 8] = [-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
         let bytes: Vec<u8> = verts.iter().flat_map(|v| v.to_ne_bytes()).collect();
         gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &bytes, glow::STATIC_DRAW);
         gl.bind_buffer(glow::ARRAY_BUFFER, native(saved_buffer).map(glow::NativeBuffer));
-        let vao = if gl.version().major >= 3 { Some(gl.create_vertex_array()?) } else { None };
+        let vao = match gl.create_vertex_array() {
+            Ok(v) => Some(v),
+            Err(e) => {
+                gl.delete_buffer(quad);
+                gl.delete_program(blit);
+                gl.delete_program(wave);
+                return Err(e);
+            }
+        };
         let loc = |name: &str| gl.get_uniform_location(wave, name);
         let u = Uniforms {
             time: loc("vTime"),
@@ -215,6 +245,7 @@ impl Wave {
             quad,
             vao,
             target: None,
+            failed_target: None,
             u,
             scene,
             place: (0, 0, 0),
@@ -265,6 +296,9 @@ impl Wave {
     }
 
     fn palette(&self, now: Instant) -> Palette {
+        if self.mix.done(now) {
+            return self.to;
+        }
         let k = self.mix.get(now);
         let mut out = self.to;
         for (o, (a, b)) in out.iter_mut().zip(self.from.iter().zip(self.to.iter())) {
@@ -277,13 +311,14 @@ impl Wave {
 
     /// Нарисовать волну на частях окна `region`, как их берёт `glScissor`. Окно и сдвиг центра
     /// пятна по горизонтали в `place`, в пикселях, время кадра в `now`.
+    /// Возвращает `true`, если переход ещё не завершился и нужен следующий кадр.
     ///
     /// # Safety
     /// Вызывать только из колбэка отрисовки Slint, где контекст GL текущий.
-    pub unsafe fn draw(&mut self, place: (u32, u32, i32), region: &[[i32; 4]], moves: bool, now: Instant) {
+    pub unsafe fn draw(&mut self, place: (u32, u32, i32), region: &[[i32; 4]], moves: bool, now: Instant) -> bool {
         let (width, height, shift) = place;
         if width == 0 || height == 0 {
-            return;
+            return false;
         }
         self.place = place;
         if moves {
@@ -301,16 +336,34 @@ impl Wave {
         let left = shift.min(0) * 2;
         let (tw, th) = ((w / DOWNSCALE).max(1), (h / DOWNSCALE).max(1));
         if self.target.as_ref().is_none_or(|t| t.width != tw || t.height != th) {
+            if self.failed_target == Some((tw, th)) {
+                self.dirty = false;
+                self.restore(&saved);
+                return false;
+            }
             if let Some(old) = self.target.take() {
                 gl.delete_framebuffer(old.fbo);
                 gl.delete_texture(old.tex);
             }
-            self.target = make_target(gl, tw, th).ok();
-            self.dirty = true;
+            match make_target(gl, tw, th) {
+                Ok(t) => {
+                    self.target = Some(t);
+                    self.failed_target = None;
+                    self.dirty = true;
+                }
+                Err(e) => {
+                    log(format!("волна: {e}"));
+                    self.failed_target = Some((tw, th));
+                    self.dirty = false;
+                    self.restore(&saved);
+                    return false;
+                }
+            }
         }
         let Some(target) = &self.target else {
+            self.dirty = false;
             self.restore(&saved);
-            return;
+            return false;
         };
 
         gl.disable(glow::BLEND);
@@ -386,6 +439,7 @@ impl Wave {
         }
 
         self.restore(&saved);
+        self.dirty || animating
     }
 
     unsafe fn save(&self) -> Saved {
@@ -534,7 +588,13 @@ unsafe fn make_target(gl: &glow::Context, width: i32, height: i32) -> Result<Tar
     gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
     gl.bind_texture(glow::TEXTURE_2D, native(prev_tex).map(glow::NativeTexture));
     let prev_fbo = gl.get_parameter_i32(glow::FRAMEBUFFER_BINDING);
-    let fbo = gl.create_framebuffer()?;
+    let fbo = match gl.create_framebuffer() {
+        Ok(fbo) => fbo,
+        Err(e) => {
+            gl.delete_texture(tex);
+            return Err(e);
+        }
+    };
     gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
     gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(tex), 0);
     let ok = gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;
@@ -651,10 +711,10 @@ pub fn install_wave(ui: &crate::App, scene: Rc<Scene>, wave: Rc<RefCell<Option<W
                 let region = i_slint_renderer_skia::underlay_region();
                 let (p, now) = motion.frame.take().unwrap_or_else(|| (place(&ui), Instant::now()));
                 // SAFETY: в этом состоянии контекст GL окна текущий.
-                unsafe { w.draw(p, &region, motion.due.take(), now) };
+                let unfinished = unsafe { w.draw(p, &region, motion.due.take(), now) };
                 let each_frame = motion.each_frame.get();
                 motion.due.set(each_frame);
-                if w.unfinished(now) || each_frame {
+                if unfinished || each_frame {
                     ui.window().request_redraw();
                 }
             }

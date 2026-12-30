@@ -50,16 +50,49 @@ fn shown_in<'a>(b: &'a Block, rows: &Range<usize>) -> (&'a [LCard], &'a [Track])
 
 /// Нарисует ли часть `rows` свежего блока ровно то же, что прежнего.
 pub(super) fn is_same_part(old: &Block, new: &Block, rows: &Range<usize>) -> bool {
-    if old == new {
-        return true;
+    let Block {
+        kind,
+        title,
+        subtitle,
+        more,
+        artists,
+        cards: _,
+        tabs,
+        chip,
+        tracks: _,
+        pos,
+        image,
+        text,
+        bg,
+        liked,
+        disliked,
+        best,
+        dates,
+    } = old;
+    if *kind != new.kind
+        || *title != new.title
+        || *subtitle != new.subtitle
+        || *more != new.more
+        || *artists != new.artists
+        || *tabs != new.tabs
+        || *chip != new.chip
+        || *image != new.image
+        || *text != new.text
+        || *bg != new.bg
+        || *liked != new.liked
+        || *disliked != new.disliked
+        || *best != new.best
+        || *dates != new.dates
+    {
+        return false;
     }
     let list = if is_split_by_cards(new.kind) { new.shown_cards().len() } else { new.tracks.len() };
     let was = if is_split_by_cards(old.kind) { old.shown_cards().len() } else { old.tracks.len() };
-    if old.kind != new.kind || rows.end > list || rows.end > was || shown_in(old, rows) != shown_in(new, rows) {
+    if rows.end > list || rows.end > was {
         return false;
     }
-    let frame = |b: &Block| Block { cards: Vec::new(), tracks: Vec::new(), pos: b.pos.get(rows.clone()).unwrap_or_default().to_vec(), ..b.clone() };
-    frame(old) == frame(new)
+    pos.get(rows.clone()).unwrap_or_default() == new.pos.get(rows.clone()).unwrap_or_default()
+        && shown_in(old, rows) == shown_in(new, rows)
 }
 
 pub(super) fn color(c: Option<[u8; 3]>, fallback: Color) -> Color {
