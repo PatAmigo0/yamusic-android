@@ -312,11 +312,63 @@ fn tune(c: &Config) {
     i_slint_renderer_skia::set_whole_frames(c.whole_frames);
 }
 
+/// Кэш имени, логина и URL аватара, чтобы иконка профиля появлялась с диска до ответа сети.
+#[derive(Default, Clone, PartialEq, Eq)]
+struct CachedProfile {
+    name: String,
+    login: String,
+    avatar: String,
+}
+
+fn profile_cache_path() -> std::path::PathBuf {
+    yamusic_core::config::dir().join("profile.json")
+}
+
+fn load_cached_profile(path: &std::path::Path) -> CachedProfile {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return CachedProfile::default();
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return CachedProfile::default();
+    };
+    let str_field = |k: &str| v.get(k).and_then(|s| s.as_str()).unwrap_or("").to_string();
+    CachedProfile { name: str_field("name"), login: str_field("login"), avatar: str_field("avatar") }
+}
+
+fn save_cached_profile(path: &std::path::Path, profile: &CachedProfile) {
+    let payload = serde_json::json!({
+        "name": profile.name,
+        "login": profile.login,
+        "avatar": profile.avatar,
+    });
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(bytes) = serde_json::to_vec(&payload) {
+        let _ = yamusic_core::config::replace_file(path, &bytes);
+    }
+}
+
 /// Имя, логин, аватар и «Меньше ИИ» вошедшего аккаунта.
 pub fn start(ui: &App, api: Arc<Api>) {
     API.with(|a| *a.borrow_mut() = Some(api.clone()));
     let weak = ui.as_weak();
     let session = Session::now();
+    let cache_path = profile_cache_path();
+    let cached = load_cached_profile(&cache_path);
+    {
+        let p = ui.global::<Prof>();
+        if !cached.name.is_empty() {
+            p.set_name(cached.name.as_str().into());
+        }
+        if !cached.login.is_empty() {
+            p.set_login(cached.login.as_str().into());
+        }
+        if !cached.avatar.is_empty() {
+            show_avatar(ui, Some(cached.avatar.clone()), session);
+        }
+    }
+    let last_cached = std::sync::Mutex::new(cached);
     std::thread::spawn(move || {
         crate::online::retry(|_| {
             if !session.is_current() {
@@ -332,6 +384,25 @@ pub fn start(ui: &App, api: Arc<Api>) {
             let settings = api.account_settings().inspect_err(note).ok();
             // Токен отозван: просить снова незачем.
             let ready = refused.get() || about.is_some() && login.is_some() && settings.is_some();
+            let avatar_changed = {
+                let mut prev = last_cached.lock().unwrap();
+                let mut next = prev.clone();
+                if let Some(ref l) = login {
+                    next.login = l.clone();
+                }
+                let mut changed_avatar = false;
+                if let Some((ref name, ref avatar)) = about {
+                    next.name = name.clone();
+                    let url = avatar.clone().unwrap_or_default();
+                    changed_avatar = url != prev.avatar;
+                    next.avatar = url;
+                }
+                if next != *prev && session.is_current() {
+                    save_cached_profile(&cache_path, &next);
+                    *prev = next;
+                }
+                changed_avatar
+            };
             let weak = weak.clone();
             session.post(move || {
                 let Some(ui) = weak.upgrade() else { return };
@@ -346,7 +417,13 @@ pub fn start(ui: &App, api: Arc<Api>) {
                 }
                 if let Some((name, avatar)) = about {
                     p.set_name(name.into());
-                    show_avatar(&ui, avatar, session);
+                    if avatar.is_none() {
+                        if avatar_changed {
+                            p.set_avatar(Image::default());
+                        }
+                    } else if avatar_changed || p.get_avatar().size().width == 0 {
+                        show_avatar(&ui, avatar, session);
+                    }
                 }
             });
             ready
@@ -374,6 +451,7 @@ fn show_less_ai(ui: &App, on: bool) {
 /// Забыть аккаунт: профиль пустой до следующего входа.
 pub fn clear(ui: &App) {
     API.with(|a| *a.borrow_mut() = None);
+    let _ = std::fs::remove_file(profile_cache_path());
     let p = ui.global::<Prof>();
     p.set_screen(0);
     p.set_name("".into());
@@ -432,4 +510,23 @@ fn shown_gains(p: &Prof) -> [f32; 10] {
 
 fn gains_model(g: &[f32; 10]) -> ModelRc<f32> {
     ModelRc::from(Rc::new(VecModel::from(g.to_vec())))
+}
+
+#[cfg(test)]
+#[test]
+fn cached_profile_round_trips_and_recovers_from_corrupt_json() {
+    let dir = std::env::temp_dir().join(format!("yamusic-prof-test-{}", std::process::id()));
+    let path = dir.join("profile.json");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(load_cached_profile(&path) == CachedProfile::default());
+    let want = CachedProfile {
+        name: "Тест".into(),
+        login: "tester".into(),
+        avatar: "https://avatars.yandex.net/get-yapic/1/islands-retina-50".into(),
+    };
+    save_cached_profile(&path, &want);
+    assert!(load_cached_profile(&path) == want);
+    std::fs::write(&path, b"{not json").unwrap();
+    assert!(load_cached_profile(&path) == CachedProfile::default());
+    let _ = std::fs::remove_dir_all(&dir);
 }

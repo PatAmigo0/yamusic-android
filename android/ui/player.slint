@@ -288,7 +288,7 @@ export component Player inherits Rectangle {
                     }
                     if Now.explicit: Image {
                         y: 7px;
-                        width: 16px;
+                        width: 26px;
                         height: 16px;
                         source: Icons.explicit;
                         colorize: #ffffffcc;
@@ -326,7 +326,8 @@ export component Player inherits Rectangle {
                     y: 86px;
                     width: controls.width - 2 * root.side;
                     progress: Now.progress;
-                    enabled: Now.can-seek;
+                    can-seek: Now.can-seek;
+                    loading: Now.loading;
                     moving: Now.playing && !Now.loading;
                     ink: root.tint;
                     seek(at) => { Now.seek(at); }
@@ -334,8 +335,8 @@ export component Player inherits Rectangle {
                 Text {
                     x: root.side;
                     y: 120px;
-                    text: Now.position-text;
-                    color: #ffffffcc;
+                    text: seek-bar.blocked-touch ? "Трек загружается…" : Now.loading && !Now.can-seek ? "Загрузка…" : Now.position-text;
+                    color: Now.loading && !Now.can-seek ? root.tint : #ffffffcc;
                     font-size: 14px;
                 }
                 Text {
@@ -388,6 +389,14 @@ export component Player inherits Rectangle {
                         fill: root.tint;
                         ink: root.ink;
                         clicked => { Now.play-pause(); }
+                        if Now.loading: Rectangle {
+                            property <float> pulse: 0.5 + 0.5 * Math.sin(mod(animation-tick() / 1ms, 1000) / 1000 * 360deg);
+                            width: parent.width - 10px;
+                            height: parent.height - 10px;
+                            border-radius: max(0px, parent.border-radius - 5px);
+                            border-width: 2.5px;
+                            border-color: root.ink.with-alpha(0.22 + 0.45 * self.pulse);
+                        }
                     }
                     next := FillButton {
                         width: buttons.skip + (self.pressed ? buttons.grow : play.pressed ? -buttons.grow / 2 : 0px);

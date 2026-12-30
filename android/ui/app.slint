@@ -189,16 +189,20 @@ export component App inherits EdgeSwipeGuard {
     in property <bool> on-screen: true;
     // Экономия заряда или отключённые в системе анимации: украшения стоят.
     in property <bool> calm;
+    // Плавное появление первого кадра при запуске приложения (180-220 мс).
+    in property <bool> entered: true;
     property <int> pace: root.on-screen && !root.calm ? Prof.wave-pace : 0;
-    // Пятно движется под музыку и только там, где его видно.
-    out property <int> wave-pace: Now.playing && root.logged-in && !root.on-page && !player.open ? root.pace : 0;
+    // 0 стоит, -1 спокойная волна на паузе, 1..3 движение под музыку.
+    out property <int> wave-pace: root.logged-in && !root.on-page && !player.open && root.pace > 0
+        ? (Now.playing ? root.pace : -1)
+        : 0;
     callback wave-pace-changed(int);
     changed wave-pace => { root.wave-pace-changed(self.wave-pace); }
     // То же для волны на полосе проигрывания.
     out property <int> line-pace: player.line-waves ? root.pace : 0;
     callback line-pace-changed(int);
     changed line-pace => { root.line-pace-changed(self.line-pace); }
-    property <bool> decorates: root.wave-pace > 0 || root.line-pace > 0;
+    property <bool> decorates: root.wave-pace != 0 || root.line-pace > 0;
     callback decorations-stopped();
     changed decorates => {
         if !self.decorates {
@@ -234,7 +238,7 @@ export component App inherits EdgeSwipeGuard {
     in property <[WheelCard]> wheel;
     in-out property <length> wheel-offset;
 
-    // 0 волна, 1 «Что послушать», 2 концерты, 3 коллекция.
+    // 0 волна, 1 «Что послушать», 2 коллекция.
     in property <int> tab;
     callback tab-clicked(int);
     callback play-wheel(int);
@@ -268,6 +272,8 @@ export component App inherits EdgeSwipeGuard {
         width: root.width - self.x;
         height: root.height - root.nav-height;
         visible: !root.on-page && !root.player-covers;
+        opacity: root.entered || root.calm ? 1 : 0;
+        animate opacity { duration: 200ms; easing: ease-out; }
         // Нижние карточки колеса не заходят на вкладки (#120).
         clip: true;
 
@@ -468,9 +474,9 @@ export component App inherits EdgeSwipeGuard {
                         vertical-alignment: center;
                     }
                     if Now.explicit: Image {
-                        y: (56px - 16px) / 2;
-                        width: 16px;
-                        height: 16px;
+                        y: (56px - 15px) / 2;
+                        width: 24px;
+                        height: 15px;
                         source: Icons.explicit;
                         colorize: #ffffff99;
                     }
@@ -715,12 +721,11 @@ export component App inherits EdgeSwipeGuard {
         for item[i] in [
             { icon: Icons.tab-wave, label: "Моя волна" },
             { icon: Icons.tab-home, label: "Обзор" },
-            { icon: Icons.tab-concerts, label: "Концерты" },
             { icon: Icons.tab-collection, label: "Коллекция" }
         ]: TabIcon {
-            x: root.rail ? (nav.width - self.width) / 2 : (nav.width / 4) * i;
-            y: root.rail ? (nav.height - 4 * self.height) / 2 + i * self.height : 0px;
-            cell-width: nav.width / 4;
+            x: root.rail ? (nav.width - self.width) / 2 : (nav.width / 3) * i;
+            y: root.rail ? (nav.height - 3 * self.height) / 2 + i * self.height : 0px;
+            cell-width: nav.width / 3;
             cell-height: root.tabs-height;
             icon: item.icon;
             label: item.label;

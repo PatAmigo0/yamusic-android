@@ -56,7 +56,7 @@ impl Block {
         matches!(self.kind, CARDS | ARTISTS | MIXES | PROMO | BANNERS | GRID | CONCERTS | PAIR | TILES | ROWS | SUGGEST | VIBES | RELEASES)
             && self.cards.is_empty()
             && self.tabs.iter().all(|t| t.1.is_empty())
-            || matches!(self.kind, TRACKS | NUMBERED) && self.tracks.is_empty()
+            || matches!(self.kind, TRACKS | NUMBERED | TRACK_COLUMNS) && self.tracks.is_empty()
     }
 
     /// Карточки выбранной вкладки блока, если вкладки есть.
@@ -146,7 +146,7 @@ impl PageData {
     /// Треки, которые играет кнопка «Слушать».
     pub(super) fn tracks(&self) -> &[Track] {
         let blocks = self.head.iter().chain(self.tabs.iter().flat_map(|t| &t.1));
-        blocks.filter(|b| matches!(b.kind, TRACKS | NUMBERED)).map(|b| b.tracks.as_slice()).next().unwrap_or_default()
+        blocks.filter(|b| matches!(b.kind, TRACKS | NUMBERED | TRACK_COLUMNS)).map(|b| b.tracks.as_slice()).next().unwrap_or_default()
     }
 
     /// Играет ли сама страница, у исполнителя — его волна. `list`: чем назовётся очередь, начатая с неё.

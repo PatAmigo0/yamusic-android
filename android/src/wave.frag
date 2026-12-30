@@ -45,13 +45,15 @@ void main() {
         share += weight;
         body += drop;
     }
-    float edge = smoothstep(REACH, REACH * 0.55, length(p));
-    // Where the drops lie on each other the colour gets lighter.
-    vec3 hue = mix(paint / share, vec3(1.0), 0.16 * smoothstep(0.9, 2.2, body));
-    vec3 col = hue * (1.0 - exp(-body * body * 1.7)) * edge;
+    float edge = smoothstep(REACH, REACH * 0.52, length(p));
+    // Where the drops lie on each other the colour gets brighter and richer.
+    vec3 hue = mix(paint / share, vec3(1.0), 0.22 * smoothstep(0.85, 2.0, body));
+    float luma = dot(hue, vec3(0.2126, 0.7152, 0.0722));
+    hue = clamp(mix(vec3(luma), hue, 1.18), 0.0, 1.0);
+    vec3 col = hue * (1.0 - exp(-body * body * 2.35)) * edge;
 
-    float glow = smoothstep(0.55, 0.0, uv.y) * 0.12;
-    col += (1.0 - exp(-1.6 * glow)) * mix(vColor[1], vColor[3], uv.x);
+    float glow = smoothstep(0.55, 0.0, uv.y) * 0.16;
+    col += (1.0 - exp(-1.8 * glow)) * mix(vColor[1], vColor[3], uv.x);
 
     gl_FragColor = vec4(col * vBlobsAlpha * vAlpha, 1.0);
 }

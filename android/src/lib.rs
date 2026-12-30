@@ -328,6 +328,15 @@ fn run() -> Result<(), slint::PlatformError> {
     ui.on_decorations_stopped(rate::rest);
     ui.on_light_bars_changed(sys::set_light_bars);
 
+    ui.set_entered(false);
+    {
+        let weak = ui.as_weak();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_entered(true);
+            }
+        });
+    }
     ui.run()
 }
 

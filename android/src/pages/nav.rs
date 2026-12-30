@@ -162,7 +162,6 @@ pub(super) fn tab(t: i32) {
         s.stack.clear();
         let key = match t {
             1 => Key::Home,
-            2 => Key::Concerts,
             _ => Key::Collection,
         };
         s.open(key);
@@ -301,6 +300,7 @@ pub(super) fn page_of(target: &str, title: &str) -> Option<Key> {
             Key::Landing(skel, tab, title.into())
         }
         "tag" => Key::Tag(arg.into()),
+        "concerts" => Key::Concerts,
         _ => return None,
     })
 }

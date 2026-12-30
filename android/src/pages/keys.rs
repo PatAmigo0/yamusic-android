@@ -29,6 +29,7 @@ pub(super) const HEADING: i32 = 25;
 pub(super) const ALBUM_HEAD: i32 = 26;
 pub(super) const NUMBERED: i32 = 27;
 pub(super) const RELEASES: i32 = 28;
+pub(super) const TRACK_COLUMNS: i32 = 29;
 
 pub(super) const FEED: &str = "/concerts/feed";
 

@@ -156,6 +156,7 @@ export global K {
     out property <int> album-head: 26;
     out property <int> numbered: 27;
     out property <int> releases: 28;
+    out property <int> track-columns: 29;
 }
 
 component Heading inherits Rectangle {
@@ -333,11 +334,11 @@ component TrackLine inherits Rectangle {
             overflow: elide;
         }
         if root.item.explicit: Image {
-            y: 3px;
-            width: 16px;
-            height: 16px;
+            y: 3.5px;
+            width: 24px;
+            height: 15px;
             source: Icons.explicit;
-            colorize: root.ink.with-alpha(0.5);
+            colorize: root.ink.with-alpha(0.55);
         }
     }
     Text {
@@ -833,6 +834,7 @@ component BlockView inherits Rectangle {
         : root.kind == K.artists ? 194px
         : root.kind == K.mixes ? 150px
         : root.kind == K.tracks || root.kind == K.numbered ? root.block.rows.length * 72px
+        : root.kind == K.track-columns ? min(3, root.block.rows.length) * 72px
         : root.kind == K.album-head ? 532px
         : root.kind == K.releases ? root.release-w - 16px + 52px
         : root.kind == K.rows ? root.block.cards.length * 76px
@@ -898,6 +900,22 @@ component BlockView inherits Rectangle {
         for r[i] in root.block.rows: TrackLine {
             item: r;
             plain: root.kind == K.numbered;
+            clicked => { Pages.track(root.index, i); }
+            menu => { Pages.menu(root.index, i); }
+        }
+    }
+    if root.kind == K.track-columns: Flickable {
+        y: root.top;
+        height: root.body;
+        property <int> cols: ceil(root.block.rows.length / 3);
+        property <length> col-w: min(360px, max(280px, self.width - 44px));
+        content-width: max(self.width, self.cols * self.col-w + 16px);
+        content-height: self.height;
+        for r[i] in root.block.rows: TrackLine {
+            x: floor(i / 3) * parent.col-w;
+            y: mod(i, 3) * 72px;
+            width: parent.col-w;
+            item: r;
             clicked => { Pages.track(root.index, i); }
             menu => { Pages.menu(root.index, i); }
         }
@@ -1238,33 +1256,40 @@ component BlockView inherits Rectangle {
         clicked(i) => { Pages.card(root.index, i); }
         touched(i) => { Pages.touched(root.index, i); }
     }
-    if root.kind == K.shortcuts: Rectangle {
+    if root.kind == K.shortcuts: Flickable {
         y: root.top;
         height: 112px;
+        property <int> count: max(1, root.block.cards.length);
+        property <length> slot: max(80px, (self.width - 16px) / self.count);
+        content-width: max(self.width, 16px + self.count * self.slot);
+        content-height: self.height;
         for c[i] in root.block.cards: Rectangle {
-            x: 8px + i * (parent.width - 16px) / 4;
-            width: (parent.width - 16px) / 4;
+            x: 8px + i * parent.slot;
+            width: parent.slot;
+            height: 112px;
             Rectangle {
-                x: (parent.width - 64px) / 2;
+                x: (parent.width - 60px) / 2;
                 y: 8px;
-                width: 64px;
-                height: 64px;
-                border-radius: 20px;
+                width: 60px;
+                height: 60px;
+                border-radius: 19px;
                 background: @linear-gradient(135deg, c.bg 0%, c.fg 100%);
                 Image {
-                    width: 32px;
-                    height: 32px;
+                    width: 30px;
+                    height: 30px;
                     source: c.cover;
                     colorize: #fff;
                 }
             }
             Text {
-                y: 80px;
-                width: parent.width;
+                y: 76px;
+                x: 2px;
+                width: parent.width - 4px;
                 text: c.title;
                 color: T.fg;
-                font-size: 15px;
+                font-size: 13px;
                 font-weight: 500;
+                overflow: elide;
                 horizontal-alignment: center;
             }
             TouchArea {
@@ -1739,14 +1764,59 @@ export component PageView inherits Rectangle {
             }
         }
     }
-    if root.page.loading: Text {
-        y: list.y;
-        height: 160px;
-        text: "Загружаем…";
-        color: T.fg.with-alpha(0.40);
-        font-size: 16px;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    if root.page.loading: skel := Rectangle {
+        x: (root.width - self.width) / 2;
+        y: list.y + 8px;
+        width: min(root.width, 1120px);
+        height: max(0px, root.height - self.y);
+        clip: true;
+        property <float> pulse: 0.06 + 0.055 * (0.5 + 0.5 * Math.sin(mod(animation-tick() / 1ms, 1300) / 1300 * 360deg));
+        property <color> tone: T.fg.with-alpha(self.pulse);
+        property <color> soft: T.fg.with-alpha(self.pulse * 0.72);
+        Rectangle {
+            x: 16px;
+            y: 12px;
+            width: 148px;
+            height: 20px;
+            border-radius: 10px;
+            background: skel.tone;
+        }
+        for row[i] in [
+            { t: 0.58, s: 0.36 },
+            { t: 0.44, s: 0.28 },
+            { t: 0.62, s: 0.40 },
+            { t: 0.50, s: 0.32 },
+            { t: 0.56, s: 0.30 },
+            { t: 0.42, s: 0.35 }
+        ]: Rectangle {
+            y: 48px + i * 72px;
+            width: parent.width;
+            height: 72px;
+            Rectangle {
+                x: 16px;
+                y: 10px;
+                width: 52px;
+                height: 52px;
+                border-radius: T.round-cover;
+                background: skel.tone;
+            }
+            Rectangle {
+                x: 80px;
+                y: 18px;
+                width: max(60px, (parent.width - 112px) * row.t);
+                height: 15px;
+                border-radius: 7.5px;
+                background: skel.tone;
+            }
+            Rectangle {
+                x: 80px;
+                y: 41px;
+                width: max(44px, (parent.width - 112px) * row.s);
+                height: 12px;
+                border-radius: 6px;
+                background: skel.soft;
+            }
+        }
     }
     if root.page.error != "": VerticalLayout {
         x: (root.width - self.width) / 2;

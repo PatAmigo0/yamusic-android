@@ -109,7 +109,7 @@ pub fn start(player: Player) {
             });
             // Обложку Java помнит сама: на паузу и лайк картинку заново не передаём.
             let same_cover = cover_of.as_deref() == Some(t.id.as_str());
-            let url = t.cover_url(400).filter(|_| !same_cover);
+            let url = t.cover_url(600).filter(|_| !same_cover);
             let cover = url.as_deref().and_then(images::saved);
             // Состояние не ждёт картинку: она придёт отдельным обновлением.
             if ONLINE.swap(false, Ordering::Relaxed) {

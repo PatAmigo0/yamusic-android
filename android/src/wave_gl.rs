@@ -21,8 +21,10 @@ const DOWNSCALE: i32 = 3;
 const SCENE_OFFSET_Y: f32 = -0.225;
 /// Плавность смены цветов и скорости.
 const TRANSITION_MS: f32 = 1000.0;
-/// Секунд времени шейдера за секунду, когда пятно движется.
+/// Секунд времени шейдера за секунду, когда играет музыка.
 const MOTION_SPEED: f32 = 0.5;
+/// Секунд времени шейдера за секунду на паузе: спокойное течение волны.
+const IDLE_MOTION_SPEED: f32 = 0.2;
 
 /// Шейдер волны.
 pub struct Scene {
@@ -234,9 +236,9 @@ impl Wave {
         let now = Instant::now();
         let palette = mood::palette(None);
         let mut alpha = Tween::new(0.01);
-        alpha.go(1.0, 500.0, now);
+        alpha.go(1.0, 220.0, now);
         let mut blobs = Tween::new(0.01);
-        blobs.go(0.8, 600.0, now);
+        blobs.go(1.0, 320.0, now);
         Ok(Wave {
             gl,
             wave,
@@ -315,7 +317,7 @@ impl Wave {
     ///
     /// # Safety
     /// Вызывать только из колбэка отрисовки Slint, где контекст GL текущий.
-    pub unsafe fn draw(&mut self, place: (u32, u32, i32), region: &[[i32; 4]], moves: bool, now: Instant) -> bool {
+    pub unsafe fn draw(&mut self, place: (u32, u32, i32), region: &[[i32; 4]], moves: bool, speed: f32, now: Instant) -> bool {
         let (width, height, shift) = place;
         if width == 0 || height == 0 {
             return false;
@@ -324,7 +326,7 @@ impl Wave {
         if moves {
             if let Some(last) = self.last_tick.replace(now) {
                 // После паузы пятно не прыгает вперёд.
-                let passed = now.duration_since(last).as_secs_f32().min(0.1) * MOTION_SPEED;
+                let passed = now.duration_since(last).as_secs_f32().min(0.1) * speed;
                 self.scene.time.set(self.scene.time.get() + passed);
             }
         }
@@ -614,6 +616,8 @@ struct Motion {
     due: Cell<bool>,
     /// С каждым кадром экрана.
     each_frame: Cell<bool>,
+    /// Волна на паузе: течёт медленнее.
+    idle: Cell<bool>,
     /// Параметры окна и время, уже снятые в `underlay_query` в этом же кадре.
     frame: Cell<Option<((u32, u32, i32), Instant)>>,
 }
@@ -621,9 +625,14 @@ struct Motion {
 impl Motion {
     fn set(&self, ui: &crate::App, setting: i32) {
         self.each_frame.set(setting == 3);
-        self.due.set(setting > 0);
+        self.idle.set(setting < 0);
+        self.due.set(setting != 0);
         pulse::every(Beat::Wave, pulse::pace(setting));
         ui.window().request_redraw();
+    }
+
+    fn speed(&self) -> f32 {
+        if self.idle.get() { IDLE_MOTION_SPEED } else { MOTION_SPEED }
     }
 }
 
@@ -671,6 +680,7 @@ fn teardown_wave(wave: &RefCell<Option<Wave>>) {
 /// Волна рисуется под интерфейсом перед каждым кадром, пока её видно.
 pub fn install_wave(ui: &crate::App, scene: Rc<Scene>, wave: Rc<RefCell<Option<Wave>>>) {
     let motion = Rc::<Motion>::default();
+    motion.set(ui, ui.get_wave_pace());
     let (weak, moves) = (ui.as_weak(), motion.clone());
     ui.on_wave_pace_changed(move |setting| {
         if let Some(ui) = weak.upgrade() {
@@ -711,7 +721,7 @@ pub fn install_wave(ui: &crate::App, scene: Rc<Scene>, wave: Rc<RefCell<Option<W
                 let region = i_slint_renderer_skia::underlay_region();
                 let (p, now) = motion.frame.take().unwrap_or_else(|| (place(&ui), Instant::now()));
                 // SAFETY: в этом состоянии контекст GL окна текущий.
-                let unfinished = unsafe { w.draw(p, &region, motion.due.take(), now) };
+                let unfinished = unsafe { w.draw(p, &region, motion.due.take(), motion.speed(), now) };
                 let each_frame = motion.each_frame.get();
                 motion.due.set(each_frame);
                 if unfinished || each_frame {

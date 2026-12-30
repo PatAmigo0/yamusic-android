@@ -20,9 +20,11 @@ pub enum Beat {
 
 const BEATS: [Beat; 3] = [Beat::Place, Beat::Wave, Beat::Line];
 
-/// Частота украшений по номеру из настроек: 0 стоят, 1 30 раз в секунду, 2 60, 3 с каждым кадром экрана.
+/// Частота украшений по режиму: -1 спокойная волна на паузе (18 кадров), 0 стоят, 1 30 раз в секунду,
+/// 2 60, 3 с каждым кадром экрана.
 pub fn pace(setting: i32) -> Option<Duration> {
     let frames = match setting {
+        -1 => 18,
         1 => 30,
         2 => 60,
         _ => return None,
@@ -181,5 +183,14 @@ mod tests {
         assert_eq!(strike(&mut s), [Beat::Line]);
         s.set(Beat::Place, ms(200));
         assert_eq!(strike(&mut s), [Beat::Place, Beat::Line]);
+    }
+
+    #[test]
+    fn idle_wave_pace_runs_at_18_fps_while_zero_and_native_return_none() {
+        assert_eq!(pace(-1), Some(Duration::from_secs(1) / 18));
+        assert_eq!(pace(0), None);
+        assert_eq!(pace(1), Some(Duration::from_secs(1) / 30));
+        assert_eq!(pace(2), Some(Duration::from_secs(1) / 60));
+        assert_eq!(pace(3), None);
     }
 }

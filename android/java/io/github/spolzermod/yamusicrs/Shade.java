@@ -49,6 +49,7 @@ final class Shade {
                 .putLong(MediaMetadata.METADATA_KEY_DURATION, t.duration);
         if (art != null) {
             meta.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art);
+            meta.putBitmap(MediaMetadata.METADATA_KEY_ART, art);
         }
         session.setMetadata(meta.build());
         session.setPlaybackState(state(t));
@@ -108,6 +109,8 @@ final class Shade {
                 .setContentTitle(t.title)
                 .setContentText(t.artist)
                 .setLargeIcon(art)
+                .setColorized(true)
+                .setCategory(Notification.CATEGORY_TRANSPORT)
                 .setContentIntent(session.getController().getSessionActivity())
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setShowWhen(false)

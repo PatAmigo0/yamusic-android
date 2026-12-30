@@ -106,6 +106,7 @@ pub(super) fn icon_for(name: &str, icons: Option<&Icons<'_>>) -> Image {
         "book" => icons.get_book(),
         "kids" => icons.get_kids(),
         "podcast" => icons.get_podcast(),
+        "concerts" => icons.get_tab_concerts(),
         "clip" => icons.get_clip(),
         "playlist" => icons.get_playlist(),
         "album" => icons.get_album(),

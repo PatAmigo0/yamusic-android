@@ -327,7 +327,7 @@ impl Script {
             17 => { let t = if r.flag() { "Воспроизведение переведено на «Колонка»" } else { "" }; (format!("toast {t}"), Box::new(move |a, _| a.global::<Now>().set_toast(t.into()))) }
             18 => { let v = -r.unit() * 900.; (format!("scroll {v}"), Box::new(move |a, _| a.global::<Pages>().set_scroll(v))) }
             19 => { let v = r.flag(); (format!("dark {v}"), Box::new(move |a, _| a.global::<T>().set_dark(v))) }
-            20 => { let v = r.below(4) as i32; (format!("tab {v}"), Box::new(move |a, _| a.set_tab(v))) }
+            20 => { let v = r.below(3) as i32; (format!("tab {v}"), Box::new(move |a, _| a.set_tab(v))) }
             21 => {
                 // One card or row of the shown page, as when its cover arrives.
                 let (b, i) = (r.below(9) as usize, r.below(9) as usize);

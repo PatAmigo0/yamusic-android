@@ -35,7 +35,7 @@ impl Api {
     }
 
     pub fn collection_likes(&self) -> Res<(u64, Vec<Track>)> {
-        let likes = self.get_raw("/landing-blocks/collection/playlist-with-likes?count=8")?;
+        let likes = self.get_raw("/landing-blocks/collection/playlist-with-likes?count=15")?;
         let count = likes.pointer("/summary/count").and_then(|c| c.as_u64()).unwrap_or(0);
         let tracks = likes.get("tracks").and_then(|t| t.as_array()).map(|a| a.iter().filter_map(parse_track).collect()).unwrap_or_default();
         Ok((count, tracks))

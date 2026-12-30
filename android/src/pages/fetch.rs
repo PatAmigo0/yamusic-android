@@ -203,6 +203,7 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key, on_part: &(dyn Fn(PageData)
                     shortcut("Книги", "book", "landing:non_music:0", [0x2b, 0x8c, 0xff], [0x7a, 0xd3, 0xff]),
                     shortcut("Детям", "kids", "landing:kids:0", [0xff, 0x8a, 0x00], [0xff, 0xd0, 0x3d]),
                     shortcut("Подкасты", "podcast", "landing:non_music:1", [0x1f, 0xb5, 0x4a], [0x9b, 0xe8, 0x5a]),
+                    shortcut("Концерты", "concerts", "concerts", [0x8c, 0x3b, 0xff], [0xd4, 0x6b, 0xff]),
                 ],
             )];
             let page = |head| PageData { has_search: true, unsure: true, ..PageData::new("Что послушать", head) };
@@ -468,7 +469,7 @@ fn collection(api: &Api, gaps: &Gaps) -> Result<PageData, String> {
         .and_then(|u| u.as_str())
         .map(String::from);
     let likes = Block { subtitle: tracks_word(c.likes_count), image: heart, more: Some(Key::Likes), ..Block::new(LIKES_HEAD, "Мне нравится") };
-    let preview = Block::tracks("", c.likes_preview.into_iter().take(3).collect());
+    let preview = Block { kind: TRACK_COLUMNS, ..Block::tracks("", c.likes_preview.into_iter().take(15).collect()) };
     let first_names = |names: Vec<String>| names.into_iter().take(3).collect::<Vec<_>>().join(", ");
     let pls: Vec<_> = c.playlist_tabs.first().map(|t| t.1.clone()).unwrap_or_default();
     let als: Vec<_> = c.album_tabs.first().map(|t| t.1.clone()).unwrap_or_default();

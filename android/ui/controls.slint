@@ -122,25 +122,31 @@ export component Toggle inherits Rectangle {
 export component WaveSeek inherits TouchArea {
     in property <float> progress;
     in property <bool> moving;
+    in property <bool> loading;
+    in property <bool> can-seek: true;
     // Волну видно, хотя бы пока она опадает.
     out property <bool> waves: root.swell > 0;
+    // Пользователь пытается промотать, пока трек ещё не готов.
+    out property <bool> blocked-touch: self.pressed && !root.can-seek;
     in property <color> ink: #fff;
     callback seek(float);
+    enabled: root.can-seek || root.loading;
+    property <bool> dragging: self.pressed && root.can-seek;
     property <float> drag: clamp(self.mouse-x / self.width, 0, 1);
-    property <float> shown: self.pressed ? self.drag : clamp(root.progress, 0, 1);
+    property <float> shown: root.dragging ? self.drag : clamp(root.progress, 0, 1);
     property <length> at: self.width * self.shown;
     property <length> stroke: 4px;
     // Высота гребней: 1 полная, 0 ровная линия.
-    property <float> swell: root.moving && !self.pressed ? 1 : 0;
+    property <float> swell: root.moving && !root.dragging ? 1 : 0;
     animate swell { duration: 450ms; easing: ease-in-out; }
     height: 40px;
     accessible-role: slider;
-    accessible-enabled: root.enabled;
+    accessible-enabled: root.can-seek;
     accessible-label: "Перемотка";
     accessible-value: Math.round(root.shown * 100);
     accessible-value-minimum: 0;
     accessible-value-maximum: 100;
-    Rectangle {
+    if !(root.loading && !root.can-seek): Rectangle {
         x: 0;
         width: max(0px, root.at - 6px);
         height: 24px;
@@ -172,26 +178,43 @@ export component WaveSeek inherits TouchArea {
             background: root.ink;
         }
     }
-    Rectangle {
+    if !(root.loading && !root.can-seek): Rectangle {
         x: root.at + 6px;
         width: max(0px, root.width - self.x);
         height: root.stroke;
         border-radius: root.stroke / 2;
         background: root.ink.with-alpha(0.24);
     }
+    if root.loading: Rectangle {
+        x: 0;
+        width: root.width;
+        height: root.blocked-touch ? 6px : root.stroke;
+        animate height { duration: T.quick; }
+        border-radius: self.height / 2;
+        clip: true;
+        background: root.ink.with-alpha(root.blocked-touch ? 0.34 : 0.22);
+        Rectangle {
+            property <float> phase: mod(animation-tick() / 1ms, 1200) / 1200;
+            width: parent.width * 0.36;
+            height: parent.height;
+            x: -self.width + (parent.width + self.width) * self.phase;
+            border-radius: self.height / 2;
+            background: @linear-gradient(90deg, transparent 0%, root.ink.with-alpha(0.85) 50%, transparent 100%);
+        }
+    }
     Rectangle {
         x: clamp(root.at - self.width / 2, 0px, root.width - self.width);
         width: 4px;
-        height: root.pressed ? 28px : 20px;
+        height: root.dragging ? 28px : root.blocked-touch ? 24px : 20px;
         border-radius: 2px;
         background: root.ink;
-        // Бледный бегунок: мотать пока нечего.
-        opacity: root.enabled ? 1 : 0.38;
+        // Бледный бегунок: мотать пока нечего; на касание мягко подсвечивается.
+        opacity: root.can-seek ? 1 : root.blocked-touch ? 0.85 : 0.38;
         animate height { duration: T.quick; }
-        animate opacity { duration: T.smooth; }
+        animate opacity { duration: T.quick; }
     }
     pointer-event(e) => {
-        if e.kind == PointerEventKind.up {
+        if e.kind == PointerEventKind.up && root.can-seek {
             root.seek(self.drag);
         }
     }
