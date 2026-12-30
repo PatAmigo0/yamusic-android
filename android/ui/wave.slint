@@ -46,6 +46,8 @@ export component FadingPhoto inherits Rectangle {
     function take() {
         self.shown = self.source.width > 0;
         self.settling = true;
+        // Прошлое переключение ещё не кончилось: срок отсчитывается от этого.
+        melting.restart();
         if self.shown {
             self.on-second = !self.on-second;
             if self.on-second {
@@ -74,7 +76,7 @@ export component FadingPhoto inherits Rectangle {
         opacity: root.shown && root.on-second ? 1 : 0;
         animate opacity { duration: T.fade; easing: ease-in-out; }
     }
-    Timer {
+    melting := Timer {
         interval: T.fade + 50ms;
         running: root.settling;
         triggered => {
