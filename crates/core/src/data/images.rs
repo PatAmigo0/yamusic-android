@@ -285,6 +285,53 @@ fn fitted(w: u32, h: u32, px: u32) -> Option<(usize, usize)> {
     (w.max(h) > px && w.min(h) > 1).then(|| (side(w), side(h)))
 }
 
+/// RGB8 -> RGBA8 (A = 255) без промежуточных проверок ёмкости в цикле.
+#[cfg(target_arch = "aarch64")]
+fn rgb_to_rgba(rgb: &[u8]) -> Vec<u8> {
+    use std::arch::aarch64::*;
+    let px = rgb.len() / 3;
+    let mut pixels = Vec::with_capacity(px * 4);
+    let vec_chunks = px / 16;
+    // SAFETY: AArch64 baseline гарантирует NEON; `rgb` содержит не менее `px * 3 >= vec_chunks * 48`
+    // байт, `pixels` выделен на `px * 4 >= vec_chunks * 64` байт, хвост дописывает ровно до `px * 4`.
+    unsafe {
+        let alpha = vdupq_n_u8(255);
+        let (mut src, mut dst) = (rgb.as_ptr(), pixels.as_mut_ptr());
+        for _ in 0..vec_chunks {
+            let c = vld3q_u8(src);
+            vst4q_u8(dst, uint8x16x4_t(c.0, c.1, c.2, alpha));
+            src = src.add(48);
+            dst = dst.add(64);
+        }
+        for c in rgb[vec_chunks * 48..px * 3].chunks_exact(3) {
+            *dst = c[0];
+            *dst.add(1) = c[1];
+            *dst.add(2) = c[2];
+            *dst.add(3) = 255;
+            dst = dst.add(4);
+        }
+        pixels.set_len(px * 4);
+    }
+    pixels
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+fn rgb_to_rgba(rgb: &[u8]) -> Vec<u8> {
+    let px = rgb.len() / 3;
+    let mut pixels = Vec::with_capacity(px * 4);
+    for (d, c) in pixels.spare_capacity_mut()[..px * 4].chunks_exact_mut(4).zip(rgb.chunks_exact(3)) {
+        d[0].write(c[0]);
+        d[1].write(c[1]);
+        d[2].write(c[2]);
+        d[3].write(255);
+    }
+    // SAFETY: все `px * 4` байт в `spare_capacity_mut()[..px * 4]` записаны выше.
+    unsafe {
+        pixels.set_len(px * 4);
+    }
+    pixels
+}
+
 /// Декодировать JPEG напрямую через вендорный `zune-jpeg`, без копии сжатого файла и повторного
 /// разбора заголовков, которые делает обёртка `image::ImageReader`.
 fn decode_jpeg(bytes: &[u8], px: u32) -> Option<RgbaImage> {
@@ -307,10 +354,7 @@ fn decode_jpeg(bytes: &[u8], px: u32) -> Option<RgbaImage> {
         let pixels = shrink::<3>(rgb, (w, h), to);
         return Some(RgbaImage { pixels, width: to.0 as u32, height: to.1 as u32 });
     }
-    let mut pixels = Vec::with_capacity(w * h * 4);
-    for c in rgb.chunks_exact(3) {
-        pixels.extend_from_slice(&[c[0], c[1], c[2], 255]);
-    }
+    let pixels = rgb_to_rgba(&rgb[..w * h * 3]);
     Some(RgbaImage { pixels, width: w32, height: h32 })
 }
 

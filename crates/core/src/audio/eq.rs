@@ -320,9 +320,18 @@ impl Eq {
         }
         for part in sound.chunks_mut(channels * STEP) {
             self.update_bands();
-            for (i, frame) in part.chunks_exact_mut(channels).enumerate() {
-                let gain = self.preamp.at(self.frame + i as u64);
-                frame.iter_mut().for_each(|x| *x *= gain);
+            if self.preamp.to.is_empty() {
+                let gain = self.preamp.from.1;
+                if gain != 1.0 {
+                    for x in part.iter_mut() {
+                        *x *= gain;
+                    }
+                }
+            } else {
+                for (i, frame) in part.chunks_exact_mut(channels).enumerate() {
+                    let gain = self.preamp.at(self.frame + i as u64);
+                    frame.iter_mut().for_each(|x| *x *= gain);
+                }
             }
             if let [left, right] = &mut self.state[..] {
                 for (band, state) in self.bands.iter().zip(left.iter_mut().zip(right)) {

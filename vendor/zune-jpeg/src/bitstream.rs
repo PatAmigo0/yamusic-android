@@ -104,6 +104,86 @@ macro_rules! decode_huff {
     };
 }
 
+/// Subset of `BitStream` state touched by cold marker/EOF refills, passed by value so `&mut BitStream`
+/// does not escape `decode_mcu_block` and LLVM can keep the hot bitstream fields in registers.
+#[derive(Clone, Copy)]
+struct SlowBits {
+    buffer: u64,
+    aligned_buffer: u64,
+    bits_left: u8,
+    marker: Option<Marker>,
+    overread_by: usize,
+}
+
+#[cold]
+#[inline(never)]
+fn refill_slow<T: ZByteReaderTrait>(
+    mut s: SlowBits,
+    reader: &mut ZReader<T>,
+) -> Result<(SlowBits, bool), DecodeErrors> {
+    macro_rules! refill {
+        ($buffer:expr,$byte:expr,$bits_left:expr) => {
+            // read a byte from the stream
+            $byte = u64::from(reader.read_u8());
+            s.overread_by += usize::from(reader.eof()?);
+            // append to the buffer
+            // JPEG is a MSB type buffer so that means we append this
+            // to the lower end (0..8) of the buffer and push the rest bits above..
+            $buffer = ($buffer << 8) | $byte;
+            // Increment bits left
+            $bits_left += 8;
+            // Check for special case of 0xFF, to see if it's a stream or a marker
+            if $byte == 0xff {
+                // read next byte
+                let mut next_byte = u64::from(reader.read_u8());
+                // Byte stuffing, if we encounter byte stuff, we skip the byte
+                if next_byte != 0x00 {
+                    // skip that byte we read
+                    while next_byte == 0xFF {
+                        next_byte = u64::from(reader.read_u8());
+                    }
+
+                    if next_byte != 0x00 {
+                        // Undo the byte append and return
+                        $buffer >>= 8;
+                        $bits_left -= 8;
+
+                        if $bits_left != 0 {
+                            s.aligned_buffer = $buffer << (64 - $bits_left);
+                        }
+
+                        let marker = Marker::from_u8(next_byte as u8);
+                        s.marker = marker;
+
+                        if let Some(Marker::UNKNOWN(_)) = marker {
+                            return Err(DecodeErrors::FormatStatic("Unknown marker in bit stream"));
+                        }
+                        if next_byte == 0xD9 {
+                            // special handling for eoi, fill some bytes, even if its zero,
+                            // removes some panics
+                            s.buffer <<= 8;
+                            s.bits_left += 8;
+                            s.aligned_buffer = s.buffer << (64 - s.bits_left);
+                        }
+
+                        return Ok((s, false));
+                    }
+                }
+            }
+        };
+    }
+
+    let mut byte;
+    // 4 refills, if all succeed the stream should contain enough bits to decode a value
+    refill!(s.buffer, byte, s.bits_left);
+    refill!(s.buffer, byte, s.bits_left);
+    refill!(s.buffer, byte, s.bits_left);
+    refill!(s.buffer, byte, s.bits_left);
+    // Construct an MSB buffer whose top bits are the bitstream we are currently holding.
+    s.aligned_buffer = s.buffer << (64 - s.bits_left);
+    Ok((s, true))
+}
+
 /// A `BitStream` struct, a bit by bit reader with super powers
 ///
 #[rustfmt::skip]
@@ -224,80 +304,26 @@ impl BitStream {
 
                 reader.rewind(4)?;
             }
-            return self.refill_slow(reader);
+            let (s, ok) = refill_slow(
+                SlowBits {
+                    buffer: self.buffer,
+                    aligned_buffer: self.aligned_buffer,
+                    bits_left: self.bits_left,
+                    marker: self.marker,
+                    overread_by: self.overread_by,
+                },
+                reader,
+            )?;
+            self.buffer = s.buffer;
+            self.aligned_buffer = s.aligned_buffer;
+            self.bits_left = s.bits_left;
+            self.marker = s.marker;
+            self.overread_by = s.overread_by;
+            return Ok(ok);
         }
         return Ok(true);
     }
 
-    #[cold]
-    #[inline(never)]
-    fn refill_slow<T>(&mut self, reader: &mut ZReader<T>) -> Result<bool, DecodeErrors>
-    where
-        T: ZByteReaderTrait
-    {
-        macro_rules! refill {
-            ($buffer:expr,$byte:expr,$bits_left:expr) => {
-                // read a byte from the stream
-                $byte = u64::from(reader.read_u8());
-                self.overread_by += usize::from(reader.eof()?);
-                // append to the buffer
-                // JPEG is a MSB type buffer so that means we append this
-                // to the lower end (0..8) of the buffer and push the rest bits above..
-                $buffer = ($buffer << 8) | $byte;
-                // Increment bits left
-                $bits_left += 8;
-                // Check for special case  of OxFF, to see if it's a stream or a marker
-                if $byte == 0xff {
-                    // read next byte
-                    let mut next_byte = u64::from(reader.read_u8());
-                    // Byte snuffing, if we encounter byte snuff, we skip the byte
-                    if next_byte != 0x00 {
-                        // skip that byte we read
-                        while next_byte == 0xFF {
-                            next_byte = u64::from(reader.read_u8());
-                        }
-
-                        if next_byte != 0x00 {
-                            // Undo the byte append and return
-                            $buffer >>= 8;
-                            $bits_left -= 8;
-
-                            if $bits_left != 0 {
-                                self.aligned_buffer = $buffer << (64 - $bits_left);
-                            }
-
-                            let marker = Marker::from_u8(next_byte as u8);
-                            self.marker = marker;
-
-                            if let Some(Marker::UNKNOWN(_)) = marker{
-                                return Err(DecodeErrors::FormatStatic("Unknown marker in bit stream"));
-                            }
-                            if next_byte == 0xD9 {
-                                // special handling for eoi, fill some bytes,even if its zero,
-                                // removes some panics
-                                self.buffer <<= 8;
-                                self.bits_left += 8;
-                                self.aligned_buffer = self.buffer << (64 - self.bits_left);
-                            }
-
-                            return Ok(false);
-                        }
-                    }
-                }
-            };
-        }
-
-        let mut byte;
-        // 4 refills, if all succeed the stream should contain enough bits to decode a
-        // value
-        refill!(self.buffer, byte, self.bits_left);
-        refill!(self.buffer, byte, self.bits_left);
-        refill!(self.buffer, byte, self.bits_left);
-        refill!(self.buffer, byte, self.bits_left);
-        // Construct an MSB buffer whose top bits are the bitstream we are currently holding.
-        self.aligned_buffer = self.buffer << (64 - self.bits_left);
-        Ok(true)
-    }
     /// Decode the DC coefficient in a MCU block.
     ///
     /// The decoded coefficient is written to `dc_prediction`

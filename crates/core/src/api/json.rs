@@ -129,6 +129,38 @@ pub struct Json<'a> {
 /// Рядом ничего нет: корень ответа рядом с самим собой не лежит.
 const NOTHING: u32 = u32::MAX;
 
+/// Встроенное сравнение коротких JSON-ключей без `memcmp@plt`.
+#[inline(always)]
+fn key_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let n = a.len();
+    if n == 0 {
+        return true;
+    }
+    if a[0] != b[0] || a[n - 1] != b[n - 1] {
+        return false;
+    }
+    let mut i = 0;
+    while i + 8 <= n {
+        let x = u64::from_ne_bytes(a[i..i + 8].try_into().unwrap());
+        let y = u64::from_ne_bytes(b[i..i + 8].try_into().unwrap());
+        if x != y {
+            return false;
+        }
+        i += 8;
+    }
+    while i < n {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 impl<'a> Json<'a> {
     pub const NULL: Json<'static> = Json { reply: &Reply { text: String::new(), unescaped: String::new(), nodes: Vec::new(), root: 0 }, at: 0, beside: NOTHING };
 
@@ -137,13 +169,19 @@ impl<'a> Json<'a> {
         self.reply.nodes.get(self.at as usize).copied().unwrap_or(Node::Null)
     }
 
+    #[cold]
+    #[inline(never)]
+    fn get_beside(self, key: &str) -> Option<Json<'a>> {
+        Json { at: self.beside, beside: NOTHING, ..self }.get(key)
+    }
+
     #[inline]
     pub fn get(self, key: &str) -> Option<Json<'a>> {
         // У повторённого ключа, как и у `Value`, считается последнее значение.
-        let own = self.as_object()?.filter(|(name, _)| *name == key).last();
+        let own = self.as_object()?.filter(|(name, _)| key_eq(name, key)).last();
         match own {
             Some((_, value)) => Some(value),
-            None if self.beside != NOTHING && BESIDE.contains(&key) => Json { at: self.beside, beside: NOTHING, ..self }.get(key),
+            None if self.beside != NOTHING && BESIDE.contains(&key) => self.get_beside(key),
             None => None,
         }
     }
@@ -152,7 +190,7 @@ impl<'a> Json<'a> {
     #[inline]
     pub(crate) fn beside_get(self, key: &str) -> Option<Json<'a>> {
         (self.beside != NOTHING && BESIDE.contains(&key))
-            .then(|| Json { at: self.beside, beside: NOTHING, ..self }.get(key))
+            .then(|| self.get_beside(key))
             .flatten()
     }
 
@@ -511,5 +549,20 @@ mod tests {
         }
         assert!(Json::NULL.is_null() && Json::NULL.get("x").is_none() && Json::NULL.as_str().is_none());
         assert!(Reply::default().root().is_null());
+    }
+
+    #[test]
+    fn key_eq_matches_std_str_eq_for_all_short_and_word_lengths() {
+        for len in 0..=20 {
+            let a: String = (0..len).map(|i| (b'a' + (i % 26) as u8) as char).collect();
+            assert!(key_eq(&a, &a));
+            assert!(!key_eq(&a, &format!("{a}x")));
+            for pos in 0..len {
+                let mut bytes = a.clone().into_bytes();
+                bytes[pos] ^= 1;
+                let b = String::from_utf8(bytes).unwrap();
+                assert!(!key_eq(&a, &b), "len={len} pos={pos}");
+            }
+        }
     }
 }

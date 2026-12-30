@@ -19,7 +19,7 @@ diff -ruN a/zune-jpeg/src/bitstream.rs b/zune-jpeg/src/bitstream.rs
              }
  
              $symbol >>= (16-code_length);
-@@ -99,7 +97,7 @@
+@@ -99,16 +97,97 @@
              );
          }
          if code_length> i32::from(($stream).bits_left){
@@ -28,7 +28,89 @@ diff -ruN a/zune-jpeg/src/bitstream.rs b/zune-jpeg/src/bitstream.rs
          }
          // drop bits read
          ($stream).drop_bits(code_length as u8);
-@@ -109,6 +107,7 @@
+     };
+ }
+ 
++/// Subset of `BitStream` state touched by cold marker/EOF refills, passed by value so `&mut BitStream`
++/// does not escape `decode_mcu_block` and LLVM can keep the hot bitstream fields in registers.
++#[derive(Clone, Copy)]
++struct SlowBits {
++    buffer: u64,
++    aligned_buffer: u64,
++    bits_left: u8,
++    marker: Option<Marker>,
++    overread_by: usize,
++}
++
++#[cold]
++#[inline(never)]
++fn refill_slow<T: ZByteReaderTrait>(
++    mut s: SlowBits,
++    reader: &mut ZReader<T>,
++) -> Result<(SlowBits, bool), DecodeErrors> {
++    macro_rules! refill {
++        ($buffer:expr,$byte:expr,$bits_left:expr) => {
++            // read a byte from the stream
++            $byte = u64::from(reader.read_u8());
++            s.overread_by += usize::from(reader.eof()?);
++            // append to the buffer
++            // JPEG is a MSB type buffer so that means we append this
++            // to the lower end (0..8) of the buffer and push the rest bits above..
++            $buffer = ($buffer << 8) | $byte;
++            // Increment bits left
++            $bits_left += 8;
++            // Check for special case of 0xFF, to see if it's a stream or a marker
++            if $byte == 0xff {
++                // read next byte
++                let mut next_byte = u64::from(reader.read_u8());
++                // Byte stuffing, if we encounter byte stuff, we skip the byte
++                if next_byte != 0x00 {
++                    // skip that byte we read
++                    while next_byte == 0xFF {
++                        next_byte = u64::from(reader.read_u8());
++                    }
++
++                    if next_byte != 0x00 {
++                        // Undo the byte append and return
++                        $buffer >>= 8;
++                        $bits_left -= 8;
++
++                        if $bits_left != 0 {
++                            s.aligned_buffer = $buffer << (64 - $bits_left);
++                        }
++
++                        let marker = Marker::from_u8(next_byte as u8);
++                        s.marker = marker;
++
++                        if let Some(Marker::UNKNOWN(_)) = marker {
++                            return Err(DecodeErrors::FormatStatic("Unknown marker in bit stream"));
++                        }
++                        if next_byte == 0xD9 {
++                            // special handling for eoi, fill some bytes, even if its zero,
++                            // removes some panics
++                            s.buffer <<= 8;
++                            s.bits_left += 8;
++                            s.aligned_buffer = s.buffer << (64 - s.bits_left);
++                        }
++
++                        return Ok((s, false));
++                    }
++                }
++            }
++        };
++    }
++
++    let mut byte;
++    // 4 refills, if all succeed the stream should contain enough bits to decode a value
++    refill!(s.buffer, byte, s.bits_left);
++    refill!(s.buffer, byte, s.bits_left);
++    refill!(s.buffer, byte, s.bits_left);
++    refill!(s.buffer, byte, s.bits_left);
++    // Construct an MSB buffer whose top bits are the bitstream we are currently holding.
++    s.aligned_buffer = s.buffer << (64 - s.bits_left);
++    Ok((s, true))
++}
++
  /// A `BitStream` struct, a bit by bit reader with super powers
  ///
  #[rustfmt::skip]
@@ -36,7 +118,7 @@ diff -ruN a/zune-jpeg/src/bitstream.rs b/zune-jpeg/src/bitstream.rs
  pub(crate) struct BitStream {
      /// A MSB type buffer that is used for some certain operations
      pub buffer:              u64,
-@@ -180,11 +179,62 @@
+@@ -180,63 +259,6 @@
      where
          T: ZByteReaderTrait
      {
@@ -45,123 +127,65 @@ diff -ruN a/zune-jpeg/src/bitstream.rs b/zune-jpeg/src/bitstream.rs
 -        /// buffer-> our io buffer, because rust macros cannot get values from
 -        /// the surrounding environment bits_left-> number of bits left
 -        /// to full refill
-+        // 32 bits is enough for a decode(16 bits) and receive_extend(max 16 bits)
-+        if self.bits_left < 32 {
-+            if self.marker.is_some() || self.seen_eoi {
-+                // found a marker, or we are in EOI
-+                // also we are in over-reading mode, where we fill it with zeroes
-+
-+                // fill with zeroes
-+                self.buffer <<= 32;
-+                self.bits_left += 32;
-+                self.aligned_buffer = self.buffer << (64 - self.bits_left);
-+                return Ok(true);
-+            }
-+
-+            if self.overread_by > 0 {
-+                if self.bits_left == 0 {
-+                    return Err(DecodeErrors::ExhaustedData);
-+                }
-+                // We already hit EOF while refilling. Continue consuming the buffered bits
-+                // but don't synthesize additional bytes from zero-fill.
-+                return Ok(true);
-+            }
-+
-+            // we optimize for the case where we don't have 255 in the stream and have 4 bytes left
-+            // as it is the common case
-+            //
-+            // so we always read 4 bytes, if read_fixed_bytes errors out, the cursor is
-+            // guaranteed not to advance in case of failure (is this true), so
-+            // we revert the read later on (if we have 255), if this fails, we use the normal
-+            // byte at a time read
-+
-+            if let Ok(bytes) = reader.read_fixed_bytes_or_error::<4>() {
-+                // we have 4 bytes to spare, read the 4 bytes into a temporary buffer
-+                // create buffer
-+                let msb_buf = u32::from_be_bytes(bytes);
-+                // check if we have 0xff
-+                if !has_byte(msb_buf, 255) {
-+                    self.bits_left += 32;
-+                    self.buffer <<= 32;
-+                    self.buffer |= u64::from(msb_buf);
-+                    self.aligned_buffer = self.buffer << (64 - self.bits_left);
-+                    return Ok(true);
-+                }
-+
-+                reader.rewind(4)?;
-+            }
-+            return self.refill_slow(reader);
-+        }
-+        return Ok(true);
-+    }
-+
-+    #[cold]
-+    #[inline(never)]
-+    fn refill_slow<T>(&mut self, reader: &mut ZReader<T>) -> Result<bool, DecodeErrors>
-+    where
-+        T: ZByteReaderTrait
-+    {
-         macro_rules! refill {
-             ($buffer:expr,$byte:expr,$bits_left:expr) => {
-                 // read a byte from the stream
-@@ -220,7 +270,7 @@
-                             self.marker = marker;
- 
-                             if let Some(Marker::UNKNOWN(_)) = marker{
+-        macro_rules! refill {
+-            ($buffer:expr,$byte:expr,$bits_left:expr) => {
+-                // read a byte from the stream
+-                $byte = u64::from(reader.read_u8());
+-                self.overread_by += usize::from(reader.eof()?);
+-                // append to the buffer
+-                // JPEG is a MSB type buffer so that means we append this
+-                // to the lower end (0..8) of the buffer and push the rest bits above..
+-                $buffer = ($buffer << 8) | $byte;
+-                // Increment bits left
+-                $bits_left += 8;
+-                // Check for special case  of OxFF, to see if it's a stream or a marker
+-                if $byte == 0xff {
+-                    // read next byte
+-                    let mut next_byte = u64::from(reader.read_u8());
+-                    // Byte snuffing, if we encounter byte snuff, we skip the byte
+-                    if next_byte != 0x00 {
+-                        // skip that byte we read
+-                        while next_byte == 0xFF {
+-                            next_byte = u64::from(reader.read_u8());
+-                        }
+-
+-                        if next_byte != 0x00 {
+-                            // Undo the byte append and return
+-                            $buffer >>= 8;
+-                            $bits_left -= 8;
+-
+-                            if $bits_left != 0 {
+-                                self.aligned_buffer = $buffer << (64 - $bits_left);
+-                            }
+-
+-                            let marker = Marker::from_u8(next_byte as u8);
+-                            self.marker = marker;
+-
+-                            if let Some(Marker::UNKNOWN(_)) = marker{
 -                                return Err(DecodeErrors::Format("Unknown marker in bit stream".to_string()));
-+                                return Err(DecodeErrors::FormatStatic("Unknown marker in bit stream"));
-                             }
-                             if next_byte == 0xD9 {
-                                 // special handling for eoi, fill some bytes,even if its zero,
-@@ -237,65 +287,16 @@
-             };
-         }
+-                            }
+-                            if next_byte == 0xD9 {
+-                                // special handling for eoi, fill some bytes,even if its zero,
+-                                // removes some panics
+-                                self.buffer <<= 8;
+-                                self.bits_left += 8;
+-                                self.aligned_buffer = self.buffer << (64 - self.bits_left);
+-                            }
+-
+-                            return Ok(false);
+-                        }
+-                    }
+-                }
+-            };
+-        }
+-
+         // 32 bits is enough for a decode(16 bits) and receive_extend(max 16 bits)
+         if self.bits_left < 32 {
+             if self.marker.is_some() || self.seen_eoi {
+@@ -282,21 +304,26 @@
  
--        // 32 bits is enough for a decode(16 bits) and receive_extend(max 16 bits)
--        if self.bits_left < 32 {
--            if self.marker.is_some() || self.seen_eoi {
--                // found a marker, or we are in EOI
--                // also we are in over-reading mode, where we fill it with zeroes
--
--                // fill with zeroes
--                self.buffer <<= 32;
--                self.bits_left += 32;
--                self.aligned_buffer = self.buffer << (64 - self.bits_left);
--                return Ok(true);
--            }
--
--            if self.overread_by > 0 {
--                if self.bits_left == 0 {
--                    return Err(DecodeErrors::ExhaustedData);
--                }
--                // We already hit EOF while refilling. Continue consuming the buffered bits
--                // but don't synthesize additional bytes from zero-fill.
--                return Ok(true);
--            }
--
--            // we optimize for the case where we don't have 255 in the stream and have 4 bytes left
--            // as it is the common case
--            //
--            // so we always read 4 bytes, if read_fixed_bytes errors out, the cursor is
--            // guaranteed not to advance in case of failure (is this true), so
--            // we revert the read later on (if we have 255), if this fails, we use the normal
--            // byte at a time read
--
--            if let Ok(bytes) = reader.read_fixed_bytes_or_error::<4>() {
--                // we have 4 bytes to spare, read the 4 bytes into a temporary buffer
--                // create buffer
--                let msb_buf = u32::from_be_bytes(bytes);
--                // check if we have 0xff
--                if !has_byte(msb_buf, 255) {
--                    self.bits_left += 32;
--                    self.buffer <<= 32;
--                    self.buffer |= u64::from(msb_buf);
--                    self.aligned_buffer = self.buffer << (64 - self.bits_left);
--                    return Ok(true);
--                }
--
--                reader.rewind(4)?;
--            }
+                 reader.rewind(4)?;
+             }
 -            // This serves two reasons,
 -            // 1: Make clippy shut up
 -            // 2: Favour register reuse
@@ -174,22 +198,30 @@ diff -ruN a/zune-jpeg/src/bitstream.rs b/zune-jpeg/src/bitstream.rs
 -            refill!(self.buffer, byte, self.bits_left);
 -            // Construct an MSB buffer whose top bits are the bitstream we are currently holding.
 -            self.aligned_buffer = self.buffer << (64 - self.bits_left);
--        }
--        return Ok(true);
-+        let mut byte;
-+        // 4 refills, if all succeed the stream should contain enough bits to decode a
-+        // value
-+        refill!(self.buffer, byte, self.bits_left);
-+        refill!(self.buffer, byte, self.bits_left);
-+        refill!(self.buffer, byte, self.bits_left);
-+        refill!(self.buffer, byte, self.bits_left);
-+        // Construct an MSB buffer whose top bits are the bitstream we are currently holding.
-+        self.aligned_buffer = self.buffer << (64 - self.bits_left);
-+        Ok(true)
++            let (s, ok) = refill_slow(
++                SlowBits {
++                    buffer: self.buffer,
++                    aligned_buffer: self.aligned_buffer,
++                    bits_left: self.bits_left,
++                    marker: self.marker,
++                    overread_by: self.overread_by,
++                },
++                reader,
++            )?;
++            self.buffer = s.buffer;
++            self.aligned_buffer = s.aligned_buffer;
++            self.bits_left = s.bits_left;
++            self.marker = s.marker;
++            self.overread_by = s.overread_by;
++            return Ok(ok);
+         }
+         return Ok(true);
      }
++
      /// Decode the DC coefficient in a MCU block.
      ///
-@@ -382,6 +383,27 @@
+     /// The decoded coefficient is written to `dc_prediction`
+@@ -382,6 +409,27 @@
      where
          T: ZByteReaderTrait
      {
@@ -217,7 +249,7 @@ diff -ruN a/zune-jpeg/src/bitstream.rs b/zune-jpeg/src/bitstream.rs
          // Get fast AC table as a reference before we enter the hot path
          let ac_lookup = ac_table.ac_lookup.as_ref().unwrap();
  
-@@ -389,8 +411,8 @@
+@@ -389,8 +437,8 @@
          // Decode AC coefficients
          let mut pos: usize = 1;
          if  self.bits_left < 1 && self.marker.is_some() {
@@ -228,7 +260,7 @@ diff -ruN a/zune-jpeg/src/bitstream.rs b/zune-jpeg/src/bitstream.rs
              ));
          }
          // decode DC, dc prediction will contain the value
-@@ -408,7 +430,7 @@
+@@ -408,7 +456,7 @@
              if fast_ac != 0 {
                  //  FAST AC path
                  pos += ((fast_ac >> 4) & 15) as usize; // run
@@ -237,7 +269,7 @@ diff -ruN a/zune-jpeg/src/bitstream.rs b/zune-jpeg/src/bitstream.rs
  
                  block[t_pos] = i32::from(fast_ac >> 8) * (qt_table[t_pos]); // Value
                  self.drop_bits((fast_ac & 15) as u8);
-@@ -423,7 +445,7 @@
+@@ -423,7 +471,7 @@
                      pos += r as usize;
                      r = self.get_bits(symbol as u8);
                      symbol = huff_extend(r, symbol);
@@ -246,7 +278,7 @@ diff -ruN a/zune-jpeg/src/bitstream.rs b/zune-jpeg/src/bitstream.rs
  
                      block[t_pos] = symbol * qt_table[t_pos];
  
-@@ -550,8 +572,8 @@
+@@ -550,8 +598,8 @@
              // if we find a marker, it may happens we don't refill.
              // So let's confirm again that refill worked
              if self.bits_left < 1 {
@@ -257,7 +289,7 @@ diff -ruN a/zune-jpeg/src/bitstream.rs b/zune-jpeg/src/bitstream.rs
                  ));
              }
          }
-@@ -594,7 +616,7 @@
+@@ -594,7 +642,7 @@
              if fac != 0 {
                  // fast ac path
                  k += ((fac >> 4) & 15) as usize; // run
@@ -266,7 +298,7 @@ diff -ruN a/zune-jpeg/src/bitstream.rs b/zune-jpeg/src/bitstream.rs
                  self.drop_bits((fac & 15) as u8);
                  k += 1;
              } else {
-@@ -607,7 +629,7 @@
+@@ -607,7 +655,7 @@
                      k += r as usize;
                      r = self.get_bits(symbol as u8);
                      symbol = huff_extend(r, symbol);
@@ -275,7 +307,7 @@ diff -ruN a/zune-jpeg/src/bitstream.rs b/zune-jpeg/src/bitstream.rs
                      k += 1;
                  } else {
                      if r != 15 {
-@@ -681,14 +703,14 @@
+@@ -681,14 +729,14 @@
  
                  if k <= self.spec_end {
                      'advance_nonzero: loop {
@@ -293,7 +325,7 @@ diff -ruN a/zune-jpeg/src/bitstream.rs b/zune-jpeg/src/bitstream.rs
                                      ));
                                  }
                              }
-@@ -717,7 +739,7 @@
+@@ -717,7 +765,7 @@
                  }
  
                  if symbol != 0 {
@@ -302,7 +334,7 @@ diff -ruN a/zune-jpeg/src/bitstream.rs b/zune-jpeg/src/bitstream.rs
                      // output new non-zero coefficient.
                      block[pos & 63] = symbol as i16;
                  }
-@@ -735,7 +757,7 @@
+@@ -735,7 +783,7 @@
                  self.refill(reader)?;
  
                  while k <= self.spec_end {
@@ -311,6 +343,43 @@ diff -ruN a/zune-jpeg/src/bitstream.rs b/zune-jpeg/src/bitstream.rs
  
                      if *coefficient != 0 && self.get_bit() == 1 {
                          // check if we already modified it, if so do nothing, otherwise
+diff -ruN a/zune-jpeg/src/color_convert.rs b/zune-jpeg/src/color_convert.rs
+--- zune-jpeg/src/color_convert.rs
++++ zune-jpeg/src/color_convert.rs
+@@ -57,7 +57,7 @@
+ use crate::decoder::ColorConvert16Ptr;
+ 
+ mod avx;
+-mod neon64;
++pub(crate) mod neon64;
+ mod scalar;
+ 
+ #[allow(unused_variables)]
+diff -ruN a/zune-jpeg/src/decoder.rs b/zune-jpeg/src/decoder.rs
+--- zune-jpeg/src/decoder.rs
++++ zune-jpeg/src/decoder.rs
+@@ -825,7 +825,9 @@
+     ///
+     ///
+     pub fn decode_into(&mut self, out: &mut [u8]) -> Result<(), DecodeErrors> {
+-        self.decode_headers_internal()?;
++        if !self.headers_decoded {
++            self.decode_headers_internal()?;
++        }
+ 
+         let expected_size = self.output_buffer_size().unwrap();
+ 
+@@ -865,7 +867,9 @@
+     /// # Errors
+     /// See DecodeErrors enum for list of possible errors during decoding
+     pub fn decode_headers(&mut self) -> Result<(), DecodeErrors> {
+-        self.decode_headers_internal()?;
++        if !self.headers_decoded {
++            self.decode_headers_internal()?;
++        }
+         Ok(())
+     }
+     /// Create a new decoder with the specified options to be used for decoding
 diff -ruN a/zune-jpeg/src/headers.rs b/zune-jpeg/src/headers.rs
 --- zune-jpeg/src/headers.rs
 +++ zune-jpeg/src/headers.rs
@@ -678,7 +747,104 @@ diff -ruN a/zune-jpeg/src/unsafe_utils_neon.rs b/zune-jpeg/src/unsafe_utils_neon
 diff -ruN a/zune-jpeg/src/worker.rs b/zune-jpeg/src/worker.rs
 --- zune-jpeg/src/worker.rs
 +++ zune-jpeg/src/worker.rs
-@@ -345,31 +345,23 @@
+@@ -284,6 +284,78 @@
+     }
+ }
+ 
++#[cfg(all(feature = "neon", target_arch = "aarch64"))]
++fn color_convert_ycbcr_rgb_neon(
++    mcu_block: &[&[i16]; MAX_COMPONENTS], width: usize, padded_width: usize, output: &mut [u8]
++) {
++    use crate::color_convert::neon64::ycbcr_to_rgb_neon;
++
++    let stride = width * 3;
++    let mut temp = [0u8; 48];
++    for (((y_width, cb_width), cr_width), out) in mcu_block[0]
++        .chunks_exact(padded_width)
++        .zip(mcu_block[1].chunks_exact(padded_width))
++        .zip(mcu_block[2].chunks_exact(padded_width))
++        .zip(output.chunks_exact_mut(stride))
++    {
++        if width < 16 {
++            if y_width.len() >= 16 && cb_width.len() >= 16 && cr_width.len() >= 16 {
++                ycbcr_to_rgb_neon(
++                    y_width[..16].try_into().unwrap(),
++                    cb_width[..16].try_into().unwrap(),
++                    cr_width[..16].try_into().unwrap(),
++                    &mut temp,
++                    &mut 0
++                );
++            } else {
++                let mut y_out = [0i16; 16];
++                let mut cb_out = [0i16; 16];
++                let mut cr_out = [0i16; 16];
++                let n = min(y_width.len(), 16);
++                y_out[..n].copy_from_slice(&y_width[..n]);
++                let n = min(cb_width.len(), 16);
++                cb_out[..n].copy_from_slice(&cb_width[..n]);
++                let n = min(cr_width.len(), 16);
++                cr_out[..n].copy_from_slice(&cr_width[..n]);
++                ycbcr_to_rgb_neon(&y_out, &cb_out, &cr_out, &mut temp, &mut 0);
++            }
++            out[..stride].copy_from_slice(&temp[..stride]);
++            continue;
++        }
++
++        for (((y, cb), cr), out_c) in y_width
++            .chunks_exact(16)
++            .zip(cb_width.chunks_exact(16))
++            .zip(cr_width.chunks_exact(16))
++            .zip(out.chunks_exact_mut(48))
++        {
++            ycbcr_to_rgb_neon(
++                y.try_into().unwrap(),
++                cb.try_into().unwrap(),
++                cr.try_into().unwrap(),
++                out_c,
++                &mut 0
++            );
++        }
++
++        let rem_px = width % 16;
++        if rem_px != 0 {
++            let start = width - 16;
++            ycbcr_to_rgb_neon(
++                y_width[start..start + 16].try_into().unwrap(),
++                cb_width[start..start + 16].try_into().unwrap(),
++                cr_width[start..start + 16].try_into().unwrap(),
++                &mut temp,
++                &mut 0
++            );
++            let skip = (16 - rem_px) * 3;
++            let dst_start = (width - rem_px) * 3;
++            let copy_len = rem_px * 3;
++            out[dst_start..dst_start + copy_len].copy_from_slice(&temp[skip..skip + copy_len]);
++        }
++    }
++}
++
+ /// Do color-conversion for interleaved MCU
+ #[allow(
+     clippy::similar_names,
+@@ -295,6 +367,17 @@
+     mcu_block: &[&[i16]; MAX_COMPONENTS], width: usize, padded_width: usize,
+     output_colorspace: ColorSpace, color_convert_16: ColorConvert16Ptr, output: &mut [u8]
+ ) {
++    #[cfg(all(feature = "neon", target_arch = "aarch64"))]
++    if output_colorspace == ColorSpace::RGB
++        && core::ptr::fn_addr_eq(
++            color_convert_16,
++            crate::color_convert::neon64::ycbcr_to_rgb_neon as ColorConvert16Ptr,
++        )
++    {
++        color_convert_ycbcr_rgb_neon(mcu_block, width, padded_width, output);
++        return;
++    }
++
+     let num_components = output_colorspace.num_components();
+ 
+     let stride = width * num_components;
+@@ -345,31 +428,23 @@
                  &mut 0
              );
          }

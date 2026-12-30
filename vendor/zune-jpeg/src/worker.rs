@@ -284,6 +284,78 @@ fn color_convert_cymk_to_rgb<const NUM_COMPONENTS: usize>(
     }
 }
 
+#[cfg(all(feature = "neon", target_arch = "aarch64"))]
+fn color_convert_ycbcr_rgb_neon(
+    mcu_block: &[&[i16]; MAX_COMPONENTS], width: usize, padded_width: usize, output: &mut [u8]
+) {
+    use crate::color_convert::neon64::ycbcr_to_rgb_neon;
+
+    let stride = width * 3;
+    let mut temp = [0u8; 48];
+    for (((y_width, cb_width), cr_width), out) in mcu_block[0]
+        .chunks_exact(padded_width)
+        .zip(mcu_block[1].chunks_exact(padded_width))
+        .zip(mcu_block[2].chunks_exact(padded_width))
+        .zip(output.chunks_exact_mut(stride))
+    {
+        if width < 16 {
+            if y_width.len() >= 16 && cb_width.len() >= 16 && cr_width.len() >= 16 {
+                ycbcr_to_rgb_neon(
+                    y_width[..16].try_into().unwrap(),
+                    cb_width[..16].try_into().unwrap(),
+                    cr_width[..16].try_into().unwrap(),
+                    &mut temp,
+                    &mut 0
+                );
+            } else {
+                let mut y_out = [0i16; 16];
+                let mut cb_out = [0i16; 16];
+                let mut cr_out = [0i16; 16];
+                let n = min(y_width.len(), 16);
+                y_out[..n].copy_from_slice(&y_width[..n]);
+                let n = min(cb_width.len(), 16);
+                cb_out[..n].copy_from_slice(&cb_width[..n]);
+                let n = min(cr_width.len(), 16);
+                cr_out[..n].copy_from_slice(&cr_width[..n]);
+                ycbcr_to_rgb_neon(&y_out, &cb_out, &cr_out, &mut temp, &mut 0);
+            }
+            out[..stride].copy_from_slice(&temp[..stride]);
+            continue;
+        }
+
+        for (((y, cb), cr), out_c) in y_width
+            .chunks_exact(16)
+            .zip(cb_width.chunks_exact(16))
+            .zip(cr_width.chunks_exact(16))
+            .zip(out.chunks_exact_mut(48))
+        {
+            ycbcr_to_rgb_neon(
+                y.try_into().unwrap(),
+                cb.try_into().unwrap(),
+                cr.try_into().unwrap(),
+                out_c,
+                &mut 0
+            );
+        }
+
+        let rem_px = width % 16;
+        if rem_px != 0 {
+            let start = width - 16;
+            ycbcr_to_rgb_neon(
+                y_width[start..start + 16].try_into().unwrap(),
+                cb_width[start..start + 16].try_into().unwrap(),
+                cr_width[start..start + 16].try_into().unwrap(),
+                &mut temp,
+                &mut 0
+            );
+            let skip = (16 - rem_px) * 3;
+            let dst_start = (width - rem_px) * 3;
+            let copy_len = rem_px * 3;
+            out[dst_start..dst_start + copy_len].copy_from_slice(&temp[skip..skip + copy_len]);
+        }
+    }
+}
+
 /// Do color-conversion for interleaved MCU
 #[allow(
     clippy::similar_names,
@@ -295,6 +367,17 @@ fn color_convert_ycbcr(
     mcu_block: &[&[i16]; MAX_COMPONENTS], width: usize, padded_width: usize,
     output_colorspace: ColorSpace, color_convert_16: ColorConvert16Ptr, output: &mut [u8]
 ) {
+    #[cfg(all(feature = "neon", target_arch = "aarch64"))]
+    if output_colorspace == ColorSpace::RGB
+        && core::ptr::fn_addr_eq(
+            color_convert_16,
+            crate::color_convert::neon64::ycbcr_to_rgb_neon as ColorConvert16Ptr,
+        )
+    {
+        color_convert_ycbcr_rgb_neon(mcu_block, width, padded_width, output);
+        return;
+    }
+
     let num_components = output_colorspace.num_components();
 
     let stride = width * num_components;

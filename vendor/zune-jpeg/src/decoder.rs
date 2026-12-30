@@ -825,7 +825,9 @@ where
     ///
     ///
     pub fn decode_into(&mut self, out: &mut [u8]) -> Result<(), DecodeErrors> {
-        self.decode_headers_internal()?;
+        if !self.headers_decoded {
+            self.decode_headers_internal()?;
+        }
 
         let expected_size = self.output_buffer_size().unwrap();
 
@@ -865,7 +867,9 @@ where
     /// # Errors
     /// See DecodeErrors enum for list of possible errors during decoding
     pub fn decode_headers(&mut self) -> Result<(), DecodeErrors> {
-        self.decode_headers_internal()?;
+        if !self.headers_decoded {
+            self.decode_headers_internal()?;
+        }
         Ok(())
     }
     /// Create a new decoder with the specified options to be used for decoding

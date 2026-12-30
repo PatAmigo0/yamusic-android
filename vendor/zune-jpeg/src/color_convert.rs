@@ -57,7 +57,7 @@ pub use crate::color_convert::avx::{ycbcr_to_rgb_avx2, ycbcr_to_rgba_avx2};
 use crate::decoder::ColorConvert16Ptr;
 
 mod avx;
-mod neon64;
+pub(crate) mod neon64;
 mod scalar;
 
 #[allow(unused_variables)]
