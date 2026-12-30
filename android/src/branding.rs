@@ -44,7 +44,9 @@ pub(super) fn show_web_assets(ui: &App) {
         log("спрайт иконок music.yandex.ru не скачался");
         return;
     };
-    set_icons(ui, |name| web_icon(&sprite, name));
+    let mut icon = |name: &str| web_icon(&sprite, name);
+    set_first_icons(ui, &mut icon);
+    set_other_icons(ui, &mut icon);
 }
 
 /// Зарегистрировать шрифты YS Text из веб-кэша в fontique через отображение с диска.
@@ -141,9 +143,9 @@ pub(super) const WEB_ICONS: &[(&str, &str)] = &[
 /// Векторный бейдж `18+` в скруглённой рамке (без `<text>`, чтобы не зависеть от шрифтов SVG).
 const EXPLICIT_18_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 18" fill="none"><rect x="1" y="1.5" width="26" height="15" rx="3.5" stroke="#fff" stroke-width="1.6"/><path d="M5.2 6.8L7.3 5.2V12.8" stroke="#fff" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/><circle cx="13" cy="7.0" r="1.9" stroke="#fff" stroke-width="1.55"/><circle cx="13" cy="10.9" r="2.1" stroke="#fff" stroke-width="1.55"/><path d="M20.7 6.5V11.5M18.2 9H23.2" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/></svg>"##;
 
-pub(super) fn set_icons(ui: &App, mut icon: impl FnMut(&str) -> Option<slint::Image>) {
+/// Иконки, которые видны сразу после запуска: вход, волна, вкладки и мини-плеер.
+pub(super) fn set_first_icons(ui: &App, icon: &mut dyn FnMut(&str) -> Option<slint::Image>) {
     let mut icon = |name: &str| icon(name).unwrap_or_default();
-    let attention = icon("ui_kit_ic_circle_attention_outline_16");
     let g = ui.global::<Icons>();
     g.set_logo(icon("ic_yandex_music_logo_ru"));
     g.set_search(icon("ic_search_24"));
@@ -155,6 +157,13 @@ pub(super) fn set_icons(ui: &App, mut icon: impl FnMut(&str) -> Option<slint::Im
     g.set_tab_home(icon("ic_landing_default"));
     g.set_tab_concerts(icon("ic_android_concerts_light_theme_default"));
     g.set_tab_collection(icon("ic_android_my_music_test_default"));
+    g.set_explicit(slint::Image::load_from_svg_data(EXPLICIT_18_SVG.as_bytes()).unwrap_or_default());
+}
+
+/// Все остальные.
+pub(super) fn set_other_icons(ui: &App, icon: &mut dyn FnMut(&str) -> Option<slint::Image>) {
+    let mut icon = |name: &str| icon(name).unwrap_or_default();
+    let g = ui.global::<Icons>();
     g.set_chevron_down(icon("ic_arrow_mid_down_24"));
     g.set_queue(icon("ui_kit_ic_list_24"));
     g.set_share(icon("ic_share_new_24"));
@@ -169,8 +178,7 @@ pub(super) fn set_icons(ui: &App, mut icon: impl FnMut(&str) -> Option<slint::Im
     g.set_timer(icon("ic_timer_24"));
     g.set_sound(icon("ui_kit_ic_filter_24"));
     g.set_listeners(icon("ic_listeners_16"));
-    g.set_explicit(slint::Image::load_from_svg_data(EXPLICIT_18_SVG.as_bytes()).unwrap_or_else(|_| attention.clone()));
-    g.set_info(attention);
+    g.set_info(icon("ui_kit_ic_circle_attention_outline_16"));
     g.set_add(icon("ui_kit_ic_add_24"));
     g.set_fullscreen(icon("ui_kit_ic_full_screen_24"));
     g.set_arrow_right(icon("ic_arrow_right_small"));

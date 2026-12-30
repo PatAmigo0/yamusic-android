@@ -199,6 +199,28 @@ fn set_hidden(hidden: bool) {
     }
 }
 
+/// Первый кадр к этому времени готов, а открыть плеер ещё не успеть.
+const OTHER_ICONS_DELAY: Duration = Duration::from_millis(200);
+
+/// Иконки оригинала. В другой его версии иконку могут переименовать: тогда берём её из веб-версии.
+fn original_icons(mut apk: original::Apk) -> impl FnMut(&str) -> Option<slint::Image> {
+    let mut sprite = None;
+    move |name| {
+        apk.icon(name).and_then(|svg| slint::Image::load_from_svg_data(svg.as_bytes()).ok()).or_else(|| {
+            log(format!("иконки {name} нет в оригинале, берём с music.yandex.ru"));
+            // Только с диска: ждать сеть в потоке окна нельзя.
+            let sprite = sprite.get_or_insert_with(|| {
+                if !assets::web_ready() {
+                    // К следующему запуску иконка будет.
+                    std::thread::spawn(assets::download_web);
+                }
+                assets::Sprite::load(&mut assets::Source::downloaded())
+            });
+            web_icon(sprite.as_ref()?, name)
+        })
+    }
+}
+
 fn run() -> Result<(), slint::PlatformError> {
     let ui = App::new()?;
     let _ = UI.set(ui.as_weak());
@@ -208,23 +230,17 @@ fn run() -> Result<(), slint::PlatformError> {
     let scene = match original::Apk::open_installed() {
         Some(mut apk) => {
             original::register_fonts(&mut apk);
-            // В другой версии оригинала иконку могут переименовать: тогда берём её из веб-версии.
-            let mut sprite = None;
-            set_icons(&ui, |name| {
-                apk.icon(name).and_then(|svg| slint::Image::load_from_svg_data(svg.as_bytes()).ok()).or_else(|| {
-                    log(format!("иконки {name} нет в оригинале, берём с music.yandex.ru"));
-                    // Только с диска: окно ещё не показано, ждать сеть нельзя.
-                    let sprite = sprite.get_or_insert_with(|| {
-                        if !assets::web_ready() {
-                            // К следующему запуску иконка будет.
-                            std::thread::spawn(assets::download_web);
-                        }
-                        assets::Sprite::load(&mut assets::Source::downloaded())
-                    });
-                    web_icon(sprite.as_ref()?, name)
-                })
+            let scene = original::wave_shader(&mut apk).map(Scene::original);
+            let mut icon = original_icons(apk);
+            set_first_icons(&ui, &mut icon);
+            // До первого кадра их никто не увидит.
+            let weak = ui.as_weak();
+            slint::Timer::single_shot(OTHER_ICONS_DELAY, move || {
+                if let Some(ui) = weak.upgrade() {
+                    set_other_icons(&ui, &mut icon);
+                }
             });
-            original::wave_shader(&mut apk).map(Scene::original)
+            scene
         }
         None => {
             log("Яндекс Музыка не установлена: шрифты и иконки с music.yandex.ru, волна своя");

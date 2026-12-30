@@ -20,6 +20,8 @@ pub struct Apk {
     file: File,
     /// Только то, что отсюда читают: картинки, шрифты и код.
     entries: HashMap<String, Entry>,
+    /// Где лежит векторная картинка: папка у неё бывает разная.
+    vectors: HashMap<String, String>,
     /// Общий размер всех файлов: у другой версии приложения он другой.
     size: u64,
 }
@@ -62,7 +64,7 @@ impl Apk {
         let mut dir = vec![0u8; dir_size];
         file.seek(SeekFrom::Start(dir_offset)).ok()?;
         file.read_exact(&mut dir).ok()?;
-        let mut entries = HashMap::with_capacity(count);
+        let (mut entries, mut vectors) = (HashMap::with_capacity(count), HashMap::with_capacity(count));
         let mut total = 0;
         let mut at = 0;
         while at + 46 <= dir.len() && u32_at(&dir, at) == 0x0201_4b50 {
@@ -72,18 +74,26 @@ impl Apk {
             let name = dir.get(at + 46..at + 46 + name_len)?;
             let size = u32_at(&dir, at + 24) as u64;
             total += size;
-            if name.starts_with(b"res/") || name.starts_with(b"classes") {
+            if [&b"res/drawable"[..], b"res/font/", b"classes"].iter().any(|kind| name.starts_with(kind)) {
                 let entry = Entry {
                     header: u32_at(&dir, at + 42) as u64,
                     method: u16_at(&dir, at + 10),
                     packed: u32_at(&dir, at + 20) as u64,
                     size,
                 };
-                entries.insert(String::from_utf8_lossy(name).into_owned(), entry);
+                let name = String::from_utf8_lossy(name).into_owned();
+                if let Some(vector) = name.rsplit_once('/').and_then(|(_, file)| file.strip_suffix(".xml")) {
+                    // Самый короткий путь у общей картинки, длиннее у вариантов под версию или тему.
+                    let place: &mut String = vectors.entry(vector.to_owned()).or_default();
+                    if place.is_empty() || name.len() < place.len() {
+                        place.clone_from(&name);
+                    }
+                }
+                entries.insert(name, entry);
             }
             at += 46 + name_len + extra_len + comment_len;
         }
-        Some(Apk { file, entries, size: total })
+        Some(Apk { file, entries, vectors, size: total })
     }
 
     pub fn read(&mut self, name: &str) -> Option<Vec<u8>> {
@@ -107,8 +117,7 @@ impl Apk {
 
     /// Векторная иконка `res/drawable*/<name>.xml` в виде SVG.
     pub fn icon(&mut self, name: &str) -> Option<String> {
-        let suffix = format!("/{name}.xml");
-        let path = self.entries.keys().find(|k| k.starts_with("res/drawable") && k.ends_with(&suffix))?.clone();
+        let path = self.vectors.get(name)?.clone();
         let svg = crate::vector::to_svg(&self.read(&path)?);
         if svg.is_none() {
             log(format!("иконка {name} не разобралась"));
