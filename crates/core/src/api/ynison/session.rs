@@ -17,8 +17,9 @@ use tungstenite::Message;
 use crate::config::log;
 
 use bell::{Bell, Sleeper};
-use clock::uptime;
+pub(super) use clock::uptime;
 
+use super::away::Away;
 use super::{connect, device_id, num, parse, player_request, request, send_json, version, Now, Playback, Playing, Res, Socket, CONTROLLER};
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -66,7 +67,7 @@ impl Session {
     }
 
     /// `wake` зовётся из потока сессии, когда в [`Session::poll`] появилось событие.
-    pub fn start(token: String, volume: f32, wake: impl Fn() + Send + Sync + 'static) -> Self {
+    pub fn start(token: String, volume: f32, away: Away, wake: impl Fn() + Send + Sync + 'static) -> Self {
         let (mut session, updates, events) = Self::channel();
         let (bell, sleeper) = bell::pair().inspect_err(|e| log(format!("ynison: {e}"))).ok().unzip();
         session.bell = bell;
@@ -77,6 +78,7 @@ impl Session {
                 let wake: Wake = Arc::new(wake);
                 let mut worker = Worker::new(device_id(), events, updates, volume, started);
                 worker.sleeper = sleeper;
+                worker.away = away;
                 worker.wake = wake.clone();
                 worker.run(&token);
                 // Конец потока тоже событие, но видно его, лишь когда закрыт канал.
@@ -272,6 +274,7 @@ struct Worker {
     /// [`uptime`] в начале сессии: телефон между попытками мог проспать часы.
     started_at: Duration,
     retried: bool,
+    away: Away,
     /// Без него поток просыпается по таймауту чтения.
     sleeper: Option<Sleeper>,
     wake: Wake,
@@ -287,6 +290,7 @@ impl Worker {
             started,
             started_at: uptime(),
             retried: false,
+            away: Away::default(),
             sleeper: None,
             wake: Arc::new(|| {}),
             pending: Pending::default(),
@@ -334,6 +338,9 @@ impl Worker {
     fn run(&mut self, token: &str) {
         let Ok((_, first)) = self.updates.recv() else { return };
         self.pending.push(first);
+        if !self.rest(Duration::ZERO) {
+            return;
+        }
         let mut retry = 1;
         while self.drain() {
             // Соединение и так будет новым.
@@ -349,31 +356,47 @@ impl Worker {
                 Err(e) => {
                     self.retried = true;
                     log(format!("ynison: {e}"));
+                    if let Some(asked) = self.away.hear(&e) {
+                        log(format!("ynison: сервер просит не приходить {} с", asked.as_secs()));
+                    }
                 }
             }
             if self.pending.done.is_some() {
                 break;
             }
-            if std::mem::take(&mut self.pending.reconnect) {
+            if std::mem::take(&mut self.pending.reconnect) && self.away.left().is_zero() {
                 retry = 1;
                 continue;
             }
             if start.elapsed() >= Duration::from_secs(60) {
                 retry = 1;
             }
-            let deadline = Instant::now() + Duration::from_secs(retry);
-            while Instant::now() < deadline {
-                match self.updates.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                    Ok((_, Update::Reconnect)) => break,
-                    Ok((_, Update::Leave(_, _))) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                    Ok((rev, update)) if rev == self.revision => self.pending.push(update),
-                    _ => {}
-                }
+            if !self.rest(Duration::from_secs(retry)) {
+                return;
             }
             retry = (retry * 2).min(60);
         }
         if let Some(done) = self.pending.done.take() {
             let _ = done.send(());
+        }
+    }
+
+    /// Выждать перед новой попыткой, собирая последние правки. Новая сеть паузу обрывает, но не срок,
+    /// на который попросил сервер. `false`: сессию бросили.
+    fn rest(&mut self, pause: Duration) -> bool {
+        let until = Instant::now() + pause;
+        loop {
+            let away = self.away.left();
+            let left = until.saturating_duration_since(Instant::now()).max(away);
+            if left.is_zero() {
+                return true;
+            }
+            match self.updates.recv_timeout(left) {
+                Ok((_, Update::Reconnect)) if away.is_zero() => return true,
+                Ok((_, Update::Leave(_, _))) | Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+                Ok((rev, update)) if rev == self.revision => self.pending.push(update),
+                _ => {}
+            }
         }
     }
 

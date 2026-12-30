@@ -15,7 +15,9 @@ use crate::player::Repeat;
 
 use super::Res;
 
+mod away;
 mod session;
+pub(crate) use away::Away;
 pub(crate) use session::{Change, Event, Session, Update};
 
 const APP: &str = "yamusic-rs";
@@ -288,6 +290,7 @@ fn connect_with(token: &str, device_id: &str, active: Option<f32>, controller: b
     let mut redirect = open(REDIRECT, token, &protocol)?;
     let to = read_json(&mut redirect)?;
     let _ = redirect.close(None);
+    check_error(&to)?;
     let host = to.get("host").and_then(Value::as_str).ok_or("ynison: нет host")?;
     protocol["Ynison-Redirect-Ticket"] = to.get("redirect_ticket").cloned().unwrap_or_default();
     protocol["Ynison-Session-Id"] = to.get("session_id").cloned().unwrap_or_default();

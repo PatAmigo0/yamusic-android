@@ -855,6 +855,7 @@ impl Engine {
             Cmd::Login(token) => {
                 self.auth_gen = self.auth_gen.wrapping_add(1);
                 self.ynison.transfer = Default::default();
+                self.ynison.away = Default::default();
                 self.account_retry.reset();
                 self.reset();
                 self.reaction_writes.clear();
@@ -880,6 +881,7 @@ impl Engine {
                 self.forget_place();
                 self.auth_gen = self.auth_gen.wrapping_add(1);
                 self.ynison.transfer = Default::default();
+                self.ynison.away = Default::default();
                 self.account_retry.reset();
                 self.reset();
                 self.api = None;

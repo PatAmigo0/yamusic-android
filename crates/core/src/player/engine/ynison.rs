@@ -6,7 +6,7 @@ mod tests;
 use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
 
-use crate::api::ynison::{Change, Event, Now, Playback, Playing, Session, Update};
+use crate::api::ynison::{Away, Change, Event, Now, Playback, Playing, Session, Update};
 use crate::player::wave_session::resolve_playing;
 use crate::player::{Done, Msg};
 
@@ -31,6 +31,8 @@ pub(super) struct Ynison {
     published: Option<Instant>,
     paused_since: Option<Instant>,
     pub transfer: Transfer,
+    /// Просьба сервера не приходить переживает сессию, а новый вход её снимает.
+    pub away: Away,
 }
 
 /// Перевод музыки на другое устройство. Пока сервер не ответил, следующий выбор ждёт.
@@ -47,8 +49,8 @@ impl Ynison {
     }
 
     pub fn reset(&mut self) {
-        let transfer = std::mem::take(&mut self.transfer);
-        *self = Self { remote_request: self.remote_request + 1, system_volume: self.system_volume, transfer, ..Self::default() };
+        let (transfer, away) = (std::mem::take(&mut self.transfer), self.away.clone());
+        *self = Self { remote_request: self.remote_request + 1, system_volume: self.system_volume, transfer, away, ..Self::default() };
     }
 }
 
@@ -76,7 +78,7 @@ impl Engine {
             }
             let Some(api) = &self.api else { return false };
             let volume = self.ynison.system_volume.unwrap_or(self.volume);
-            self.ynison.session = Some(Session::start(api.token().to_owned(), volume, {
+            self.ynison.session = Some(Session::start(api.token().to_owned(), volume, self.ynison.away.clone(), {
                 let tx = self.tx.clone();
                 move || {
                     let _ = tx.send(Msg::Wake);

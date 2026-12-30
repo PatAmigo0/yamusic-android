@@ -353,6 +353,35 @@ fn bell_interrupts_the_sleep_and_closing_it_does_too() {
 }
 
 #[test]
+fn a_server_that_asked_to_go_away_is_left_alone() {
+    let status = |progress_ms| Update::Status(Playback { duration_ms: 10_000, progress_ms, paused: false });
+    let waiting = || {
+        let (session, updates, events) = Session::channel();
+        (session, Worker::new("pc".into(), events, updates, 0.5, 50))
+    };
+    // Обычную паузу новая сеть обрывает.
+    let (session, mut worker) = waiting();
+    session.send(Update::Reconnect);
+    let since = Instant::now();
+    assert!(worker.rest(Duration::from_secs(30)) && since.elapsed() < Duration::from_secs(5));
+
+    let (session, mut worker) = waiting();
+    worker.away.hear(r#"{"ynison-go-away-for-seconds":"1"}"#);
+    for update in [status(1), Update::Reconnect, status(2)] {
+        session.send(update);
+    }
+    let since = Instant::now();
+    assert!(worker.rest(Duration::ZERO));
+    assert!(since.elapsed() >= Duration::from_millis(900), "срок сервера оборвался через {:?}", since.elapsed());
+    assert_eq!(worker.pending.status.unwrap().progress_ms, 2, "уйдёт последнее место");
+
+    // Музыку выключили: ждать больше некому.
+    worker.away.hear(r#"{"ynison-go-away-for-seconds":"3600"}"#);
+    drop(session);
+    assert!(!worker.rest(Duration::ZERO));
+}
+
+#[test]
 fn unconfirmed_pause_is_resent_after_reconnect() {
     for (confirmed, resent) in [(42, true), (43, false)] {
         let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
