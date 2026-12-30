@@ -123,19 +123,9 @@ struct Uniforms {
     alpha: Option<glow::UniformLocation>,
     blobs_alpha: Option<glow::UniformLocation>,
     size: Option<glow::UniformLocation>,
-    offset_x: Option<glow::UniformLocation>,
-    offset_y: Option<glow::UniformLocation>,
-    scale: Option<glow::UniformLocation>,
     audio: Option<glow::UniformLocation>,
-    background: Option<glow::UniformLocation>,
-    gradient: Option<glow::UniformLocation>,
     color: Option<glow::UniformLocation>,
     react: Option<glow::UniformLocation>,
-    rotation: Option<glow::UniformLocation>,
-    interaction: Option<glow::UniformLocation>,
-    point: Option<glow::UniformLocation>,
-    horizontal: Option<glow::UniformLocation>,
-    volume: Option<glow::UniformLocation>,
 }
 
 /// Функции GLES 2.0 для сохранения и восстановления vertex attrib 0, когда VAO недоступен.
@@ -211,7 +201,6 @@ pub struct Wave {
     gl: glow::Context,
     wave: glow::Program,
     blit: glow::Program,
-    blit_tex: Option<glow::UniformLocation>,
     quad: glow::Buffer,
     vao: Option<glow::VertexArray>,
     es2_attrib0: Option<Es2Attrib0>,
@@ -309,21 +298,27 @@ impl Wave {
             alpha: loc("vAlpha"),
             blobs_alpha: loc("vBlobsAlpha"),
             size: loc("vScreenSize"),
-            offset_x: loc("vSceneOffsetX"),
-            offset_y: loc("vSceneOffsetY"),
-            scale: loc("vSceneScale"),
             audio: loc("vAudio"),
-            background: loc("vColorBackground"),
-            gradient: loc("vColorBackgroundGradient"),
             color: loc("vColor"),
             react: loc("vReact"),
-            rotation: loc("vRotation"),
-            interaction: loc("vInteraction"),
-            point: loc("vInteractionPoint"),
-            horizontal: loc("vGradientHorizontal"),
-            volume: loc("vVolumeBackgroundEnabled"),
         };
         let blit_tex = gl.get_uniform_location(blit, "u_tex");
+        // Неизменное программа помнит сама: в каждом кадре его не повторяем.
+        let saved_program = gl.get_parameter_i32(glow::CURRENT_PROGRAM);
+        gl.use_program(Some(wave));
+        gl.uniform_1_f32(loc("vSceneOffsetX").as_ref(), 0.0);
+        gl.uniform_1_f32(loc("vSceneOffsetY").as_ref(), SCENE_OFFSET_Y);
+        gl.uniform_1_f32(loc("vSceneScale").as_ref(), 1.0);
+        gl.uniform_3_f32(loc("vColorBackground").as_ref(), 0.0, 0.0, 0.0);
+        gl.uniform_3_f32(loc("vColorBackgroundGradient").as_ref(), 0.0, 0.0, 0.0);
+        gl.uniform_3_f32_slice(loc("vRotation").as_ref(), &[-0.3, 0.3, 0.2, -0.3, -0.3, -0.2, -0.3, -0.3, 0.2]);
+        gl.uniform_1_f32(loc("vInteraction").as_ref(), 0.0);
+        gl.uniform_2_f32(loc("vInteractionPoint").as_ref(), 0.0, 0.0);
+        gl.uniform_1_f32(loc("vGradientHorizontal").as_ref(), 0.0);
+        gl.uniform_1_i32(loc("vVolumeBackgroundEnabled").as_ref(), 0);
+        gl.use_program(Some(blit));
+        gl.uniform_1_i32(blit_tex.as_ref(), 0);
+        gl.use_program(native(saved_program).map(glow::NativeProgram));
         let now = Instant::now();
         let palette = mood::palette(None);
         let mut alpha = Tween::new(0.01, now);
@@ -334,7 +329,6 @@ impl Wave {
             gl,
             wave,
             blit,
-            blit_tex,
             quad,
             vao,
             es2_attrib0: if es3 { None } else { es2_attrib0 },
@@ -494,12 +488,7 @@ impl Wave {
             gl.uniform_1_f32(u.alpha.as_ref(), self.alpha.get(now));
             gl.uniform_1_f32(u.blobs_alpha.as_ref(), self.blobs.get(now));
             gl.uniform_2_f32(u.size.as_ref(), tw as f32, th as f32);
-            gl.uniform_1_f32(u.offset_x.as_ref(), 0.0);
-            gl.uniform_1_f32(u.offset_y.as_ref(), SCENE_OFFSET_Y);
-            gl.uniform_1_f32(u.scale.as_ref(), 1.0);
             gl.uniform_1_f32_slice(u.audio.as_ref(), &audio);
-            gl.uniform_3_f32(u.background.as_ref(), 0.0, 0.0, 0.0);
-            gl.uniform_3_f32(u.gradient.as_ref(), 0.0, 0.0, 0.0);
             let palette = self.palette(now);
             let mut colors = [0.0f32; 18];
             for (i, c) in palette.iter().enumerate() {
@@ -507,11 +496,6 @@ impl Wave {
             }
             gl.uniform_3_f32_slice(u.color.as_ref(), &colors);
             gl.uniform_1_f32_slice(u.react.as_ref(), &[audio[0] * 0.6, audio[1] * 0.5, audio[2] * 0.4]);
-            gl.uniform_3_f32_slice(u.rotation.as_ref(), &[-0.3, 0.3, 0.2, -0.3, -0.3, -0.2, -0.3, -0.3, 0.2]);
-            gl.uniform_1_f32(u.interaction.as_ref(), 0.0);
-            gl.uniform_2_f32(u.point.as_ref(), 0.0, 0.0);
-            gl.uniform_1_f32(u.horizontal.as_ref(), 0.0);
-            gl.uniform_1_i32(u.volume.as_ref(), 0);
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
             // Если переход ещё идёт, пересчитать ещё раз после его завершения до точного t = 1.0.
             self.dirty = animating;
@@ -527,7 +511,6 @@ impl Wave {
             gl.bind_sampler(0, None);
         }
         gl.bind_texture(glow::TEXTURE_2D, Some(target.tex));
-        gl.uniform_1_i32(self.blit_tex.as_ref(), 0);
         gl.clear_color(0.0, 0.0, 0.0, 1.0);
         for &[x, y, width, height] in region {
             gl.scissor(x, y, width, height);
