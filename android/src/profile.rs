@@ -35,12 +35,17 @@ thread_local! {
     static PICTURES_ASKED: Cell<bool> = const { Cell::new(false) };
     /// Кэш настроек в UI-потоке, чтобы клики не читали и не `sync_all()` config.json на кадре.
     static UI_CFG: RefCell<Config> = RefCell::new(Config::default());
+    static EQ_TIMER: slint::Timer = slint::Timer::default();
+    static EQ_PENDING: Cell<Option<[f32; 10]>> = const { Cell::new(None) };
 }
+
+static CFG_TX: std::sync::OnceLock<std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>> = std::sync::OnceLock::new();
+/// Сериализует запись и очистку `profile.json` и `profile-avatar.img` между фоном и `logout()`.
+static PROFILE_IO: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Записать правку `config.json` по порядку в отдельном потоке, не тормозя `sync_all()` поток окна.
 pub fn save_config_async(f: impl FnOnce(&mut Config) + Send + 'static) {
-    static TX: std::sync::OnceLock<std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>> = std::sync::OnceLock::new();
-    let tx = TX.get_or_init(|| {
+    let tx = CFG_TX.get_or_init(|| {
         let (tx, rx) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
         let _ = std::thread::Builder::new().name("cfg".into()).spawn(move || {
             while let Ok(job) = rx.recv() {
@@ -50,6 +55,23 @@ pub fn save_config_async(f: impl FnOnce(&mut Config) + Send + 'static) {
         tx
     });
     let _ = tx.send(Box::new(move || Config::update(f)));
+}
+
+/// Отправить отложенную правку ползунков эквалайзера в очередь записи до ухода в фон.
+pub fn flush_pending_eq() {
+    EQ_TIMER.with(|timer| timer.stop());
+    if let Some(gains) = EQ_PENDING.with(|pending| pending.take()) {
+        save_config_async(move |c| (c.eq_preset, c.eq_gains) = (0, gains));
+    }
+}
+
+/// Дождаться завершения всех поставленных в очередь записей `config.json`.
+pub fn flush_config() {
+    let Some(tx) = CFG_TX.get() else { return };
+    let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<()>(0);
+    if tx.send(Box::new(move || { let _ = done_tx.send(()); })).is_ok() {
+        let _ = done_rx.recv_timeout(Duration::from_secs(2));
+    }
 }
 
 /// Ленивая загрузка превью тем в фоне при открытии настроек: в размер 64 dp и через `DiscardableImage`.
@@ -230,8 +252,6 @@ pub fn bind(ui: &App, player: &Player) {
     });
 
     let (weak, pl) = (ui.as_weak(), player.clone());
-    let saving = Rc::new(slint::Timer::default());
-    let picked = saving.clone();
     p.on_eq_band(move |i, v| {
         let Some(ui) = weak.upgrade() else { return };
         let p = ui.global::<Prof>();
@@ -251,9 +271,8 @@ pub fn bind(ui: &App, player: &Player) {
         });
         pl.eq.set(p.get_eq_on(), preamp, &gains);
         // Ползунок шлёт десятки значений в секунду, а на диск нужно последнее.
-        saving.start(slint::TimerMode::SingleShot, EQ_SAVE_DELAY, move || {
-            save_config_async(move |c| (c.eq_preset, c.eq_gains) = (0, gains));
-        });
+        EQ_PENDING.with(|pending| pending.set(Some(gains)));
+        EQ_TIMER.with(|timer| timer.start(slint::TimerMode::SingleShot, EQ_SAVE_DELAY, flush_pending_eq));
     });
 
     let (weak, pl) = (ui.as_weak(), player.clone());
@@ -261,7 +280,8 @@ pub fn bind(ui: &App, player: &Player) {
         let Some(ui) = weak.upgrade() else { return };
         let i = (i.max(0) as usize).min(eq::PRESETS.len() - 1);
         // Отложенная запись ползунка затёрла бы пресет.
-        picked.stop();
+        EQ_PENDING.with(|pending| pending.set(None));
+        EQ_TIMER.with(|timer| timer.stop());
         let mut gains = shown_gains(&ui.global::<Prof>());
         // «Своя настройка» оставляет то, что накручено руками.
         if i > 0 {
@@ -328,6 +348,17 @@ fn profile_cache_path() -> std::path::PathBuf {
     yamusic_core::config::dir().join("profile.json")
 }
 
+fn profile_avatar_path() -> std::path::PathBuf {
+    yamusic_core::config::dir().join("profile-avatar.img")
+}
+
+fn remove_with_tmp(path: &std::path::Path) {
+    let _ = std::fs::remove_file(path);
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let _ = std::fs::remove_file(std::path::PathBuf::from(tmp));
+}
+
 fn load_cached_profile(path: &std::path::Path) -> CachedProfile {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return CachedProfile::default();
@@ -353,13 +384,55 @@ fn save_cached_profile(path: &std::path::Path, profile: &CachedProfile) {
     }
 }
 
+fn save_cached_profile_guarded(path: &std::path::Path, profile: &CachedProfile, session: Session) {
+    let _guard = PROFILE_IO.lock().unwrap();
+    if !session.is_current() {
+        return;
+    }
+    save_cached_profile(path, profile);
+}
+
+fn save_cached_avatar_guarded(path: &std::path::Path, bytes: &[u8], session: Session) {
+    let _guard = PROFILE_IO.lock().unwrap();
+    if !session.is_current() {
+        return;
+    }
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = yamusic_core::config::replace_file(path, bytes);
+}
+
+fn remove_cached_avatar_guarded(path: &std::path::Path, session: Session) {
+    let _guard = PROFILE_IO.lock().unwrap();
+    if !session.is_current() {
+        return;
+    }
+    remove_with_tmp(path);
+}
+
+fn post_avatar_bytes(weak: &slint::Weak<App>, bytes: Vec<u8>, session: Session) {
+    let Some(img) = yamusic_core::data::images::decode(&bytes, 160) else { return };
+    let raw: Arc<[u8]> = bytes.into();
+    let weak = weak.clone();
+    session.post(move || {
+        if let Some(ui) = weak.upgrade() {
+            ui.global::<Prof>().set_avatar(covers::encoded_picture(&img, raw, 160));
+        }
+    });
+}
+
 /// Имя, логин, аватар и «Меньше ИИ» вошедшего аккаунта.
 pub fn start(ui: &App, api: Arc<Api>) {
     API.with(|a| *a.borrow_mut() = Some(api.clone()));
     let weak = ui.as_weak();
     let session = Session::now();
     let cache_path = profile_cache_path();
-    let cached = load_cached_profile(&cache_path);
+    let avatar_path = profile_avatar_path();
+    let cached = {
+        let _guard = PROFILE_IO.lock().unwrap();
+        load_cached_profile(&cache_path)
+    };
     {
         let p = ui.global::<Prof>();
         if !cached.name.is_empty() {
@@ -368,12 +441,27 @@ pub fn start(ui: &App, api: Arc<Api>) {
         if !cached.login.is_empty() {
             p.set_login(cached.login.as_str().into());
         }
-        if !cached.avatar.is_empty() {
-            show_avatar(ui, Some(cached.avatar.clone()), session);
-        }
     }
-    let last_cached = std::sync::Mutex::new(cached);
+    let last_cached = std::sync::Mutex::new(cached.clone());
+    let avatar_synced = std::sync::atomic::AtomicBool::new(false);
     std::thread::spawn(move || {
+        // Сначала показываем аватар с диска, чтобы он появлялся мгновенно и работал в офлайне.
+        let disk_avatar = if !cached.avatar.is_empty() && session.is_current() {
+            let bytes = {
+                let _guard = PROFILE_IO.lock().unwrap();
+                session.is_current().then(|| std::fs::read(&avatar_path).ok()).flatten()
+            };
+            if let Some(bytes) = bytes.filter(|b| !b.is_empty()) {
+                post_avatar_bytes(&weak, bytes.clone(), session);
+                Some(bytes)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let shown_avatar = std::sync::Mutex::new(disk_avatar);
+
         crate::online::retry(|_| {
             if !session.is_current() {
                 return true;
@@ -402,14 +490,22 @@ pub fn start(ui: &App, api: Arc<Api>) {
                     next.avatar = url;
                 }
                 if next != *prev && session.is_current() {
-                    save_cached_profile(&cache_path, &next);
+                    save_cached_profile_guarded(&cache_path, &next, session);
                     *prev = next;
                 }
                 changed_avatar
             };
-            let weak = weak.clone();
+            let avatar_url = about.as_ref().and_then(|(_, avatar)| avatar.clone());
+            let avatar_removed = about.as_ref().is_some_and(|(_, avatar)| avatar.is_none());
+            let name = about.map(|(name, _)| name);
+            if avatar_removed {
+                remove_cached_avatar_guarded(&avatar_path, session);
+                *shown_avatar.lock().unwrap() = None;
+                avatar_synced.store(true, Relaxed);
+            }
+            let ui_weak = weak.clone();
             session.post(move || {
-                let Some(ui) = weak.upgrade() else { return };
+                let Some(ui) = ui_weak.upgrade() else { return };
                 let p = ui.global::<Prof>();
                 if let Some(login) = login {
                     p.set_login(login.into());
@@ -419,30 +515,33 @@ pub fn start(ui: &App, api: Arc<Api>) {
                 if let Some(on) = on.filter(|_| LESS_AI.with(|e| e.borrow().untouched())) {
                     show_less_ai(&ui, on);
                 }
-                if let Some((name, avatar)) = about {
+                if let Some(name) = name {
                     p.set_name(name.into());
-                    if avatar.is_none() {
-                        if avatar_changed {
-                            p.set_avatar(Image::default());
-                        }
-                    } else if avatar_changed || p.get_avatar().size().width == 0 {
-                        show_avatar(&ui, avatar, session);
+                    if avatar_removed {
+                        p.set_avatar(Image::default());
                     }
                 }
             });
-            ready
-        })
-    });
-}
-
-fn show_avatar(ui: &App, url: Option<String>, session: Session) {
-    let Some(url) = url else { return };
-    let (url, weak) = (url.replace("islands-retina-50", "islands-200"), ui.as_weak());
-    crate::IMAGES.with(|i| {
-        i.get(&url, 160, move |img| {
-            if let Some(ui) = weak.upgrade().filter(|_| session.is_current()) {
-                ui.global::<Prof>().set_avatar(img.clone());
+            if let Some(url) = avatar_url {
+                if avatar_changed || !avatar_synced.load(Relaxed) {
+                    let hi_url = url.replace("islands-retina-50", "islands-200");
+                    match yamusic_core::data::images::load(&hi_url, Duration::from_secs(15)) {
+                        Ok(bytes) if session.is_current() => {
+                            avatar_synced.store(true, Relaxed);
+                            let mut prev = shown_avatar.lock().unwrap();
+                            if prev.as_deref() != Some(bytes.as_slice()) {
+                                save_cached_avatar_guarded(&avatar_path, &bytes, session);
+                                *prev = Some(bytes.clone());
+                                drop(prev);
+                                post_avatar_bytes(&weak, bytes, session);
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(e) => log(format!("аватар: {e}")),
+                    }
+                }
             }
+            ready
         })
     });
 }
@@ -455,7 +554,11 @@ fn show_less_ai(ui: &App, on: bool) {
 /// Забыть аккаунт: профиль пустой до следующего входа.
 pub fn clear(ui: &App) {
     API.with(|a| *a.borrow_mut() = None);
-    let _ = std::fs::remove_file(profile_cache_path());
+    {
+        let _guard = PROFILE_IO.lock().unwrap();
+        remove_with_tmp(&profile_cache_path());
+        remove_with_tmp(&profile_avatar_path());
+    }
     let p = ui.global::<Prof>();
     p.set_screen(0);
     p.set_name("".into());

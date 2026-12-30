@@ -64,7 +64,7 @@ impl State {
         let count = count.min(self.playlists.len());
         for i in 0..count {
             if self.playlist_rows.row_data(i).is_some_and(|r| r.cover.size().width == 0) {
-                self.row_image(&self.playlist_rows, i, self.playlists[i].covers.first(), px, |r: &mut Row, img| r.cover = img);
+                self.persistent_row_image(&self.playlist_rows, i, self.playlists[i].covers.first(), px, |r: &mut Row, img| r.cover = img);
             }
         }
         self.covers_for = self.covers_for.max(count);
@@ -85,6 +85,18 @@ impl State {
         let Some(uri) = uri else { return };
         let m = model.clone();
         self.images.get_track(&api::pic(uri, px), px, move |img| {
+            if let Some(mut row) = m.row_data(i) {
+                set(&mut row, img.clone());
+                m.set_row_data(i, row);
+            }
+        });
+    }
+
+    /// Постоянные обложки (список плейлистов): не отменяются при переключении трека.
+    fn persistent_row_image<T: Clone + 'static>(&self, model: &Rc<VecModel<T>>, i: usize, uri: Option<&String>, px: u32, set: fn(&mut T, Image)) {
+        let Some(uri) = uri else { return };
+        let m = model.clone();
+        self.images.get(&api::pic(uri, px), px, move |img| {
             if let Some(mut row) = m.row_data(i) {
                 set(&mut row, img.clone());
                 m.set_row_data(i, row);

@@ -329,6 +329,7 @@ export component Player inherits Rectangle {
                     progress: Now.progress;
                     can-seek: Now.can-seek;
                     loading: Now.loading;
+                    active: root.seek-seen;
                     moving: Now.playing && !Now.loading;
                     ink: root.tint;
                     seek(at) => { Now.seek(at); }
@@ -391,7 +392,9 @@ export component Player inherits Rectangle {
                         ink: root.ink;
                         clicked => { Now.play-pause(); }
                         if Now.loading: Rectangle {
-                            property <float> pulse: 0.5 + 0.5 * Math.sin(mod(animation-tick() / 1ms, 1000) / 1000 * 360deg);
+                            property <float> pulse: root.seek-seen && !T.calm
+                                ? 0.5 + 0.5 * Math.sin(mod(animation-tick() / 1ms, 1000) / 1000 * 360deg)
+                                : 0.5;
                             width: parent.width - 10px;
                             height: parent.height - 10px;
                             border-radius: max(0px, parent.border-radius - 5px);
@@ -796,6 +799,7 @@ export component Player inherits Rectangle {
             }
         }
         MiniPlayer {
+            active: root.open && !root.queue-open;
             fill: Now.bg.mix(#000000, 78%);
             ink: #fff;
             button: root.tint;

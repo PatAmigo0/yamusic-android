@@ -118,13 +118,19 @@ struct Entry {
     tick: u64,
 }
 
+struct Waiting {
+    gen: u64,
+    list: Vec<(Ask, Waiter)>,
+}
+
 #[derive(Default)]
 struct Inner {
     cache: HashMap<String, Entry>,
     bytes: usize,
     tick: u64,
-    /// Ожидающие по ключу хранят свой `Ask`, чтобы `cancel_track` не снимал чужие карточки страниц.
-    waiting: HashMap<String, Vec<(Ask, Waiter)>>,
+    /// Ожидающие по ключу хранят свой `Ask` и поколение задачи, чтобы сбой отменённой in-flight
+    /// загрузки не стирал нового ожидающего.
+    waiting: HashMap<String, Waiting>,
     /// Текстуру этих потеряли, пиксели делаются заново.
     remade: HashMap<u64, Image>,
 }
@@ -155,10 +161,10 @@ fn with_current(f: impl FnOnce(&Images) + Send + 'static) {
 
 impl Images {
     pub fn new() -> Images {
-        let loader = Loader::new(|key, picture| {
+        let loader = Loader::new(|key, gen, picture| {
             // Копию пикселей делаем здесь: в UI-потоке она задержала бы кадр.
             let picture = picture.map(|p| (to_pixels(&p.image), p.file));
-            with_current(move |images| images.done(key, picture));
+            with_current(move |images| images.done(key, gen, picture));
         });
         let images = Images { inner: Default::default(), loader };
         images.set_memory(1);
@@ -235,15 +241,17 @@ impl Images {
             f(&image);
             return;
         }
-        let first = !inner.waiting.contains_key(&key);
-        inner.waiting.entry(key.clone()).or_default().push((ask, Box::new(f)));
-        drop(inner);
-        if !first {
+        if let Some(waiting) = inner.waiting.get_mut(&key) {
+            waiting.list.push((ask, Box::new(f)));
+            drop(inner);
             self.loader.promote(&key, ask);
             return;
         }
-        if let Some(old) = self.loader.enqueue(key, px, ask) {
-            self.forget(&old);
+        let gen = tick;
+        inner.waiting.insert(key.clone(), Waiting { gen, list: vec![(ask, Box::new(f))] });
+        drop(inner);
+        if let Some((old, old_gen)) = self.loader.enqueue(key, px, ask, gen) {
+            self.forget(&old, old_gen);
         }
     }
 
@@ -255,8 +263,15 @@ impl Images {
         }
     }
 
-    fn forget(&self, key: &str) {
-        let waiters = self.inner.borrow_mut().waiting.remove(key);
+    fn forget(&self, key: &str, gen: u64) {
+        let waiters = {
+            let mut inner = self.inner.borrow_mut();
+            if inner.waiting.get(key).is_some_and(|w| w.gen == gen) {
+                inner.waiting.remove(key)
+            } else {
+                None
+            }
+        };
         drop(waiters);
     }
 
@@ -268,7 +283,8 @@ impl Images {
         let mut reprioritize: Vec<(String, Ask)> = Vec::new();
         {
             let mut inner = self.inner.borrow_mut();
-            inner.waiting.retain(|key, list| {
+            inner.waiting.retain(|key, waiting| {
+                let list = &mut waiting.list;
                 let before = list.len();
                 let mut i = 0;
                 while i < list.len() {
@@ -359,22 +375,35 @@ impl Images {
         }
     }
 
-    fn done(&self, key: String, picture: Option<(Pixels, Arc<[u8]>)>) {
+    fn done(&self, key: String, gen: u64, picture: Option<(Pixels, Arc<[u8]>)>) {
         let mut inner = self.inner.borrow_mut();
-        let waiters = inner.waiting.remove(&key).unwrap_or_default();
+        let Some(waiting) = inner.waiting.get(&key) else {
+            return;
+        };
+        let same_gen = waiting.gen == gen;
+        let Some((pixels, file)) = picture else {
+            if same_gen {
+                inner.waiting.remove(&key);
+            }
+            return;
+        };
+        let waiters = inner.waiting.remove(&key).map(|w| w.list).unwrap_or_default();
         if waiters.is_empty() {
             return;
         }
-        let Some((pixels, file)) = picture else { return };
         let bytes = file.len();
         let px = key.rsplit_once('#').and_then(|(_, px)| px.parse().ok()).unwrap_or(pixels.width().max(pixels.height()));
         let image = self::picture(pixels, move || decode(&file, px).as_ref().map(to_pixels));
         inner.tick += 1;
         let tick = inner.tick;
         inner.bytes += bytes;
+        let cancel_key = (!same_gen).then(|| key.clone());
         inner.cache.insert(key, Entry { image: image.clone(), bytes, tick });
         Self::evict(&mut inner, FILES);
         drop(inner);
+        if let Some(cancel_key) = cancel_key {
+            self.loader.remove_keys(&[cancel_key]);
+        }
         for (_, w) in waiters {
             w(&image);
         }

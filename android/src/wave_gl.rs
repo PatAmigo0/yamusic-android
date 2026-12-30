@@ -187,6 +187,75 @@ struct Uniforms {
     volume: Option<glow::UniformLocation>,
 }
 
+/// Функции GLES 2.0 для сохранения и восстановления vertex attrib 0, когда VAO недоступен.
+struct Es2Attrib0 {
+    get_iv: unsafe extern "system" fn(u32, u32, *mut i32),
+    get_ptr: unsafe extern "system" fn(u32, u32, *mut *mut std::ffi::c_void),
+    set_ptr: unsafe extern "system" fn(u32, i32, u32, u8, i32, *const std::ffi::c_void),
+}
+
+impl Es2Attrib0 {
+    /// # Safety
+    /// `load` должен возвращать указатели на функции текущего GL-контекста.
+    unsafe fn load(mut load: impl FnMut(&std::ffi::CStr) -> *const std::ffi::c_void) -> Option<Self> {
+        let p_iv = load(c"glGetVertexAttribiv");
+        let p_ptr = load(c"glGetVertexAttribPointerv");
+        let p_set = load(c"glVertexAttribPointer");
+        if p_iv.is_null() || p_ptr.is_null() || p_set.is_null() {
+            return None;
+        }
+        // SAFETY: имена и сигнатуры входят в ядро OpenGL ES 2.0 и проверены на ненулевой адрес.
+        Some(Self {
+            get_iv: unsafe { std::mem::transmute(p_iv) },
+            get_ptr: unsafe { std::mem::transmute(p_ptr) },
+            set_ptr: unsafe { std::mem::transmute(p_set) },
+        })
+    }
+
+    unsafe fn save(&self) -> Attrib0 {
+        let get = |pname: u32| {
+            let mut v = 0i32;
+            unsafe { (self.get_iv)(0, pname, &mut v) };
+            v
+        };
+        let mut ptr: *mut std::ffi::c_void = std::ptr::null_mut();
+        unsafe { (self.get_ptr)(0, glow::VERTEX_ATTRIB_ARRAY_POINTER, &mut ptr) };
+        Attrib0 {
+            enabled: get(glow::VERTEX_ATTRIB_ARRAY_ENABLED) != 0,
+            buffer: get(glow::VERTEX_ATTRIB_ARRAY_BUFFER_BINDING),
+            size: get(glow::VERTEX_ATTRIB_ARRAY_SIZE),
+            kind: get(glow::VERTEX_ATTRIB_ARRAY_TYPE) as u32,
+            normalized: u8::from(get(glow::VERTEX_ATTRIB_ARRAY_NORMALIZED) != 0),
+            stride: get(glow::VERTEX_ATTRIB_ARRAY_STRIDE),
+            ptr: ptr as *const std::ffi::c_void,
+        }
+    }
+
+    unsafe fn restore(&self, gl: &glow::Context, a: &Attrib0) {
+        unsafe {
+            gl.bind_buffer(glow::ARRAY_BUFFER, native(a.buffer).map(glow::NativeBuffer));
+            if (1..=4).contains(&a.size) && a.kind != 0 {
+                (self.set_ptr)(0, a.size, a.kind, a.normalized, a.stride, a.ptr);
+            }
+            if a.enabled {
+                gl.enable_vertex_attrib_array(0);
+            } else {
+                gl.disable_vertex_attrib_array(0);
+            }
+        }
+    }
+}
+
+struct Attrib0 {
+    enabled: bool,
+    buffer: i32,
+    size: i32,
+    kind: u32,
+    normalized: u8,
+    stride: i32,
+    ptr: *const std::ffi::c_void,
+}
+
 pub struct Wave {
     gl: glow::Context,
     wave: glow::Program,
@@ -194,6 +263,7 @@ pub struct Wave {
     blit_tex: Option<glow::UniformLocation>,
     quad: glow::Buffer,
     vao: Option<glow::VertexArray>,
+    es2_attrib0: Option<Es2Attrib0>,
     target: Option<Target>,
     /// Размер цели, для которого `make_target` уже не удался, чтобы не утекать текстурами в цикле.
     failed_target: Option<(i32, i32)>,
@@ -223,6 +293,7 @@ struct Saved {
     active_texture: i32,
     vao: Option<u32>,
     sampler: Option<u32>,
+    attrib0: Option<Attrib0>,
     viewport: [i32; 4],
     scissor_box: [i32; 4],
     clear_color: [f32; 4],
@@ -237,10 +308,10 @@ struct Saved {
 impl Wave {
     /// # Safety
     /// `gl` должен быть контекстом, который сейчас текущий в этом потоке.
-    unsafe fn new(gl: glow::Context, scene: Rc<Scene>) -> Result<Wave, String> {
-        // Без VAO на GLES2 изменение vertex attrib 0 портит кэш состояния Skia.
-        if gl.version().major < 3 {
-            return Err("волна требует OpenGL ES 3 (VAO)".into());
+    unsafe fn new(gl: glow::Context, scene: Rc<Scene>, es2_attrib0: Option<Es2Attrib0>) -> Result<Wave, String> {
+        let es3 = gl.version().major >= 3;
+        if !es3 && es2_attrib0.is_none() {
+            return Err("волна: OpenGL ES 2 без glGetVertexAttrib*".into());
         }
         let wave = program(&gl, VERTEX, &scene.fragment)?;
         let blit = match program(&gl, VERTEX, BLIT) {
@@ -264,14 +335,18 @@ impl Wave {
         let bytes: Vec<u8> = verts.iter().flat_map(|v| v.to_ne_bytes()).collect();
         gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &bytes, glow::STATIC_DRAW);
         gl.bind_buffer(glow::ARRAY_BUFFER, native(saved_buffer).map(glow::NativeBuffer));
-        let vao = match gl.create_vertex_array() {
-            Ok(v) => Some(v),
-            Err(e) => {
-                gl.delete_buffer(quad);
-                gl.delete_program(blit);
-                gl.delete_program(wave);
-                return Err(e);
+        let vao = if es3 {
+            match gl.create_vertex_array() {
+                Ok(v) => Some(v),
+                Err(e) => {
+                    gl.delete_buffer(quad);
+                    gl.delete_program(blit);
+                    gl.delete_program(wave);
+                    return Err(e);
+                }
             }
+        } else {
+            None
         };
         let loc = |name: &str| gl.get_uniform_location(wave, name);
         let u = Uniforms {
@@ -307,6 +382,7 @@ impl Wave {
             blit_tex,
             quad,
             vao,
+            es2_attrib0: if es3 { None } else { es2_attrib0 },
             target: None,
             failed_target: None,
             u,
@@ -535,6 +611,7 @@ impl Wave {
             active_texture,
             vao: es3.then(|| int(glow::VERTEX_ARRAY_BINDING) as u32),
             sampler: es3.then(|| int(glow::SAMPLER_BINDING) as u32),
+            attrib0: self.es2_attrib0.as_ref().map(|api| api.save()),
             viewport,
             scissor_box,
             clear_color,
@@ -565,6 +642,8 @@ impl Wave {
         gl.active_texture(s.active_texture as u32);
         if let Some(vao) = s.vao {
             gl.bind_vertex_array(native(vao as i32).map(glow::NativeVertexArray));
+        } else if let (Some(api), Some(a)) = (&self.es2_attrib0, &s.attrib0) {
+            api.restore(gl, a);
         }
         gl.bind_buffer(glow::ARRAY_BUFFER, native(s.array_buffer as i32).map(glow::NativeBuffer));
         gl.use_program(native(s.program as i32).map(glow::NativeProgram));
@@ -727,7 +806,8 @@ fn setup_wave(
     };
     // SAFETY: Slint вызывает колбэк с текущим контекстом GL своего окна.
     let gl = unsafe { glow::Context::from_loader_function_cstr(|name| get_proc_address(name)) };
-    match unsafe { Wave::new(gl, scene.clone()) } {
+    let es2_attrib0 = (gl.version().major < 3).then(|| unsafe { Es2Attrib0::load(|name| get_proc_address(name)) }).flatten();
+    match unsafe { Wave::new(gl, scene.clone(), es2_attrib0) } {
         Ok(w) => {
             *wave.borrow_mut() = Some(w);
             // На паузе плеер не опрашивают: цвета трека новой сцене надо передать самим.

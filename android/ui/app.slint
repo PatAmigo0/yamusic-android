@@ -189,6 +189,8 @@ export component App inherits EdgeSwipeGuard {
     in property <bool> on-screen: true;
     // Экономия заряда или отключённые в системе анимации: украшения стоят.
     in property <bool> calm;
+    property <bool> animations-off: root.calm || !root.on-screen;
+    changed animations-off => { T.calm = self.animations-off; }
     // Плавное появление первого кадра при запуске приложения (180-220 мс).
     in property <bool> entered: true;
     property <int> pace: root.on-screen && !root.calm ? Prof.wave-pace : 0;
@@ -223,7 +225,10 @@ export component App inherits EdgeSwipeGuard {
     changed light-bars => { root.light-bars-changed(self.light-bars); }
     property <length> bottom-inset: root.safe-area-insets.bottom;
     changed bottom-inset => { T.bottom = root.bottom-inset; }
-    init => { T.bottom = root.bottom-inset; }
+    init => {
+        T.bottom = root.bottom-inset;
+        T.calm = root.animations-off;
+    }
     out property <length> wave-shift: root.wide-wave ? root.rail-width + min(600px, (root.width - root.rail-width) * 0.52) / 2 - root.width / 2 : 0px;
     property <length> rail-width: root.rail ? 88px : 0px;
     // Вкладки и системная навигация под ними: полоска жестов или три кнопки (#96).
@@ -746,7 +751,7 @@ export component App inherits EdgeSwipeGuard {
     }
 
     if root.logged-in && Pages.shown: PageView {
-        visible: !root.player-covers;
+        visible: !root.player-covers && (Prof.screen == 0 || Pages.viewer-open);
         x: Pages.viewer-open ? 0px : root.rail-width;
         width: root.width - self.x;
         height: root.height;

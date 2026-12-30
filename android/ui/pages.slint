@@ -1764,13 +1764,13 @@ export component PageView inherits Rectangle {
             }
         }
     }
-    if root.page.loading: skel := Rectangle {
+    if root.page.loading && root.visible: skel := Rectangle {
         x: (root.width - self.width) / 2;
         y: list.y + 8px;
         width: min(root.width, 1120px);
         height: max(0px, root.height - self.y);
         clip: true;
-        property <float> pulse: 0.06 + 0.055 * (0.5 + 0.5 * Math.sin(mod(animation-tick() / 1ms, 1300) / 1300 * 360deg));
+        property <float> pulse: T.calm ? 0.085 : 0.06 + 0.055 * (0.5 + 0.5 * Math.sin(mod(animation-tick() / 1ms, 1300) / 1300 * 360deg));
         property <color> tone: T.fg.with-alpha(self.pulse);
         property <color> soft: T.fg.with-alpha(self.pulse * 0.72);
         Rectangle {

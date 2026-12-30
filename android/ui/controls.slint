@@ -123,6 +123,7 @@ export component WaveSeek inherits TouchArea {
     in property <float> progress;
     in property <bool> moving;
     in property <bool> loading;
+    in property <bool> active: true;
     in property <bool> can-seek: true;
     // Волну видно, хотя бы пока она опадает.
     out property <bool> waves: root.swell > 0;
@@ -193,7 +194,7 @@ export component WaveSeek inherits TouchArea {
         border-radius: self.height / 2;
         clip: true;
         background: root.ink.with-alpha(root.blocked-touch ? 0.34 : 0.22);
-        Rectangle {
+        if root.active && !T.calm: Rectangle {
             property <float> phase: mod(animation-tick() / 1ms, 1200) / 1200;
             width: parent.width * 0.36;
             height: parent.height;

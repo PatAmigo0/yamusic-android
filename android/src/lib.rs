@@ -140,7 +140,11 @@ fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
             set_hidden(false);
             rate::started();
         }
-        PollEvent::Main(MainEvent::Stop) => set_hidden(true),
+        PollEvent::Main(MainEvent::Stop) => {
+            set_hidden(true);
+            profile::flush_pending_eq();
+            profile::flush_config();
+        }
         PollEvent::Main(MainEvent::InputAvailable) => rate::touched(),
         // Экономию заряда включают из шторки: окно при этом не прячется, а только теряет фокус.
         PollEvent::Main(MainEvent::GainedFocus) => {
@@ -198,6 +202,7 @@ fn set_hidden(hidden: bool) {
 fn run() -> Result<(), slint::PlatformError> {
     let ui = App::new()?;
     let _ = UI.set(ui.as_weak());
+    ui.set_calm(sys::wants_calm());
     set_top(&ui);
     look::draw_wave(&ui);
     let scene = match original::Apk::open_installed() {

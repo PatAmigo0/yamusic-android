@@ -7,6 +7,8 @@ export component MiniPlayer inherits Rectangle {
     in property <color> ink: T.fg;
     in property <color> button: T.c.primary;
     in property <color> button-ink: T.c.on-primary;
+    in property <bool> active: true;
+    property <bool> animate: root.active && root.visible && !T.calm;
     callback clicked();
     height: 64px;
     border-radius: 24px;
@@ -25,7 +27,7 @@ export component MiniPlayer inherits Rectangle {
         height: 3px;
         clip: true;
         background: root.ink.with-alpha(0.10);
-        Rectangle {
+        if root.animate: Rectangle {
             property <float> phase: mod(animation-tick() / 1ms, 1200) / 1200;
             width: parent.width * 0.36;
             height: parent.height;
@@ -127,7 +129,7 @@ export component MiniPlayer inherits Rectangle {
         ink: root.button-ink;
         clicked => { Now.play-pause(); }
         if Now.loading: Rectangle {
-            property <float> pulse: 0.5 + 0.5 * Math.sin(mod(animation-tick() / 1ms, 1000) / 1000 * 360deg);
+            property <float> pulse: root.animate ? 0.5 + 0.5 * Math.sin(mod(animation-tick() / 1ms, 1000) / 1000 * 360deg) : 0.5;
             width: parent.width - 6px;
             height: parent.height - 6px;
             border-radius: max(0px, parent.border-radius - 3px);

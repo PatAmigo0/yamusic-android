@@ -43,6 +43,8 @@ struct Job {
     ask: Ask,
     /// Обложки одного куска страницы просят вместе, и нужны они сверху вниз.
     batch: u64,
+    /// Поколение запроса: поздний сбой отменённой задачи не снимает нового ожидающего.
+    gen: u64,
 }
 
 type Errand = Box<dyn FnOnce() + Send>;
@@ -79,7 +81,7 @@ impl Jobs {
 }
 
 type Queue = Arc<(Mutex<Jobs>, Condvar)>;
-type OnDone = Arc<dyn Fn(String, Option<Picture>) + Send + Sync>;
+type OnDone = Arc<dyn Fn(String, u64, Option<Picture>) + Send + Sync>;
 
 /// Картинки крупнее не разбираем: четыре потока вместе заняли бы сотни мегабайт.
 const MAX_SIDE: u32 = 4096;
@@ -400,7 +402,7 @@ fn worker(queue: Queue, on_done: OnDone) {
                 q = cv.wait(q).unwrap();
             }
         };
-        let Job { key, px, .. } = match work {
+        let Job { key, px, gen, .. } = match work {
             Work::Load(job) => job,
             Work::Errand(run) => {
                 run();
@@ -410,7 +412,7 @@ fn worker(queue: Queue, on_done: OnDone) {
         let src = key.rsplit_once('#').map_or(key.as_str(), |(u, _)| u);
         let file = load(src, TIMEOUT).map_err(|e| log(format!("обложка {key}: {e}"))).ok();
         let picture = file.and_then(|file| Some(Picture { image: decode(&file, px)?, file: file.into() }));
-        on_done(key, picture);
+        on_done(key, gen, picture);
     }
 }
 
@@ -422,7 +424,7 @@ pub struct Loader {
 
 impl Loader {
     /// Запустить пул воркеров; `on_done` вызывается из рабочего потока.
-    pub fn new(on_done: impl Fn(String, Option<Picture>) + Send + Sync + 'static) -> Loader {
+    pub fn new(on_done: impl Fn(String, u64, Option<Picture>) + Send + Sync + 'static) -> Loader {
         let queue: Queue = Default::default();
         let on_done: OnDone = Arc::new(on_done);
         for i in 0..WORKERS {
@@ -447,14 +449,14 @@ impl Loader {
         self.queue.0.lock().unwrap().batch += 1;
     }
 
-    /// Поставить запрос в очередь; возвращает снятый ключ `Ask::Shown`, если очередь переполнена.
-    pub fn enqueue(&self, key: String, px: u32, ask: Ask) -> Option<String> {
+    /// Поставить запрос в очередь; возвращает снятый `(ключ, поколение)` `Ask::Shown`, если очередь переполнена.
+    pub fn enqueue(&self, key: String, px: u32, ask: Ask, gen: u64) -> Option<(String, u64)> {
         let (lock, cv) = &*self.queue;
         let mut q = lock.lock().unwrap();
         let batch = q.batch;
-        q.list.push(Job { key, px, ask, batch });
+        q.list.push(Job { key, px, ask, batch, gen });
         let full = q.list.iter().filter(|job| job.ask == Ask::Shown).count() > QUEUED;
-        let old = if full { q.drop_last().map(|job| job.key) } else { None };
+        let old = if full { q.drop_last().map(|job| (job.key, job.gen)) } else { None };
         drop(q);
         cv.notify_one();
         old
@@ -526,7 +528,7 @@ mod tests {
     fn the_newest_part_of_a_page_goes_first_and_from_the_top() {
         let mut jobs = Jobs::default();
         for (batch, key) in [(1, "a1"), (1, "a2"), (2, "b1"), (2, "b2"), (1, "a3")] {
-            jobs.list.push(Job { key: key.into(), px: 1, ask: Ask::Shown, batch });
+            jobs.list.push(Job { key: key.into(), px: 1, ask: Ask::Shown, batch, gen: 1 });
         }
         let order: Vec<_> = std::iter::from_fn(|| jobs.next()).map(|job| job.key).collect();
         assert_eq!(order, ["b1", "b2", "a1", "a2", "a3"]);
@@ -577,7 +579,7 @@ mod tests {
         let mut jobs = Jobs::default();
         // Первую попросили раньше всех, но она снова на экране.
         for (batch, key, ask) in [(3, "seen", Ask::Shown), (1, "a1", Ask::Shown), (1, "a2", Ask::Shown), (1, "head", Ask::Page), (2, "b1", Ask::Shown)] {
-            jobs.list.push(Job { key: key.into(), px: 1, ask, batch });
+            jobs.list.push(Job { key: key.into(), px: 1, ask, batch, gen: 1 });
         }
         let order: Vec<_> = std::iter::from_fn(|| jobs.drop_last()).map(|job| job.key).collect();
         assert_eq!(order, ["a2", "a1", "b1", "seen"]);
@@ -589,7 +591,7 @@ mod tests {
         {
             let mut q = queue.0.lock().unwrap();
             for (key, ask) in [("never", Ask::Never), ("track", Ask::Track), ("page", Ask::Page), ("shown", Ask::Shown)] {
-                q.list.push(Job { key: key.into(), px: 1, ask, batch: 1 });
+                q.list.push(Job { key: key.into(), px: 1, ask, batch: 1, gen: 1 });
             }
         }
         let loader = Loader { queue };
@@ -604,7 +606,7 @@ mod tests {
         {
             let mut q = queue.0.lock().unwrap();
             for (key, ask) in [("shared", Ask::Track), ("only_track", Ask::Track), ("page", Ask::Page)] {
-                q.list.push(Job { key: key.into(), px: 1, ask, batch: 1 });
+                q.list.push(Job { key: key.into(), px: 1, ask, batch: 1, gen: 1 });
             }
         }
         let loader = Loader { queue };

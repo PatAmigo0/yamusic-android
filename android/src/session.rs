@@ -75,6 +75,8 @@ pub(super) fn logged_in(ui: &App, token: &str, player: &Player) {
 }
 
 pub(super) fn logout(ui: &App, player: &Player) {
+    // Отменяем прошлую сессию до очистки диска, чтобы фоновые потоки профиля не переписали файлы.
+    Session::renew();
     PLUS_WARNED.store(false, Ordering::Relaxed);
     player.send(Cmd::Logout);
     Config::update(|c| {
