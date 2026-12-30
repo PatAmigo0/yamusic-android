@@ -67,7 +67,7 @@ pub fn decorated(ui: &crate::App, frames: f32) {
     if TOUCHED.get().is_some_and(|at| at.elapsed() < QUIET) {
         return;
     }
-    with(|rate| match rate.choice.calm(Instant::now(), window::screen_rate) {
+    with(|rate| match rate.choice.calm(Instant::now(), frames, window::screen_rate) {
         Order::Nothing => {}
         Order::Ask(way) => rate.ways[way].ask(Some(frames)),
         Order::Swap { from, to } => {
