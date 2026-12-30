@@ -11,6 +11,9 @@ pub fn track_changed(track: Option<&Track>) {
         if s.track.as_ref().map(|t| &t.id) == track.map(|t| &t.id) {
             return;
         }
+        let cutout = track.and_then(cutout_of).cloned();
+        // Тот же исполнитель: его фото остаётся на экране.
+        let same_photo = cutout.is_some() && cutout.as_ref() == s.track.as_ref().and_then(cutout_of);
         s.track = track.cloned();
         PLAYING.with(|p| *p.borrow_mut() = track.map(|t| t.id.clone()).unwrap_or_default());
         s.images.cancel_track();
@@ -31,7 +34,8 @@ pub fn track_changed(track: Option<&Track>) {
             now.set_artist(Default::default());
             now.set_explicit(false);
             now.set_has_lyrics(false);
-            return clear_details(&now);
+            now.set_has_cutout(false);
+            return clear_details(&now, false);
         };
         now.set_title(t.title.clone().into());
         now.set_version(t.version.clone().into());
@@ -41,7 +45,8 @@ pub fn track_changed(track: Option<&Track>) {
         now.set_bg(crate::look::under_text(t.color.unwrap_or([0x1f; 3])));
         now.set_duration_text(time(t.duration_ms as f32 / 1000.0).into());
         now.set_has_lyrics(t.lyrics);
-        clear_details(&now);
+        now.set_has_cutout(cutout.is_some());
+        clear_details(&now, same_photo);
         s.track_image(&ui, t, t.cover.as_ref(), 96.0, Pic::Cover);
         let leafing = s.changed_at.replace(Instant::now()).is_some_and(|at| at.elapsed() < LEAFING);
         if !leafing {
@@ -53,14 +58,22 @@ pub fn track_changed(track: Option<&Track>) {
     });
 }
 
+/// Фото без фона есть только у первого исполнителя трека.
+fn cutout_of(track: &Track) -> Option<&String> {
+    track.artist_list.first()?.cutout.as_ref()
+}
+
 /// Убрать с экрана то, что загрузили про прошлый трек.
-pub(super) fn clear_details(now: &Now) {
+pub(super) fn clear_details(now: &Now, keep_cutout: bool) {
     now.set_lyrics(ModelRc::default());
     now.set_lyric(-1);
     now.set_artist_cards(ModelRc::default());
     now.set_similar(ModelRc::default());
-    for pic in [Pic::Cover, Pic::CoverBig, Pic::Avatar, Pic::Cutout] {
+    for pic in [Pic::Cover, Pic::CoverBig, Pic::Avatar] {
         set_pic(now, pic, Image::default());
+    }
+    if !keep_cutout {
+        set_pic(now, Pic::Cutout, Image::default());
     }
 }
 
@@ -87,7 +100,7 @@ pub fn online() {
                         s.track_image(&ui, &t, first.and_then(|a| a.cover.as_ref()), 52.0, Pic::Avatar);
                     }
                     if now.get_cutout().size().width == 0 {
-                        s.track_image(&ui, &t, first.and_then(|a| a.cutout.as_ref()), 355.0, Pic::Cutout);
+                        s.track_image(&ui, &t, cutout_of(&t), 355.0, Pic::Cutout);
                     }
                 }
             }
@@ -145,7 +158,9 @@ impl State {
         let first = t.artist_list.first();
         self.track_image(&ui, &t, t.cover.as_ref(), 355.0, Pic::CoverBig);
         self.track_image(&ui, &t, first.and_then(|a| a.cover.as_ref()), 52.0, Pic::Avatar);
-        self.track_image(&ui, &t, first.and_then(|a| a.cutout.as_ref()), 355.0, Pic::Cutout);
+        if ui.global::<Now>().get_cutout().size().width == 0 {
+            self.track_image(&ui, &t, cutout_of(&t), 355.0, Pic::Cutout);
+        }
 
         if t.lyrics {
             let (api, id) = (self.api.clone(), t.id.clone());

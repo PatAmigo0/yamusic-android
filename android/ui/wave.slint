@@ -1,0 +1,141 @@
+// Части экрана «Моей волны»: смена исполнителя и листание треков.
+import { T } from "theme.slint";
+import { Now } from "common.slint";
+
+// Касание, которым листают треки: влево следующий, вправо предыдущий, без движения нажатие.
+// Сдвиг считает сама TouchArea: из SwipeGestureHandler касание доходило до кнопок тапом (#241).
+export component TrackSwipe inherits TouchArea {
+    // Насколько картинка ушла за пальцем.
+    out property <length> shift: self.pressed && Now.has-track ? clamp(self.mouse-x - self.pressed-x, -96px, 96px) : 0px;
+    callback tapped(length, length);
+    property <bool> tracking;
+    animate shift { duration: self.pressed ? 0ms : 200ms; easing: ease-out; }
+    pointer-event(e) => {
+        if e.kind == PointerEventKind.down {
+            self.tracking = Now.has-track;
+        } else if e.kind == PointerEventKind.cancel {
+            self.tracking = false;
+        } else if e.kind == PointerEventKind.up && self.tracking {
+            self.tracking = false;
+            if Now.has-track && abs(self.mouse-x - self.pressed-x) > abs(self.mouse-y - self.pressed-y) {
+                if self.mouse-x - self.pressed-x <= -40px {
+                    Now.next();
+                } else if self.mouse-x - self.pressed-x >= 40px {
+                    Now.prev();
+                }
+            }
+        }
+    }
+    clicked => {
+        if Now.has-track && abs(self.mouse-x - self.pressed-x) < 16px && abs(self.mouse-y - self.pressed-y) < 16px {
+            self.tapped(self.mouse-x, self.mouse-y);
+        }
+    }
+}
+
+// Новое фото проявляется поверх уходящего. Ушедшее держим, только пока оно тает.
+export component FadingPhoto inherits Rectangle {
+    in property <image> source;
+    property <image> nothing;
+    property <image> first;
+    property <image> second;
+    property <bool> on-second;
+    property <bool> shown;
+    property <bool> settling;
+
+    function take() {
+        self.shown = self.source.width > 0;
+        self.settling = true;
+        if self.shown {
+            self.on-second = !self.on-second;
+            if self.on-second {
+                self.second = self.source;
+            } else {
+                self.first = self.source;
+            }
+        }
+    }
+    init => { self.take(); }
+    changed source => { self.take(); }
+
+    Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.first;
+        image-fit: contain;
+        opacity: root.shown && !root.on-second ? 1 : 0;
+        animate opacity { duration: T.fade; easing: ease-in-out; }
+    }
+    Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.second;
+        image-fit: contain;
+        opacity: root.shown && root.on-second ? 1 : 0;
+        animate opacity { duration: T.fade; easing: ease-in-out; }
+    }
+    Timer {
+        interval: T.fade + 50ms;
+        running: root.settling;
+        triggered => {
+            root.settling = false;
+            if !root.shown || root.on-second {
+                root.first = root.nothing;
+            }
+            if !root.shown || !root.on-second {
+                root.second = root.nothing;
+            }
+        }
+    }
+}
+
+component BigName inherits Text {
+    probe := Text {
+        visible: false;
+        text: root.text;
+        font-family: root.font-family;
+        font-weight: root.font-weight;
+        font-size: 56px;
+    }
+    color: #fff;
+    font-family: "YS Music Headline";
+    font-weight: 900;
+    // Длинное имя мельче, но целиком.
+    font-size: 56px * min(1, (self.width - 32px) / max(1px, probe.preferred-width));
+    horizontal-alignment: center;
+    vertical-alignment: center;
+}
+
+// Новое имя проявляется, пока прежнее тает.
+export component FadingName inherits Rectangle {
+    in property <string> text;
+    property <string> first;
+    property <string> second;
+    property <bool> on-second;
+
+    function take() {
+        self.on-second = !self.on-second;
+        if self.on-second {
+            self.second = self.text;
+        } else {
+            self.first = self.text;
+        }
+    }
+    init => { self.take(); }
+    changed text => { self.take(); }
+
+    BigName {
+        width: parent.width;
+        height: parent.height;
+        text: root.first;
+        opacity: root.on-second ? 0 : 1;
+        animate opacity { duration: T.fade; easing: ease-in-out; }
+    }
+    BigName {
+        width: parent.width;
+        height: parent.height;
+        text: root.second;
+        opacity: root.on-second ? 1 : 0;
+        animate opacity { duration: T.fade; easing: ease-in-out; }
+    }
+}

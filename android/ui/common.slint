@@ -98,6 +98,8 @@ export global Now {
     in property <image> cover-big;
     in property <image> avatar;
     in property <image> cutout;
+    // У исполнителя есть фото без фона: место под него занято ещё до загрузки.
+    in property <bool> has-cutout;
     in property <color> bg: #1f1f1f;
     in property <bool> playing;
     in property <bool> loading;
