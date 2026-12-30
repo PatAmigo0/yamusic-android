@@ -9,7 +9,7 @@ use yamusic_core::config::log;
 use yamusic_core::data::save::{save_track, saved_file, Naming};
 
 /// Кем подписан FLAC.
-const VENDOR: &str = concat!("yamusic-rs ", env!("CARGO_PKG_VERSION"));
+const VENDOR: &str = concat!("yamusic-rs ", env!("APP_VERSION"));
 
 static BUSY: AtomicBool = AtomicBool::new(false);
 

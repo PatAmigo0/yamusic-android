@@ -4,6 +4,7 @@
 # Подпись: ключ из ANDROID_KEYSTORE (base64), ANDROID_KEYSTORE_PASSWORD и ANDROID_KEY_ALIAS.
 # Без них APK подписывается временным отладочным ключом: такой годится только для проверки.
 # Результат: target/apk/yamusic-android-arm64-v8a.apk.
+# LIBRARY=файл.so упаковывает готовую библиотеку, без сборки. BOLT=0 собирает без раскладки кода.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -37,20 +38,46 @@ export ANDROID_NDK_ROOT="$NDK" ANDROID_NDK="$NDK" ANDROID_NDK_HOME="$NDK"
 TARGET="${CARGO_TARGET_DIR:-android/target}"
 PROFILE="${PROFILE:-release}"
 # Какой код горячий, компилятор знает из записи живого приложения: её делает tools/pgo.sh.
-if [ -z "${RUSTFLAGS:-}" ] && [ "$PROFILE" = release ]; then
+OPTIMIZED=
+if [ -z "${LIBRARY:-}${RUSTFLAGS:-}" ] && [ "$PROFILE" = release ]; then
+  OPTIMIZED=1
   # Имя по содержимому: за самим файлом cargo не следит и собрал бы выпуск со старой записью.
   RECORD="$PWD/target/pgo-$(sha256sum android/pgo.profdata.xz | cut -c1-16).profdata"
   mkdir -p target
   xz -dc android/pgo.profdata.xz > "$RECORD"
-  export RUSTFLAGS="-Cprofile-use=$RECORD"
+  # Имена и перемещения нужны проверке записи и BOLT, в APK они не попадут. Через профиль Cargo их
+  # не включить: от него зависят имена функций, и запись не подошла бы ни одной.
+  export RUSTFLAGS="-Cprofile-use=$RECORD -Cstrip=none -Clink-arg=-Wl,--emit-relocs"
+  [ "${BOLT:-1}" = 0 ] || export FOR_BOLT=1
 fi
-cargo build --profile "$PROFILE" --target "$TRIPLE" --manifest-path android/Cargo.toml --target-dir "$TARGET"
+if [ -z "${LIBRARY:-}" ]; then
+  cargo build --profile "$PROFILE" --target "$TRIPLE" --manifest-path android/Cargo.toml --target-dir "$TARGET"
+  LIBRARY="$TARGET/$TRIPLE/$PROFILE/libyamusic.so"
+fi
+if [ -n "$OPTIMIZED" ]; then
+  # С чужими именами компилятор пропускает всю запись молча.
+  known=$(comm -12 <(llvm-profdata show --all-functions "$RECORD" | sed -n 's/^  \(.*;\)\{0,1\}\(_R.*\):$/\2/p' | sort -u) \
+    <("$LLVM/bin/llvm-nm" --defined-only "$LIBRARY" | awk '{print $3}' | sort -u) | wc -l)
+  [ "$known" -ge 3000 ] || { echo "Запись PGO не от этой сборки: общих функций $known. Нужны tools/pgo.sh build и collect" >&2; exit 1; }
+  echo "PGO: узнано функций $known"
+fi
+if [ -n "${FOR_BOLT:-}" ]; then
+  mkdir -p target/bolt
+  cp "$LIBRARY" target/bolt/linked.so
+  if tools/bolt.sh matches target/bolt/linked.so; then
+    LIBRARY=target/bolt/laid.so
+    tools/bolt.sh layout target/bolt/linked.so "$LIBRARY"
+  else
+    echo "::warning::Счёт переходов не от этой сборки: код без раскладки. Нужны tools/bolt.sh count и collect"
+    [ -z "${NEED_BOLT:-}" ] || exit 1
+  fi
+fi
 
 OUT=target/apk
 STAGE="$OUT/stage"
 rm -rf "$OUT"
 mkdir -p "$STAGE/lib/$ABI"
-cp "$TARGET/$TRIPLE/$PROFILE/libyamusic.so" "$STAGE/lib/$ABI/"
+"$LLVM/bin/llvm-strip" --strip-all -o "$STAGE/lib/$ABI/libyamusic.so" "$LIBRARY"
 # oboe собран с c++_shared: библиотеку надо положить рядом, без отладочных символов.
 "$LLVM/bin/llvm-strip" --strip-unneeded -o "$STAGE/lib/$ABI/libc++_shared.so" "$LLVM/sysroot/usr/lib/$TRIPLE/libc++_shared.so"
 

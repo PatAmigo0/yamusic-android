@@ -11,7 +11,9 @@ DIR=/data/user/0/$ID/cache/pgo
 
 case "${1:-}" in
   build)
-    APP_ID=$ID AAPT_FLAGS=--debug-mode PROFILE=fast CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-android/target/pgo}" \
+    # Профиль тот же, что у выпуска: от него зависят имена функций, а с чужими именами компилятор
+    # не узнаёт в записи ни одной и молчит об этом.
+    APP_ID=$ID AAPT_FLAGS=--debug-mode PROFILE=release CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-android/target/pgo}" \
       RUSTFLAGS="-Cprofile-generate=$DIR --cfg pgo_train" tools/apk.sh
     ;;
   collect)

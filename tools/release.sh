@@ -30,8 +30,8 @@ case "${1:-}" in
     # shellcheck source=/dev/null
     set -a; . "$KEY"; set +a
     # С чужими флагами apk.sh собирает без записи профиля.
-    unset RUSTFLAGS PROFILE
-    tools/apk.sh
+    unset RUSTFLAGS PROFILE LIBRARY BOLT
+    NEED_BOLT=1 tools/apk.sh
     right_key
     ;;
   sign)

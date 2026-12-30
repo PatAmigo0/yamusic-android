@@ -1,5 +1,6 @@
 [package]
 name = "yamusic-android"
+# Не менять: от неё зависят имена функций в записях PGO и BOLT. Версия приложения в AndroidManifest.xml.
 version = "1.6.0"
 edition = "2021"
 rust-version = "1.95"
