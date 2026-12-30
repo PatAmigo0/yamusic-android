@@ -329,7 +329,7 @@ impl Script {
             11 | 12 => { let v = r.unit(); (format!("progress {v}"), Box::new(move |a, _| { a.global::<Now>().set_progress(v); a.global::<Now>().set_position_text(format!("{}:07", (v * 9.) as i32).into()); })) }
             13 => { let (t, u) = (word(r), word(r)); (format!("title {t}"), Box::new(move |a, _| { let n = a.global::<Now>(); n.set_has_track(true); n.set_title(t.clone()); n.set_artists(u.clone()); })) }
             14 => ("cover".into(), Box::new(move |a, _| { a.global::<Now>().set_cover(pic.clone()); a.global::<Now>().set_cover_big(pic.clone()); })),
-            15 => { let v = r.flag(); let ready = r.below(4) > 0; (format!("playing {v}, ready {ready}"), Box::new(move |a, _| { a.global::<Now>().set_playing(v); a.global::<Now>().set_can_seek(ready); })) }
+            15 => { let v = r.flag(); let ready = r.below(4) > 0; (format!("playing {v}, ready {ready}"), Box::new(move |a, _| { a.global::<Now>().set_playing(v); a.global::<Now>().set_on(v); a.global::<Now>().set_can_seek(ready); })) }
             16 => { let v = r.flag(); (format!("liked {v}"), Box::new(move |a, _| { a.global::<Now>().set_liked(v); a.global::<Pages>().set_here(v); })) }
             17 => { let t = if r.flag() { "Воспроизведение переведено на «Колонка»" } else { "" }; (format!("toast {t}"), Box::new(move |a, _| a.global::<Now>().set_toast(t.into()))) }
             18 => { let v = -r.unit() * 900.; (format!("scroll {v}"), Box::new(move |a, _| a.global::<Pages>().set_scroll(v))) }

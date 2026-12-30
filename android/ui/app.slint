@@ -405,7 +405,7 @@ export component App inherits EdgeSwipeGuard {
                 animate border-radius { duration: 200ms; easing: ease-out; }
                 background: #ff0;
                 Image {
-                    source: Now.playing ? Icons.pause : Icons.play;
+                    source: Now.on ? Icons.pause : Icons.play;
                     width: 41.6px;
                     height: 41.6px;
                     colorize: #000000e6;
@@ -511,10 +511,10 @@ export component App inherits EdgeSwipeGuard {
                 y: wave.track-y;
                 width: 56px;
                 height: 56px;
-                label: Now.playing ? "Пауза" : "Слушать";
-                icon: Now.playing ? Icons.pause : Icons.play;
+                label: Now.on ? "Пауза" : "Слушать";
+                icon: Now.on ? Icons.pause : Icons.play;
                 icon-size: 28px;
-                on: Now.playing;
+                on: Now.on;
                 fill: #ffffff24;
                 ink: #fff;
                 clicked => { Now.play-pause(); }

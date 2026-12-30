@@ -384,10 +384,10 @@ export component Player inherits Rectangle {
                         horizontal-stretch: 1;
                         width: buttons.width - 2 * 48px - 4 * buttons.spacing - prev.width - next.width;
                         height: 72px;
-                        label: Now.playing ? "Пауза" : "Слушать";
-                        icon: Now.playing ? Icons.pause : Icons.play;
+                        label: Now.on ? "Пауза" : "Слушать";
+                        icon: Now.on ? Icons.pause : Icons.play;
                         icon-size: 34px;
-                        round: Now.playing ? 24px : 36px;
+                        round: Now.on ? 24px : 36px;
                         fill: root.tint;
                         ink: root.ink;
                         clicked => { Now.play-pause(); }

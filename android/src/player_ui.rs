@@ -255,6 +255,7 @@ pub(super) fn sync(ui: &App, player: &Player, s: &Shared, wave: &Rc<RefCell<Opti
     let now = ui.global::<Now>();
     now.set_track_id(s.track.as_ref().map(|t| t.id.as_str()).unwrap_or("").into());
     now.set_playing(s.playing);
+    now.set_on(s.playing || s.loading && !s.paused);
     now.set_loading(s.loading);
     now.set_can_seek(s.can_seek);
     if s.playing && ui.get_logged_in() {

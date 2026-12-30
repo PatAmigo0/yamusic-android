@@ -102,6 +102,8 @@ export global Now {
     in property <bool> has-cutout;
     in property <color> bg: #1f1f1f;
     in property <bool> playing;
+    // Музыка включена: играет или заиграет, как только трек загрузится. По этому рисуются кнопки.
+    in property <bool> on;
     in property <bool> loading;
     // Трек загружен: полоса слушается пальца.
     in property <bool> can-seek;
