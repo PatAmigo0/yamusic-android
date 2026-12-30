@@ -33,6 +33,8 @@
 
 В 15-м круге в `i-slint-core` и `i-slint-renderer-skia` добавлены снимки списков в `RepeaterInner`/`ConditionalInner` без атомиков на обходе, счётчик поколений и unwind-guard в `timers.rs`, безопасный пересчёт `GROUP` в `StyledTextItem::select_to`, встраиваемый быстрый выход `PropertyHandle::update` и пропуск TLS через `BINDINGS_EVALUATING`, передача кисти текста по ссылке без копий `SkPaint`, перенос `GLYPHS` из TLS в рендерер, атомики вместо TLS для `ITEM_TREES` и бюджета `TextureCache`, чтение `scale_factor` и `window.size()` один раз на кадр и аналитический расчёт `combine_clip` со сверкой в `debug_assertions`.
 
+В `i-slint-core` (`items/flickable.rs` и `input.rs`) одноосный `Flickable` требует преобладания движения по своей оси (`dx >= dy` или `dy >= dx`) и сразу уступает отложенный `Pressed` дочерней перпендикулярной ленте при поперечном свайпе, не перехватывая жест до отпускания пальца: горизонтальные карусели внутри вертикального `ListView` больше не смещают страницу вверх или вниз.
+
 При обновлении Slint: скачать новые `i-slint-core`, `i-slint-compiler` и `i-slint-renderer-skia`, положить сюда и применить патч из этой папки:
 
 ```sh

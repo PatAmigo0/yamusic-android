@@ -24,6 +24,7 @@ export global Prof {
     in-out property <int> cover-memory;
     in-out property <bool> whole-frames;
     in-out property <bool> wallpaper-colors;
+    in-out property <bool> haptics;
     in-out property <bool> crossfade;
     in-out property <bool> updates;
     in-out property <bool> eq-on;
@@ -660,8 +661,18 @@ component SettingsPage inherits Screen {
         }
         Section { text: "Приложение"; }
         SetRow {
-            title: "Тонкая настройка";
+            title: "Тактильный отклик";
             first: true;
+            text: "Лёгкая вибрация при прокрутке колеса волн";
+            kind: 1;
+            on: Prof.haptics;
+            clicked => {
+                Prof.haptics = !Prof.haptics;
+                Prof.changed();
+            }
+        }
+        SetRow {
+            title: "Тонкая настройка";
             last: true;
             text: "Движение волны, память и отрисовка";
             clicked => { Prof.screen = 5; }

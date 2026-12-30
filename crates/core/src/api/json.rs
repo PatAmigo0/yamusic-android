@@ -255,8 +255,8 @@ impl<'a> Json<'a> {
     }
 }
 
-/// В блоках лендинга исполнители и дата релиза лежат рядом с сущностью, а не внутри неё.
-const BESIDE: [&str; 4] = ["artists", "releaseDate", "likesCount", "trackCount"];
+/// В блоках лендинга и волне эти поля лежат рядом с сущностью, а не внутри неё.
+const BESIDE: [&str; 5] = ["artists", "releaseDate", "likesCount", "trackCount", "trackParameters"];
 
 /// Элементы массива. Копируется вместе с местом, на котором стоит.
 #[derive(Clone, Copy)]

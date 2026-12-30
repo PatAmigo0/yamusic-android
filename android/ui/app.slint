@@ -209,7 +209,7 @@ export component App inherits EdgeSwipeGuard {
             root.decorations-stopped();
         }
     }
-    out property <bool> wave-visible: !root.logged-in || (!root.on-page && !player.open);
+    out property <bool> wave-visible: !root.logged-in || (!root.on-page && !root.player-covers);
     // Экран светлый и непрозрачный: страница или профиль, открытый прямо с волны.
     property <bool> on-page: Pages.shown || Prof.screen > 0;
     out property <bool> player-open: player.open;
@@ -242,6 +242,7 @@ export component App inherits EdgeSwipeGuard {
     in property <int> tab;
     callback tab-clicked(int);
     callback play-wheel(int);
+    callback wheel-tick();
     callback open-login();
     callback retry-login();
     // Плеер что-то поменял: перечитать его состояние.
@@ -415,11 +416,12 @@ export component App inherits EdgeSwipeGuard {
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
-                if playing-wave.show-portrait: TouchArea {
+                if playing-wave.show-portrait: portrait-swipe := TouchArea {
                     x: (parent.width - self.width) / 2;
                     y: parent.portrait-y;
                     width: min(parent.width - 48px, self.height * 1.12);
                     height: parent.portrait-height;
+                    property <bool> tracking;
                     Image {
                         x: 0;
                         y: 0;
@@ -428,18 +430,65 @@ export component App inherits EdgeSwipeGuard {
                         source: Now.cutout;
                         image-fit: contain;
                     }
-                    clicked => { Now.open-artist(-1); }
+                    pointer-event(e) => {
+                        if e.kind == PointerEventKind.down {
+                            self.tracking = Now.has-track;
+                        } else if e.kind == PointerEventKind.cancel {
+                            self.tracking = false;
+                        } else if e.kind == PointerEventKind.up && self.tracking {
+                            self.tracking = false;
+                            if Now.has-track && abs(self.mouse-x - self.pressed-x) > abs(self.mouse-y - self.pressed-y) {
+                                if self.mouse-x - self.pressed-x <= -48px {
+                                    Now.next();
+                                } else if self.mouse-x - self.pressed-x >= 48px {
+                                    Now.prev();
+                                }
+                            }
+                        }
+                    }
+                    clicked => {
+                        if abs(self.mouse-x - self.pressed-x) < 16px && abs(self.mouse-y - self.pressed-y) < 16px {
+                            Now.open-artist(-1);
+                        }
+                    }
                 }
-                TouchArea {
+                cover-swipe := TouchArea {
+                    property <bool> tracking;
+                    property <length> shift: self.pressed && Now.has-track ? clamp(self.mouse-x - self.pressed-x, -88px, 88px) : 0px;
+                    animate shift { duration: self.pressed ? 0ms : 200ms; easing: ease-out; }
                     x: (parent.width - wave.art-size) / 2;
                     y: wave.play-y;
                     width: wave.art-size;
                     height: wave.art-size;
                     Cover {
+                        x: cover-swipe.shift;
+                        width: parent.width;
+                        height: parent.height;
+                        opacity: 1 - min(0.45, abs(cover-swipe.shift) / max(1px, wave.art-size));
                         source: Now.cover;
                         radius: 20px;
                     }
-                    clicked => { player.open = true; }
+                    pointer-event(e) => {
+                        if e.kind == PointerEventKind.down {
+                            self.tracking = Now.has-track;
+                        } else if e.kind == PointerEventKind.cancel {
+                            self.tracking = false;
+                        } else if e.kind == PointerEventKind.up && self.tracking {
+                            self.tracking = false;
+                            if Now.has-track && abs(self.mouse-x - self.pressed-x) > abs(self.mouse-y - self.pressed-y) {
+                                if self.mouse-x - self.pressed-x <= -40px {
+                                    Now.next();
+                                } else if self.mouse-x - self.pressed-x >= 40px {
+                                    Now.prev();
+                                }
+                            }
+                        }
+                    }
+                    clicked => {
+                        if abs(self.mouse-x - self.pressed-x) < 16px && abs(self.mouse-y - self.pressed-y) < 16px {
+                            player.open = true;
+                        }
+                    }
                 }
             }
 
@@ -461,7 +510,6 @@ export component App inherits EdgeSwipeGuard {
                 HorizontalLayout {
                     x: (root.started ? 16px : 56px) + plate-swipe.shift;
                     width: parent.width - 2 * (root.started ? 16px : 56px);
-                    animate x { duration: plate-swipe.swiping ? 0ms : 200ms; }
                     alignment: center;
                     spacing: 6px;
                     Text {
@@ -484,19 +532,27 @@ export component App inherits EdgeSwipeGuard {
                 // Плашку листают вбок, как обложку в плеере: влево следующий трек, вправо предыдущий.
                 // Сдвиг считает сама TouchArea: из SwipeGestureHandler касание доходило до неё тапом (#241).
                 plate-swipe := TouchArea {
-                    property <length> shift: self.pressed && Now.has-track ? self.mouse-x - self.pressed-x : 0px;
-                    property <bool> swiping: self.pressed;
+                    property <bool> tracking;
+                    property <length> shift: self.pressed && Now.has-track ? clamp(self.mouse-x - self.pressed-x, -96px, 96px) : 0px;
+                    animate shift { duration: self.pressed ? 0ms : 200ms; easing: ease-out; }
                     pointer-event(e) => {
-                        if e.kind == PointerEventKind.up && Now.has-track && abs(self.mouse-x - self.pressed-x) > abs(self.mouse-y - self.pressed-y) {
-                            if self.mouse-x - self.pressed-x < -60px {
-                                Now.next();
-                            } else if self.mouse-x - self.pressed-x > 60px {
-                                Now.prev();
+                        if e.kind == PointerEventKind.down {
+                            self.tracking = Now.has-track;
+                        } else if e.kind == PointerEventKind.cancel {
+                            self.tracking = false;
+                        } else if e.kind == PointerEventKind.up && self.tracking {
+                            self.tracking = false;
+                            if Now.has-track && abs(self.mouse-x - self.pressed-x) > abs(self.mouse-y - self.pressed-y) {
+                                if self.mouse-x - self.pressed-x <= -40px {
+                                    Now.next();
+                                } else if self.mouse-x - self.pressed-x >= 40px {
+                                    Now.prev();
+                                }
                             }
                         }
                     }
                     clicked => {
-                        if Now.has-track && abs(self.mouse-x - self.pressed-x) <= 60px {
+                        if Now.has-track && abs(self.mouse-x - self.pressed-x) < 16px && abs(self.mouse-y - self.pressed-y) < 16px {
                             player.open = true;
                         }
                     }
@@ -579,6 +635,19 @@ export component App inherits EdgeSwipeGuard {
             property <duration> moved-at;
             changed content-x => { self.moved-at = animation-tick(); }
             property <int> n: root.wheel.length;
+            changed n => {
+                if self.n == 0 {
+                    self.last-slot = -1;
+                }
+            }
+            property <int> center-slot: round(-self.content-x / root.wheel-spacing);
+            property <int> last-slot: -1;
+            changed center-slot => {
+                if self.last-slot >= 0 && abs(self.center-slot - self.last-slot) <= 2 && Prof.haptics && !root.calm {
+                    root.wheel-tick();
+                }
+                self.last-slot = self.center-slot;
+            }
             property <int> slot-count: ceil(self.width / root.wheel-spacing) + 3;
             property <int> first: floor(-self.content-x / root.wheel-spacing) - ceil(self.slot-count / 2);
 

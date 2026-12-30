@@ -258,8 +258,8 @@ diff -ruN orig/i-slint-core/graphics/image.rs new/i-slint-core/graphics/image.rs
  OpaqueImageVTable_static! {
      /// VTable for RC wrapped WGPU textures.
 diff -ruN orig/i-slint-core/input.rs new/i-slint-core/input.rs
---- i-slint-core/input.rs	2026-12-30 01:53:27.798322072 +0100
-+++ i-slint-core/input.rs	2026-12-29 09:09:24.439200639 +0100
+--- i-slint-core/input.rs
++++ i-slint-core/input.rs
 @@ -1500,6 +1500,11 @@
  }
  
@@ -272,7 +272,7 @@ diff -ruN orig/i-slint-core/input.rs new/i-slint-core/input.rs
      /// Return the item in the top of the stack
      fn top_item(&self) -> Option<ItemRc> {
          self.item_stack.last().and_then(|x| x.0.upgrade())
-@@ -1829,9 +1834,40 @@
+@@ -1829,9 +1834,61 @@
          .is_none_or(|((accepting_item, _), delaying_item)| accepting_item != delaying_item);
      let delaying_item_still_undecided = is_move && !result.grabbed;
      if mouse_input_state.delayed.is_some()
@@ -282,13 +282,25 @@ diff -ruN orig/i-slint-core/input.rs new/i-slint-core/input.rs
      {
 +        if is_move
 +            && let Some(delaying) = mouse_input_state.top_item()
-+            && let Some(swipe) = delaying.downcast::<crate::items::SwipeGestureHandler>()
 +            && let Some(pos) = mouse_event.position()
 +        {
 +            let geom_origin = delaying.map_to_window(delaying.geometry().origin);
 +            let local = pos - geom_origin.to_vector();
-+            if swipe.as_pin_ref().is_unhandled_swipe(&local) {
++            let yielded = if let Some(swipe) =
++                delaying.downcast::<crate::items::SwipeGestureHandler>()
++                && swipe.as_pin_ref().is_unhandled_swipe(&local)
++            {
 +                swipe.as_pin_ref().cancel();
++                true
++            } else if let Some(flick) = delaying.downcast::<crate::items::Flickable>()
++                && flick.as_pin_ref().is_cross_axis_drag(&delaying, local)
++            {
++                flick.as_pin_ref().yield_delayed_press();
++                true
++            } else {
++                false
++            };
++            if yielded {
 +                let saved_offset = mouse_input_state.offset;
 +                let mut state = process_delayed_event(window_adapter, mouse_input_state);
 +                if state.delayed.is_none() {
@@ -307,13 +319,22 @@ diff -ruN orig/i-slint-core/input.rs new/i-slint-core/input.rs
 +                        }
 +                    };
 +                }
++                if state.top_item().as_ref() != Some(&delaying) {
++                    return process_mouse_input(
++                        root,
++                        menu_owner_path,
++                        mouse_event,
++                        window_adapter,
++                        state,
++                    );
++                }
 +                mouse_input_state = state;
 +            }
 +        }
          // The speculative dispatch above may still have run `input_event_filter_before_children`
          // on items in its path or observer list before we knew it would be thrown away.
          // Queue an Exit for items absent from the retained state so their hover and tooltip
-@@ -2638,13 +2674,15 @@
+@@ -2638,13 +2695,15 @@
              GestureRecognitionState::Idle => {
                  if self.primary_touch_id == Some(id) {
                      self.primary_touch_id = None;
@@ -336,7 +357,7 @@ diff -ruN orig/i-slint-core/input.rs new/i-slint-core/input.rs
                      events.push(MouseEvent::Exit);
                  }
              }
-@@ -2921,7 +2959,7 @@
+@@ -2921,7 +2980,7 @@
  
          let evs =
              state.process(1, pt(100.0, 200.0), TouchPhase::Cancelled, None, Default::default());
@@ -491,9 +512,37 @@ diff -ruN orig/i-slint-core/item_rendering.rs new/i-slint-core/item_rendering.rs
      /// Returns
      ///  - if the item needs to be drawn (false means it is clipped or doesn't need to be drawn)
 diff -ruN orig/i-slint-core/items/flickable.rs new/i-slint-core/items/flickable.rs
---- i-slint-core/items/flickable.rs	2026-12-30 01:53:27.798717057 +0100
-+++ i-slint-core/items/flickable.rs	2026-12-29 10:42:17.328950176 +0100
-@@ -486,7 +486,7 @@
+--- i-slint-core/items/flickable.rs
++++ i-slint-core/items/flickable.rs
+@@ -353,6 +353,27 @@
+         self.content(dimension).remove_binding();
+     }
+ 
++    pub(crate) fn is_cross_axis_drag(
++        self: Pin<&Self>,
++        self_rc: &ItemRc,
++        position: LogicalPoint,
++    ) -> bool {
++        let inner = self.data.inner.borrow();
++        if inner.capture_events.is_some() || inner.cross_axis_locked {
++            return false;
++        }
++        inner.pressed_mouse_state.is_some_and(|(pressed_time, pressed_pos)| {
++            crate::animations::current_tick() - pressed_time <= DURATION_THRESHOLD
++                && FlickableData::is_cross_axis_delta(position - pressed_pos, self, self_rc)
++        })
++    }
++
++    pub(crate) fn yield_delayed_press(self: Pin<&Self>) {
++        let mut inner = self.data.inner.borrow_mut();
++        inner.cross_axis_locked = true;
++        inner.pressed_mouse_state = None;
++    }
++
+     /// Overrides the scrolling physics that depend on the platform otherwise.
+     /// For Slint's internal tests.
+     pub fn set_physics(self: Pin<&Self>, bounce: AutoBool, carry_momentum: AutoBool) {
+@@ -486,7 +507,7 @@
  /// Time required before we stop caring about child event if the mouse hasn't been moved
  pub(super) const DURATION_THRESHOLD: Duration = Duration::from_millis(500);
  /// The delay to which press are forwarded to the inner item
@@ -502,6 +551,196 @@ diff -ruN orig/i-slint-core/items/flickable.rs new/i-slint-core/items/flickable.
  /// Duration to filter scroll events from children after receiving a scroll event
  /// Note: This needs to be rather long, as that makes it more intuitive when scrolling with the
  /// mouse in concrete steps.
+@@ -557,6 +578,9 @@
+     retained_velocity: Velocity,
+ 
+     pending_flicked: bool,
++
++    /// Set when a single-axis Flickable yields an orthogonal drag to a nested child until release.
++    cross_axis_locked: bool,
+ }
+ 
+ impl FlickableDataInner {
+@@ -1255,6 +1279,7 @@
+             MouseEvent::Pressed {
+                 position, button: PointerEventButton::Left, event_time, ..
+             } => {
++                inner.cross_axis_locked = false;
+                 if inner.capture_events.is_none() && !Self::can_pan(flick, flick_rc) {
+                     // There is nothing to pan in either direction: don't hold up the press waiting to see if it turns into a drag,
+                     // just let it fall through to whatever is underneath,
+@@ -1279,6 +1304,7 @@
+             }
+             MouseEvent::Exit | MouseEvent::Released { button: PointerEventButton::Left, .. } => {
+                 inner.pressed_mouse_state = None;
++                inner.cross_axis_locked = false;
+                 if inner.capture_events.is_some() {
+                     InputEventFilterResult::Intercept
+                 } else {
+@@ -1287,18 +1313,24 @@
+                 }
+             }
+             MouseEvent::Moved { position, .. } => {
+-                let do_intercept = inner.capture_events.is_some()
+-                    || inner.pressed_mouse_state.is_some_and(
+-                        |(pressed_time, pressed_mouse_position)| {
+-                            let mouse_delta = *position - pressed_mouse_position;
+-
+-                            crate::animations::current_tick() - pressed_time <= DURATION_THRESHOLD
+-                                && self.should_capture_mouse_direction(mouse_delta, flick, flick_rc)
+-                        },
+-                    );
+-                if do_intercept {
+-                    InputEventFilterResult::Intercept
+-                } else if inner.pressed_mouse_state.is_some() {
++                if inner.capture_events.is_some() {
++                    return InputEventFilterResult::Intercept;
++                }
++                if inner.cross_axis_locked {
++                    return InputEventFilterResult::ForwardEvent;
++                }
++                if let Some((pressed_time, pressed_mouse_position)) = inner.pressed_mouse_state {
++                    let mouse_delta = *position - pressed_mouse_position;
++                    if crate::animations::current_tick() - pressed_time <= DURATION_THRESHOLD {
++                        if self.should_capture_mouse_direction(mouse_delta, flick, flick_rc) {
++                            return InputEventFilterResult::Intercept;
++                        }
++                        if Self::is_cross_axis_delta(mouse_delta, flick, flick_rc) {
++                            inner.cross_axis_locked = true;
++                            inner.pressed_mouse_state = None;
++                            return InputEventFilterResult::ForwardEvent;
++                        }
++                    }
+                     InputEventFilterResult::ForwardAndInterceptGrab
+                 } else {
+                     InputEventFilterResult::ForwardEvent
+@@ -1367,12 +1399,7 @@
+         }
+     }
+ 
+-    fn should_capture_mouse_direction(
+-        &self,
+-        mouse_delta: LogicalVector,
+-        flick: Pin<&Flickable>,
+-        flick_rc: &ItemRc,
+-    ) -> bool {
++    fn pan_axes(flick: Pin<&Flickable>, flick_rc: &ItemRc) -> (bool, bool) {
+         let flickable_geometry = Flickable::geometry_without_virtual_keyboard(flick_rc);
+         let flickable_width = flickable_geometry.width_length();
+         let flickable_height = flickable_geometry.height_length();
+@@ -1380,29 +1407,35 @@
+         let content_height = flick.content_height();
+         let zero = LogicalLength::zero();
+ 
+-        // We should capture the mouse movement, if the flickable can move in this
+-        // axis, and the mouse has moved more than the threshold in this axis.
+-        let should_capture_x = (content_width > flickable_width || flick.content_x() != zero)
+-            && abs(mouse_delta.x_length()) > DISTANCE_THRESHOLD;
+-        let should_capture_y = (content_height > flickable_height || flick.content_y() != zero)
+-            && abs(mouse_delta.y_length()) > DISTANCE_THRESHOLD;
+-        should_capture_x || should_capture_y
++        let can_pan_x = content_width > flickable_width || flick.content_x() != zero;
++        let can_pan_y = content_height > flickable_height || flick.content_y() != zero;
++        (can_pan_x, can_pan_y)
++    }
++
++    fn should_capture_mouse_direction(
++        &self,
++        mouse_delta: LogicalVector,
++        flick: Pin<&Flickable>,
++        flick_rc: &ItemRc,
++    ) -> bool {
++        let (can_pan_x, can_pan_y) = Self::pan_axes(flick, flick_rc);
++        matches_pan_axis(mouse_delta, can_pan_x, can_pan_y)
++    }
++
++    fn is_cross_axis_delta(
++        mouse_delta: LogicalVector,
++        flick: Pin<&Flickable>,
++        flick_rc: &ItemRc,
++    ) -> bool {
++        let (can_pan_x, can_pan_y) = Self::pan_axes(flick, flick_rc);
++        matches_cross_axis(mouse_delta, can_pan_x, can_pan_y)
+     }
+ 
+     /// Whether the flickable has any content to pan in either direction, regardless of mouse movement.
+     /// Used to decide whether a press that no descendant claimed is worth grabbing,
+     /// mirroring the direction check wheel events already get in `handle_mouse_filter`.
+     fn can_pan(flick: Pin<&Flickable>, flick_rc: &ItemRc) -> bool {
+-        let flickable_geometry = Flickable::geometry_without_virtual_keyboard(flick_rc);
+-        let flickable_width = flickable_geometry.width_length();
+-        let flickable_height = flickable_geometry.height_length();
+-        let content_width = flick.content_width();
+-        let content_height = flick.content_height();
+-        let zero = LogicalLength::zero();
+-
+-        let can_pan_x = content_width > flickable_width || flick.content_x() != zero;
+-        let can_pan_y = content_height > flickable_height || flick.content_y() != zero;
+-
++        let (can_pan_x, can_pan_y) = Self::pan_axes(flick, flick_rc);
+         can_pan_x || can_pan_y
+     }
+ 
+@@ -1421,6 +1454,7 @@
+             }
+             MouseEvent::Exit | MouseEvent::Released { .. } => {
+                 inner.pressed_mouse_state = None;
++                inner.cross_axis_locked = false;
+                 if let Some(c) = inner.capture_events {
+                     if c == CaptureEvents::MouseMove {
+                         let release_time = match event {
+@@ -1525,6 +1559,27 @@
+     LogicalLength::new(l.get().abs())
+ }
+ 
++fn matches_pan_axis(delta: LogicalVector, can_pan_x: bool, can_pan_y: bool) -> bool {
++    let dx = abs(delta.x_length());
++    let dy = abs(delta.y_length());
++    match (can_pan_x, can_pan_y) {
++        (true, true) => dx > DISTANCE_THRESHOLD || dy > DISTANCE_THRESHOLD,
++        (true, false) => dx > DISTANCE_THRESHOLD && dx >= dy,
++        (false, true) => dy > DISTANCE_THRESHOLD && dy >= dx,
++        (false, false) => false,
++    }
++}
++
++fn matches_cross_axis(delta: LogicalVector, can_pan_x: bool, can_pan_y: bool) -> bool {
++    let dx = abs(delta.x_length());
++    let dy = abs(delta.y_length());
++    match (can_pan_x, can_pan_y) {
++        (false, true) => dx > DISTANCE_THRESHOLD && dx > dy,
++        (true, false) => dy > DISTANCE_THRESHOLD && dy > dx,
++        _ => false,
++    }
++}
++
+ /// The effective bounce setting for one axis: the shared `bounce` property,
+ /// forced off when that axis has nothing to overflow into (the content
+ /// doesn't exceed the viewport on that axis, so there's nothing to
+@@ -1709,4 +1764,23 @@
+             without_history.velocity_rb.estimate_velocity(end).unwrap().velocity,
+         );
+     }
++
++    #[test]
++    fn single_axis_flickable_ignores_dominant_orthogonal_drag() {
++        // Vertical-only list must not capture a mostly horizontal swipe even if dy > 8 dp.
++        let horiz_with_drift = LogicalVector::new(36., 10.);
++        assert!(!matches_pan_axis(horiz_with_drift, false, true));
++        assert!(matches_cross_axis(horiz_with_drift, false, true));
++        assert!(matches_pan_axis(horiz_with_drift, true, false));
++        assert!(!matches_cross_axis(horiz_with_drift, true, false));
++
++        // Vertical scroll still captures when dy >= dx.
++        let vert = LogicalVector::new(6., 14.);
++        assert!(matches_pan_axis(vert, false, true));
++        assert!(!matches_cross_axis(vert, false, true));
++
++        // 2D flickable never locks out on cross-axis.
++        assert!(matches_pan_axis(horiz_with_drift, true, true));
++        assert!(!matches_cross_axis(horiz_with_drift, true, true));
++    }
+ }
 diff -ruN orig/i-slint-core/items/image.rs new/i-slint-core/items/image.rs
 --- i-slint-core/items/image.rs	2026-12-30 01:53:27.798829480 +0100
 +++ i-slint-core/items/image.rs	2026-12-29 09:09:24.441130766 +0100

@@ -283,6 +283,7 @@ fn run() -> Result<(), slint::PlatformError> {
             p.send(Cmd::Resume);
         });
     }
+    ui.on_wheel_tick(sys::haptic_tick);
     {
         let weak = ui.as_weak();
         let p = player.clone();

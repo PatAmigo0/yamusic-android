@@ -1,7 +1,8 @@
 //! Цвета и скорость «Моей волны» по параметрам трека, как в официальном Android-клиенте:
 //! три пятна, у каждого два оттенка; без трека — жёлтый, пурпурный и красный.
 
-use yamusic_core::api::Mood;
+use yamusic_core::api::{Mood, Track};
+use yamusic_core::data::palette;
 
 pub type Rgb = [f32; 3];
 
@@ -9,14 +10,38 @@ pub type Rgb = [f32; 3];
 /// вторые оттенки тех же пятен.
 pub type Palette = [Rgb; 6];
 
-pub fn palette(mood: Option<Mood>) -> Palette {
+/// Настроение трека для волны: базовый оттенок в градусах `[0, 360)` и энергия `[0, 1]`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaveMood {
+    pub base_hue: f32,
+    pub energy: f32,
+}
+
+impl WaveMood {
+    /// Берёт `trackParameters`, а если сервер их не прислал, выводит оттенок из `derivedColors` обложки.
+    pub fn from_track(track: Option<&Track>) -> Option<Self> {
+        let track = track?;
+        Self::from_parts(track.mood, track.color)
+    }
+
+    pub fn from_parts(mood: Option<Mood>, color: Option<[u8; 3]>) -> Option<Self> {
+        if let Some(m) = mood.filter(|m| m.hue.is_finite()) {
+            let energy = if m.energy.is_finite() { m.energy.clamp(0.0, 1.0) } else { 0.5 };
+            return Some(WaveMood { base_hue: (m.hue + 280.0).rem_euclid(360.0), energy });
+        }
+        let rgb = color?;
+        Some(WaveMood { base_hue: rgb_hue(rgb), energy: 0.55 })
+    }
+}
+
+pub fn palette(mood: Option<WaveMood>) -> Palette {
     let mut rng = Rng::new();
     // Оттенки в том порядке, в каком их собирает оригинал: пары (основной, сдвинутый)
     // для внутреннего, среднего и внешнего пятна.
     let hues = match mood {
         None => [50.0, 50.0, 300.0, 320.0, 10.0, 30.0],
         Some(m) => {
-            let base = (m.hue + 280.0) % 360.0;
+            let base = m.base_hue.rem_euclid(360.0);
             let mid = keep_range(base + rng.range(40, 80), base);
             let outer = keep_range(base + rng.range(120, 160), base);
             [
@@ -33,10 +58,39 @@ pub fn palette(mood: Option<Mood>) -> Palette {
     [c[5], c[3], c[1], c[4], c[2], c[0]]
 }
 
+/// Оттенок RGB в градусах `[0, 360)`; для серых обложек выбирает оттенок по таблице светлоты.
+fn rgb_hue([r, g, b]: [u8; 3]) -> f32 {
+    let (r, g, b) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let delta = max - min;
+    let light = (max + min) * 0.5;
+    let sat = if delta == 0.0 { 0.0 } else { delta / (1.0 - (2.0 * light - 1.0).abs()).max(1e-6) };
+    if sat < 0.08 {
+        let l_pct = (light * 100.0).round().clamp(0.0, 100.0) as u8;
+        let name = palette::LIGHTNESS
+            .iter()
+            .find(|&&(_, lo, hi)| l_pct >= lo && l_pct <= hi)
+            .map_or("amethyst", |&(n, _, _)| n);
+        return palette::BUCKETS
+            .iter()
+            .find(|&&(n, _, _, _, _)| n == name)
+            .map_or(255.0, |&(_, lo, hi, _, _)| if lo <= hi { (lo + hi) as f32 * 0.5 } else { lo as f32 });
+    }
+    let h = if (max - r).abs() < 1e-6 {
+        ((g - b) / delta).rem_euclid(6.0)
+    } else if (max - g).abs() < 1e-6 {
+        (b - r) / delta + 2.0
+    } else {
+        (r - g) / delta + 4.0
+    };
+    (h * 60.0).rem_euclid(360.0)
+}
+
 /// Оттенки не уходят в пурпур дальше 280°, если основной оттенок не лежит там сам.
 fn keep_range(hue: f32, base: f32) -> f32 {
     if (280.0..=359.0).contains(&base) {
-        hue % 360.0
+        hue.rem_euclid(360.0)
     } else {
         hue.min(280.0)
     }
@@ -44,7 +98,7 @@ fn keep_range(hue: f32, base: f32) -> f32 {
 
 /// HSL с насыщенностью 100% и светлотой 50%, с округлением до байта, как ColorUtils Android.
 fn hue_color(hue: f32) -> Rgb {
-    let h = hue.min(359.0);
+    let h = hue.rem_euclid(360.0).min(359.0);
     let c = 1.0;
     let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
     let (r, g, b) = match (h / 60.0) as u32 {
@@ -73,5 +127,26 @@ impl Rng {
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         (lo + (self.0 % u64::from(hi - lo + 1)) as u32) as f32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_parts_uses_track_parameters_and_falls_back_to_cover_color() {
+        let m = WaveMood::from_parts(Some(Mood { hue: 100.0, energy: 0.85 }), Some([255, 0, 0])).unwrap();
+        assert!((m.base_hue - 20.0).abs() < 1e-4);
+        assert!((m.energy - 0.85).abs() < 1e-4);
+
+        let m_blue = WaveMood::from_parts(None, Some([20, 80, 240])).unwrap();
+        assert!((210.0..=240.0).contains(&m_blue.base_hue), "{}", m_blue.base_hue);
+
+        let m_gray = WaveMood::from_parts(None, Some([120, 120, 120])).unwrap();
+        assert!(m_gray.base_hue.is_finite() && (0.0..360.0).contains(&m_gray.base_hue));
+
+        let m_nan = WaveMood::from_parts(Some(Mood { hue: f32::NAN, energy: f32::NAN }), Some([0, 200, 0])).unwrap();
+        assert!((m_nan.base_hue - 120.0).abs() < 1.0);
     }
 }

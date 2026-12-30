@@ -4,8 +4,10 @@
 use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
 use jni::{JNIEnv, JavaVM};
 use slint::android::AndroidApp;
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 /// Музыка играет и без окна, а указатели из `AndroidApp` живут не дольше него. Поэтому ссылка на окно своя.
 struct Phone {
@@ -285,10 +287,33 @@ pub fn night_mode() -> bool {
 /// Тёмные значки статус-бара и навигации над светлым экраном (#254).
 pub fn set_light_bars(light: bool) {
     with_env(|env, activity| {
-        let loader = env.call_method(activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
-        let name = env.new_string("io.github.spolzermod.yamusicrs.SystemBars")?;
-        let class = env.call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[JValue::Object(&name)])?.l()?;
-        env.call_static_method(JClass::from(class), "setLight", "(Landroid/app/Activity;Z)V", &[JValue::Object(activity), JValue::Bool(light.into())])?;
+        let class = app_class(env, activity, "io.github.spolzermod.yamusicrs.SystemBars")?;
+        env.call_static_method(class, "setLight", "(Landroid/app/Activity;Z)V", &[JValue::Object(activity), JValue::Bool(light.into())])?;
+        Ok(())
+    });
+}
+
+/// Короткий тактильный тик при прокрутке колеса волн; ограничен 40 мс, чтобы быстрый бросок не сливался в гул.
+pub fn haptic_tick() {
+    const MIN_GAP: Duration = Duration::from_millis(40);
+    thread_local! {
+        static LAST: Cell<Option<Instant>> = const { Cell::new(None) };
+    }
+    let now = Instant::now();
+    if LAST.with(|last| last.get().is_some_and(|at| now.duration_since(at) < MIN_GAP)) {
+        return;
+    }
+    LAST.with(|last| last.set(Some(now)));
+    with_env(|env, activity| {
+        static CLASS: OnceLock<GlobalRef> = OnceLock::new();
+        let class = if let Some(cached) = CLASS.get() {
+            cached
+        } else {
+            let loaded = app_class(env, activity, "io.github.spolzermod.yamusicrs.Haptics")?;
+            let global = env.new_global_ref(loaded)?;
+            CLASS.get_or_init(|| global)
+        };
+        env.call_static_method(<&JClass>::from(class.as_obj()), "tick", "(Landroid/app/Activity;)V", &[JValue::Object(activity)])?;
         Ok(())
     });
 }

@@ -172,15 +172,16 @@ export component Player inherits Rectangle {
                 height: flick.content-height;
 
                 if !Now.lyrics-mode || !Now.has-lyrics: Cover {
-                    // На паузе обложка чуть меньше.
+                    // На паузе обложка чуть меньше; свайп анимируется отдельно, чтобы не сдвигать x вбок.
                     property <float> rest: Now.playing || Now.loading ? 0 : 0.045;
                     animate rest { duration: T.smooth; easing: ease-out; }
-                    x: root.side + flip.shift + root.art-size * self.rest;
+                    property <length> swipe-x: flip.shift;
+                    animate swipe-x { duration: flip.swiping ? 0ms : 200ms; easing: ease-out; }
+                    x: root.side + self.swipe-x + root.art-size * self.rest;
                     y: root.art-y + root.art-size * self.rest;
                     width: root.art-size * (1 - 2 * self.rest);
                     height: self.width;
-                    animate x { duration: flip.swiping ? 0ms : 200ms; }
-                    opacity: 1 - min(0.6, abs(flip.shift) / root.art-size);
+                    opacity: 1 - min(0.6, abs(self.swipe-x) / root.art-size);
                     source: Now.cover-big;
                     radius: T.round-sheet;
                     // Быстрый свайп короче задержки EdgeSwipeGuard: TouchArea ловит up сразу после replay.

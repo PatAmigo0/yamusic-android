@@ -307,7 +307,7 @@ pub(super) fn sync(ui: &App, player: &Player, s: &Shared, wave: &Rc<RefCell<Opti
         set_queue(ui, &s.upcoming);
         *queue.borrow_mut() = s.upcoming.clone();
     }
-    if wave.borrow_mut().as_mut().is_some_and(|w| w.set_mood(s.track.as_ref().and_then(|t| t.mood))) {
+    if wave.borrow_mut().as_mut().is_some_and(|w| w.set_mood(crate::mood::WaveMood::from_track(s.track.as_ref()))) {
         ui.window().request_redraw();
     }
 }

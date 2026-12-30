@@ -4,8 +4,7 @@
 //!
 //! Пока играет музыка, пятно движется, и на экране перерисовывается только его место.
 
-use yamusic_core::api::Mood;
-use crate::mood::{self, Palette};
+use crate::mood::{self, Palette, WaveMood};
 use crate::pulse::{self, Beat};
 use glow::HasContext;
 use i_slint_renderer_skia::Underlay;
@@ -13,6 +12,7 @@ use slint::ComponentHandle;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
+use yamusic_core::audio::output::TAP;
 use yamusic_core::config::log;
 
 /// Во сколько раз текстура волны меньше экрана по каждой стороне.
@@ -21,10 +21,70 @@ const DOWNSCALE: i32 = 3;
 const SCENE_OFFSET_Y: f32 = -0.225;
 /// Плавность смены цветов и скорости.
 const TRANSITION_MS: f32 = 1000.0;
-/// Секунд времени шейдера за секунду, когда играет музыка.
-const MOTION_SPEED: f32 = 0.5;
+/// Минимальный и добавочный темп течения волны, когда играет музыка.
+const BASE_PLAY_SPEED: f32 = 0.36;
+const ENERGY_SPEED: f32 = 0.42;
+const AUDIO_SPEED: f32 = 0.40;
 /// Секунд времени шейдера за секунду на паузе: спокойное течение волны.
 const IDLE_MOTION_SPEED: f32 = 0.2;
+
+/// Сглаженный трёхполосный отклик волны на живой поток звука из `TAP` без аллокаций.
+#[derive(Default)]
+struct AudioMeter {
+    last_writes: u32,
+    bands: [f32; 3],
+}
+
+impl AudioMeter {
+    fn sample(&mut self, playing: bool, dt: f32) -> [f32; 3] {
+        let dt = dt.clamp(0.0, 0.1);
+        if !playing {
+            let decay = (-dt * 8.0).exp();
+            for b in &mut self.bands {
+                *b *= decay;
+                if *b < 1e-4 {
+                    *b = 0.0;
+                }
+            }
+            return self.bands;
+        }
+        let (writes, s, _) = TAP.snapshot();
+        if writes == self.last_writes {
+            let decay = (-dt * 5.0).exp();
+            for b in &mut self.bands {
+                *b *= decay;
+            }
+            return self.bands;
+        }
+        self.last_writes = writes;
+        // 32 сэмпла (~0,7 мс): среднее по 8 сэмплам ловит низ/громкость, разности 4-сэмпловых блоков — середину, соседние — верх.
+        let mut block8 = [0.0f32; 4];
+        for (k, chunk) in s.chunks_exact(8).enumerate() {
+            block8[k] = chunk.iter().sum::<f32>() * 0.125;
+        }
+        let low = (block8.iter().map(|v| v.abs()).sum::<f32>() * 0.25 * 2.4).clamp(0.0, 1.0);
+
+        let mut block4 = [0.0f32; 8];
+        for (k, chunk) in s.chunks_exact(4).enumerate() {
+            block4[k] = chunk.iter().sum::<f32>() * 0.25;
+        }
+        let mid_sq: f32 = block4.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum::<f32>() / 7.0;
+        let mid = (mid_sq.sqrt() * 3.2).clamp(0.0, 1.0);
+
+        let high_sq: f32 = s.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum::<f32>() / 31.0;
+        let high = (high_sq.sqrt() * 3.6).clamp(0.0, 1.0);
+
+        let target = [low, mid, high];
+        let attack = 1.0 - (-dt * 18.0).exp();
+        let release = 1.0 - (-dt * 6.0).exp();
+        for (cur, tgt) in self.bands.iter_mut().zip(target) {
+            let t = if tgt.is_finite() { tgt } else { 0.0 };
+            let k = if t > *cur { attack } else { release };
+            *cur += (t - *cur) * k;
+        }
+        self.bands
+    }
+}
 
 /// Шейдер волны.
 pub struct Scene {
@@ -150,7 +210,8 @@ pub struct Wave {
     from: Palette,
     to: Palette,
     mix: Tween,
-    mood: Option<Mood>,
+    mood: Option<WaveMood>,
+    audio: AudioMeter,
 }
 
 /// Состояние GL, которое Skia держит у себя в кэше: после волны его надо вернуть как было.
@@ -259,11 +320,12 @@ impl Wave {
             to: palette,
             mix: Tween::new(1.0),
             mood: None,
+            audio: AudioMeter::default(),
         })
     }
 
     /// Сменился трек: цвета плавно переходят к новым. Вернёт true, если надо перерисовать.
-    pub fn set_mood(&mut self, mood: Option<Mood>) -> bool {
+    pub fn set_mood(&mut self, mood: Option<WaveMood>) -> bool {
         if mood == self.mood {
             return false;
         }
@@ -317,18 +379,26 @@ impl Wave {
     ///
     /// # Safety
     /// Вызывать только из колбэка отрисовки Slint, где контекст GL текущий.
-    pub unsafe fn draw(&mut self, place: (u32, u32, i32), region: &[[i32; 4]], moves: bool, speed: f32, now: Instant) -> bool {
+    pub unsafe fn draw(&mut self, place: (u32, u32, i32), region: &[[i32; 4]], moves: bool, playing: bool, now: Instant) -> bool {
         let (width, height, shift) = place;
         if width == 0 || height == 0 {
             return false;
         }
         self.place = place;
-        if moves {
-            if let Some(last) = self.last_tick.replace(now) {
-                // После паузы пятно не прыгает вперёд.
-                let passed = now.duration_since(last).as_secs_f32().min(0.1) * speed;
-                self.scene.time.set(self.scene.time.get() + passed);
-            }
+        let dt = if moves {
+            self.last_tick.replace(now).map_or(0.0, |last| now.duration_since(last).as_secs_f32().min(0.1))
+        } else {
+            0.0
+        };
+        let audio = self.audio.sample(playing && moves, dt);
+        if moves && dt > 0.0 {
+            let speed = if playing {
+                let energy = self.mood.map_or(0.5, |m| m.energy);
+                BASE_PLAY_SPEED + ENERGY_SPEED * energy + AUDIO_SPEED * audio[0]
+            } else {
+                IDLE_MOTION_SPEED
+            };
+            self.scene.time.set(self.scene.time.get() + dt * speed);
         }
 
         let saved = self.save();
@@ -401,7 +471,7 @@ impl Wave {
             gl.uniform_1_f32(u.offset_x.as_ref(), 0.0);
             gl.uniform_1_f32(u.offset_y.as_ref(), SCENE_OFFSET_Y);
             gl.uniform_1_f32(u.scale.as_ref(), 1.0);
-            gl.uniform_1_f32_slice(u.audio.as_ref(), &[0.0; 3]);
+            gl.uniform_1_f32_slice(u.audio.as_ref(), &audio);
             gl.uniform_3_f32(u.background.as_ref(), 0.0, 0.0, 0.0);
             gl.uniform_3_f32(u.gradient.as_ref(), 0.0, 0.0, 0.0);
             let palette = self.palette(now);
@@ -410,7 +480,7 @@ impl Wave {
                 colors[i * 3..i * 3 + 3].copy_from_slice(c);
             }
             gl.uniform_3_f32_slice(u.color.as_ref(), &colors);
-            gl.uniform_1_f32_slice(u.react.as_ref(), &[0.0; 3]);
+            gl.uniform_1_f32_slice(u.react.as_ref(), &[audio[0] * 0.6, audio[1] * 0.5, audio[2] * 0.4]);
             gl.uniform_3_f32_slice(u.rotation.as_ref(), &[-0.3, 0.3, 0.2, -0.3, -0.3, -0.2, -0.3, -0.3, 0.2]);
             gl.uniform_1_f32(u.interaction.as_ref(), 0.0);
             gl.uniform_2_f32(u.point.as_ref(), 0.0, 0.0);
@@ -627,12 +697,13 @@ impl Motion {
         self.each_frame.set(setting == 3);
         self.idle.set(setting < 0);
         self.due.set(setting != 0);
+        TAP.listen(setting > 0);
         pulse::every(Beat::Wave, pulse::pace(setting));
         ui.window().request_redraw();
     }
 
-    fn speed(&self) -> f32 {
-        if self.idle.get() { IDLE_MOTION_SPEED } else { MOTION_SPEED }
+    fn playing(&self) -> bool {
+        !self.idle.get()
     }
 }
 
@@ -674,6 +745,7 @@ fn setup_wave(
 #[cold]
 #[inline(never)]
 fn teardown_wave(wave: &RefCell<Option<Wave>>) {
+    TAP.listen(false);
     *wave.borrow_mut() = None;
 }
 
@@ -721,7 +793,7 @@ pub fn install_wave(ui: &crate::App, scene: Rc<Scene>, wave: Rc<RefCell<Option<W
                 let region = i_slint_renderer_skia::underlay_region();
                 let (p, now) = motion.frame.take().unwrap_or_else(|| (place(&ui), Instant::now()));
                 // SAFETY: в этом состоянии контекст GL окна текущий.
-                let unfinished = unsafe { w.draw(p, &region, motion.due.take(), motion.speed(), now) };
+                let unfinished = unsafe { w.draw(p, &region, motion.due.take(), motion.playing(), now) };
                 let each_frame = motion.each_frame.get();
                 motion.due.set(each_frame);
                 if unfinished || each_frame {

@@ -1840,13 +1840,25 @@ pub fn process_mouse_input(
     {
         if is_move
             && let Some(delaying) = mouse_input_state.top_item()
-            && let Some(swipe) = delaying.downcast::<crate::items::SwipeGestureHandler>()
             && let Some(pos) = mouse_event.position()
         {
             let geom_origin = delaying.map_to_window(delaying.geometry().origin);
             let local = pos - geom_origin.to_vector();
-            if swipe.as_pin_ref().is_unhandled_swipe(&local) {
+            let yielded = if let Some(swipe) =
+                delaying.downcast::<crate::items::SwipeGestureHandler>()
+                && swipe.as_pin_ref().is_unhandled_swipe(&local)
+            {
                 swipe.as_pin_ref().cancel();
+                true
+            } else if let Some(flick) = delaying.downcast::<crate::items::Flickable>()
+                && flick.as_pin_ref().is_cross_axis_drag(&delaying, local)
+            {
+                flick.as_pin_ref().yield_delayed_press();
+                true
+            } else {
+                false
+            };
+            if yielded {
                 let saved_offset = mouse_input_state.offset;
                 let mut state = process_delayed_event(window_adapter, mouse_input_state);
                 if state.delayed.is_none() {
@@ -1864,6 +1876,15 @@ pub fn process_mouse_input(
                             }
                         }
                     };
+                }
+                if state.top_item().as_ref() != Some(&delaying) {
+                    return process_mouse_input(
+                        root,
+                        menu_owner_path,
+                        mouse_event,
+                        window_adapter,
+                        state,
+                    );
                 }
                 mouse_input_state = state;
             }

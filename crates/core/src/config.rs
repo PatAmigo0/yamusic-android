@@ -82,6 +82,8 @@ pub struct Config {
     pub whole_frames: bool,
     /// Цвета приложения берутся из обоев телефона.
     pub wallpaper_colors: bool,
+    /// Тактильный отклик при прокрутке колеса волн.
+    pub haptics: bool,
     /// Сколько секунд треки перетекают друг в друга; ноль — без кроссфейда.
     pub crossfade_secs: u32,
     /// Длина кроссфейда с ползунка, запоминается и при выключенном.
@@ -147,6 +149,7 @@ impl Default for Config {
             cover_memory: 1,
             whole_frames: false,
             wallpaper_colors: true,
+            haptics: true,
             crossfade_secs: 0,
             crossfade_len: CROSSFADE_SECS,
             window_pos: None,

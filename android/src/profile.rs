@@ -92,6 +92,7 @@ pub fn bind(ui: &App, player: &Player) {
         _ => 0,
     });
     p.set_wallpaper_colors(c.wallpaper_colors);
+    p.set_haptics(c.haptics);
     apply_theme(ui);
     p.set_kids(!c.allow_explicit);
     p.set_to_end(c.add_to_end);
@@ -131,6 +132,7 @@ pub fn bind(ui: &App, player: &Player) {
         let p = ui.global::<Prof>();
         let new_theme = ["system", "light", "dark"][p.get_theme().clamp(0, 2) as usize];
         let new_wallpaper = p.get_wallpaper_colors();
+        let haptics = p.get_haptics();
         let allow = !p.get_kids();
         let add_to_end = p.get_to_end();
         let wave_pace = p.get_wave_pace().clamp(0, 3) as u8;
@@ -145,6 +147,7 @@ pub fn bind(ui: &App, player: &Player) {
             let allow_changed = allow != c.allow_explicit;
             c.theme = new_theme.into();
             c.wallpaper_colors = new_wallpaper;
+            c.haptics = haptics;
             c.allow_explicit = allow;
             c.add_to_end = add_to_end;
             c.wave_pace = wave_pace;
@@ -176,6 +179,7 @@ pub fn bind(ui: &App, player: &Player) {
         save_config_async(move |c| {
             c.theme = theme;
             c.wallpaper_colors = new_wallpaper;
+            c.haptics = haptics;
             c.allow_explicit = allow;
             c.add_to_end = add_to_end;
             c.wave_pace = wave_pace;

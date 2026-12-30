@@ -806,6 +806,7 @@ pub fn parse_track(v: Json) -> Option<Track> {
         lyrics = sync || text;
     }
 
+    let track_params = track_params.or_else(|| v.beside_get("trackParameters"));
     let mood = track_params.and_then(|p| {
         let f = |k: &str| p.get(k).and_then(Json::as_f64).map(|x| x as f32);
         Some(Mood { hue: f("hue")?, energy: f("energy").unwrap_or(0.5) })
@@ -1190,7 +1191,7 @@ pub(super) fn parse_batch(v: Json, session: String) -> Res<Batch> {
     let mut tracks = Vec::new();
     let mut liked = Vec::new();
     for it in v.get("sequence").and_then(|s| s.as_array()).into_iter().flatten() {
-        if let Some(mut t) = it.get("track").and_then(parse_track) {
+        if let Some(mut t) = it.or_beside("track").and_then(parse_track) {
             t.batch_id = batch_id.clone();
             if it.get("liked").and_then(|x| x.as_bool()) == Some(true) {
                 liked.push(t.id.clone());
@@ -1777,5 +1778,23 @@ mod tests {
         let t = parse_track(reply.root().or_beside("track").unwrap()).unwrap();
         assert_eq!(t.artists, "Beside Artist");
         assert!(t.best);
+    }
+
+    #[test]
+    fn parse_batch_reads_sibling_track_parameters() {
+        let v = crate::api::json::tree(json!({
+            "batchId": "b1",
+            "sequence": [{
+                "liked": true,
+                "trackParameters": { "hue": 142.5, "energy": 0.8 },
+                "track": { "id": "42", "title": "Wave Track" }
+            }]
+        }));
+        let batch = parse_batch(v, "s1".into()).unwrap();
+        assert_eq!(batch.tracks.len(), 1);
+        assert_eq!(batch.liked, ["42"]);
+        let mood = batch.tracks[0].mood.expect("sibling trackParameters");
+        assert_eq!(mood.hue, 142.5);
+        assert_eq!(mood.energy, 0.8);
     }
 }
