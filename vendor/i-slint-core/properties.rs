@@ -1063,7 +1063,7 @@ impl PropertyHandle {
     }
 
     /// Register this property as a dependency to the current binding being evaluated
-    #[inline]
+    #[inline(never)]
     fn register_as_dependency_to_current_binding(
         self: Pin<&Self>,
         #[cfg(slint_debug_property)] debug_name: &str,
@@ -1147,7 +1147,12 @@ impl PropertyHandle {
 }
 
 impl Drop for PropertyHandle {
+    #[inline(never)]
     fn drop(&mut self) {
+        let h = self.handle.get();
+        if h.is_null() || h == const_sentinel() {
+            return;
+        }
         self.remove_binding();
         debug_assert!(Self::has_no_binding_or_lock(self.handle.get()));
         if self.handle.get() != const_sentinel() {
@@ -1713,7 +1718,7 @@ impl<const NEEDS_SET_DIRTY: bool, DirtyHandler: PropertyDirtyHandler>
     }
 
     /// Registers this property tracker as a dependency to the current binding being evaluated.
-    #[inline]
+    #[inline(never)]
     pub fn register_as_dependency_to_current_binding(self: Pin<&Self>) {
         #[cfg(feature = "std")]
         if !current_binding_storage::any_binding_evaluating() {

@@ -1367,14 +1367,24 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
                 i_slint_core::items::LineJoin::Miter | _ => skia_safe::PaintJoin::Miter,
             });
             border_paint.set_stroke_miter(path.stroke_miter_limit());
-            border_paint.set_path_effect(skia_safe::PathEffect::dash(
-                &path
-                    .stroke_dash_array()
-                    .iter()
-                    .map(|x| x * self.scale_factor.get())
-                    .collect::<Vec<_>>(),
-                path.stroke_dash_offset().get() * self.scale_factor.get(),
-            ));
+            let dashes = path.stroke_dash_array();
+            if !dashes.is_empty() {
+                let scale = self.scale_factor.get();
+                let offset = path.stroke_dash_offset().get() * scale;
+                let mut buf = [0.0f32; 8];
+                if dashes.len() <= buf.len() {
+                    for (o, x) in buf.iter_mut().zip(dashes.iter()) {
+                        *o = x * scale;
+                    }
+                    border_paint.set_path_effect(skia_safe::PathEffect::dash(
+                        &buf[..dashes.len()],
+                        offset,
+                    ));
+                } else {
+                    let scaled: Vec<f32> = dashes.iter().map(|x| x * scale).collect();
+                    border_paint.set_path_effect(skia_safe::PathEffect::dash(&scaled, offset));
+                }
+            }
 
             border_paint.set_stroke(true);
             self.canvas.draw_path(&skpath, &border_paint);

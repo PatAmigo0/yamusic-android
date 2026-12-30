@@ -570,6 +570,9 @@ struct FlickableDataInner {
 
     /// Set on the first move that locks cross-axis so `process_mouse_input` flushes the delayed press immediately.
     cross_axis_yield_pending: bool,
+
+    /// Cached `(can_pan_x, can_pan_y)` sampled on `Pressed` to avoid geometry/property reads on every `Moved`.
+    pressed_axes: (bool, bool),
 }
 
 impl FlickableDataInner {
@@ -1270,12 +1273,14 @@ impl FlickableData {
             } => {
                 inner.cross_axis_locked = false;
                 inner.cross_axis_yield_pending = false;
-                if inner.capture_events.is_none() && !Self::can_pan(flick, flick_rc) {
+                let axes = Self::pan_axes(flick, flick_rc);
+                if inner.capture_events.is_none() && !(axes.0 || axes.1) {
                     // There is nothing to pan in either direction: don't hold up the press waiting to see if it turns into a drag,
                     // just let it fall through to whatever is underneath,
                     // the same way wheel events already are when the Flickable can't scroll in their direction.
                     return InputEventFilterResult::ForwardAndIgnore;
                 }
+                inner.pressed_axes = axes;
 
                 inner.pressed_mouse_state = Some((crate::animations::current_tick(), *position));
                 inner.track_press(event_time.unwrap_or_else(crate::animations::current_tick));
@@ -1313,10 +1318,11 @@ impl FlickableData {
                 if let Some((pressed_time, pressed_mouse_position)) = inner.pressed_mouse_state {
                     let mouse_delta = *position - pressed_mouse_position;
                     if crate::animations::current_tick() - pressed_time <= DURATION_THRESHOLD {
-                        if self.should_capture_mouse_direction(mouse_delta, flick, flick_rc) {
+                        let (can_pan_x, can_pan_y) = inner.pressed_axes;
+                        if matches_pan_axis(mouse_delta, can_pan_x, can_pan_y) {
                             return InputEventFilterResult::Intercept;
                         }
-                        if Self::is_cross_axis_delta(mouse_delta, flick, flick_rc) {
+                        if matches_cross_axis(mouse_delta, can_pan_x, can_pan_y) {
                             inner.cross_axis_locked = true;
                             inner.cross_axis_yield_pending = true;
                             inner.pressed_mouse_state = None;
@@ -1404,33 +1410,6 @@ impl FlickableData {
         (can_pan_x, can_pan_y)
     }
 
-    fn should_capture_mouse_direction(
-        &self,
-        mouse_delta: LogicalVector,
-        flick: Pin<&Flickable>,
-        flick_rc: &ItemRc,
-    ) -> bool {
-        let (can_pan_x, can_pan_y) = Self::pan_axes(flick, flick_rc);
-        matches_pan_axis(mouse_delta, can_pan_x, can_pan_y)
-    }
-
-    fn is_cross_axis_delta(
-        mouse_delta: LogicalVector,
-        flick: Pin<&Flickable>,
-        flick_rc: &ItemRc,
-    ) -> bool {
-        let (can_pan_x, can_pan_y) = Self::pan_axes(flick, flick_rc);
-        matches_cross_axis(mouse_delta, can_pan_x, can_pan_y)
-    }
-
-    /// Whether the flickable has any content to pan in either direction, regardless of mouse movement.
-    /// Used to decide whether a press that no descendant claimed is worth grabbing,
-    /// mirroring the direction check wheel events already get in `handle_mouse_filter`.
-    fn can_pan(flick: Pin<&Flickable>, flick_rc: &ItemRc) -> bool {
-        let (can_pan_x, can_pan_y) = Self::pan_axes(flick, flick_rc);
-        can_pan_x || can_pan_y
-    }
-
     fn handle_mouse(
         &self,
         flick: Pin<&Flickable>,
@@ -1494,7 +1473,7 @@ impl FlickableData {
                     );
 
                     if is_capturing
-                        || self.should_capture_mouse_direction(mouse_delta, flick, flick_rc)
+                        || matches_pan_axis(mouse_delta, inner.pressed_axes.0, inner.pressed_axes.1)
                     {
                         // The drag event is meant to move the content, set it to the new position
                         // and start capturing mouse events.

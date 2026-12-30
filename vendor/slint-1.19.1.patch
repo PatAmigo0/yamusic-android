@@ -121,7 +121,15 @@ diff -ruN orig/i-slint-compiler/passes/apply_default_properties_from_style.rs ne
 diff -ruN orig/i-slint-core/Cargo.toml new/i-slint-core/Cargo.toml
 --- i-slint-core/Cargo.toml
 +++ i-slint-core/Cargo.toml
-@@ -204,10 +204,7 @@
+@@ -105,7 +105,6 @@
+ ]
+ svg = [
+     "dep:resvg",
+-    "i-slint-common/svg-text",
+ ]
+ system-tray = [
+     "dep:ksni",
+@@ -204,10 +203,7 @@
  
  [dependencies.image]
  version = "0.25.10"
@@ -133,6 +141,15 @@ diff -ruN orig/i-slint-core/Cargo.toml new/i-slint-core/Cargo.toml
  optional = true
  default-features = false
  
+@@ -264,8 +260,6 @@
+ [dependencies.resvg]
+ version = "0.49.0"
+ features = [
+-    "text",
+-    "raster-images",
+     "svgz",
+ ]
+ optional = true
 diff -ruN orig/i-slint-core/animations.rs new/i-slint-core/animations.rs
 --- i-slint-core/animations.rs	2026-12-30 01:53:27.797862557 +0100
 +++ i-slint-core/animations.rs	2026-12-29 18:44:30.251109303 +0100
@@ -157,7 +174,7 @@ diff -ruN orig/i-slint-core/animations.rs new/i-slint-core/animations.rs
 diff -ruN orig/i-slint-core/graphics/image/discardable.rs new/i-slint-core/graphics/image/discardable.rs
 --- i-slint-core/graphics/image/discardable.rs
 +++ i-slint-core/graphics/image/discardable.rs
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,146 @@
 +// Copyright © SixtyFPS GmbH <info@slint.dev>
 +// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
 +
@@ -294,11 +311,68 @@ diff -ruN orig/i-slint-core/graphics/image/discardable.rs new/i-slint-core/graph
 +        self.is_uploaded.set(is_uploaded);
 +    }
 +
++    /// Whether the renderer currently holds an uploaded texture for this picture.
++    pub fn is_uploaded(&self) -> bool {
++        self.is_uploaded.get()
++    }
++
 +    /// Whether it can be drawn at once.
 +    pub fn is_ready(&self) -> bool {
 +        self.is_uploaded.get() || self.pixels.borrow().is_some()
 +    }
 +}
+diff -ruN orig/i-slint-core/graphics/image/svg.rs new/i-slint-core/graphics/image/svg.rs
+--- i-slint-core/graphics/image/svg.rs
++++ i-slint-core/graphics/image/svg.rs
+@@ -92,47 +92,7 @@
+     }
+ }
+ 
+-/// Resolves SVG `<text>` fonts through the shared [`sharedfontique::svg`] bridge
+-/// against the running `SlintContext`'s collection, so SVG text uses the same fonts
+-/// as the rest of the UI.
+-/// Without a context the text stays unresolved, which never happens for a displayable
+-/// image since the platform is up by then.
+-///
+-/// Gated on `shared-parley`: without Slint's text engine there is no text layout, so
+-/// SVG text resolution would be moot.
+-#[cfg(all(
+-    feature = "shared-parley",
+-    any(not(target_arch = "wasm32"), target_os = "emscripten", feature = "image-decoders")
+-))]
+-fn svg_options() -> usvg::Options<'static> {
+-    use i_slint_common::sharedfontique::{self, fontique};
+-
+-    fn find_font(
+-        families: &[fontique::QueryFamily],
+-        attributes: fontique::Attributes,
+-        require_char: Option<char>,
+-    ) -> Option<fontique::QueryFont> {
+-        crate::context::GLOBAL_CONTEXT.with(|p| {
+-            let ctx = p.get()?;
+-            let mut font_context = ctx.font_context().try_borrow_mut().ok()?;
+-            let parley::FontContext { collection, source_cache } = &mut font_context.inner;
+-            sharedfontique::svg::query_font(
+-                collection,
+-                source_cache,
+-                families,
+-                attributes,
+-                require_char,
+-            )
+-        })
+-    }
+-
+-    sharedfontique::svg::options(find_font)
+-}
+-
+-#[cfg(all(
+-    not(feature = "shared-parley"),
+-    any(not(target_arch = "wasm32"), target_os = "emscripten", feature = "image-decoders")
+-))]
++#[cfg(any(not(target_arch = "wasm32"), target_os = "emscripten", feature = "image-decoders"))]
+ fn svg_options() -> usvg::Options<'static> {
+     usvg::Options::default()
+ }
 diff -ruN orig/i-slint-core/graphics/image.rs new/i-slint-core/graphics/image.rs
 --- i-slint-core/graphics/image.rs	2026-12-30 01:53:27.798061138 +0100
 +++ i-slint-core/graphics/image.rs	2026-12-29 17:16:52.364282410 +0100
@@ -338,7 +412,7 @@ diff -ruN orig/i-slint-core/input.rs new/i-slint-core/input.rs
      /// Return the item in the top of the stack
      fn top_item(&self) -> Option<ItemRc> {
          self.item_stack.last().and_then(|x| x.0.upgrade())
-@@ -1829,9 +1834,61 @@
+@@ -1829,9 +1834,60 @@
          .is_none_or(|((accepting_item, _), delaying_item)| accepting_item != delaying_item);
      let delaying_item_still_undecided = is_move && !result.grabbed;
      if mouse_input_state.delayed.is_some()
@@ -359,9 +433,8 @@ diff -ruN orig/i-slint-core/input.rs new/i-slint-core/input.rs
 +                swipe.as_pin_ref().cancel();
 +                true
 +            } else if let Some(flick) = delaying.downcast::<crate::items::Flickable>()
-+                && flick.as_pin_ref().is_cross_axis_drag(&delaying, local)
++                && flick.as_pin_ref().take_cross_axis_yield()
 +            {
-+                flick.as_pin_ref().yield_delayed_press();
 +                true
 +            } else {
 +                false
@@ -400,7 +473,7 @@ diff -ruN orig/i-slint-core/input.rs new/i-slint-core/input.rs
          // The speculative dispatch above may still have run `input_event_filter_before_children`
          // on items in its path or observer list before we knew it would be thrown away.
          // Queue an Exit for items absent from the retained state so their hover and tooltip
-@@ -2638,13 +2695,15 @@
+@@ -2638,13 +2694,15 @@
              GestureRecognitionState::Idle => {
                  if self.primary_touch_id == Some(id) {
                      self.primary_touch_id = None;
@@ -423,7 +496,7 @@ diff -ruN orig/i-slint-core/input.rs new/i-slint-core/input.rs
                      events.push(MouseEvent::Exit);
                  }
              }
-@@ -2921,7 +2980,7 @@
+@@ -2921,7 +2979,7 @@
  
          let evs =
              state.process(1, pt(100.0, 200.0), TouchPhase::Cancelled, None, Default::default());
@@ -580,35 +653,35 @@ diff -ruN orig/i-slint-core/item_rendering.rs new/i-slint-core/item_rendering.rs
 diff -ruN orig/i-slint-core/items/flickable.rs new/i-slint-core/items/flickable.rs
 --- i-slint-core/items/flickable.rs
 +++ i-slint-core/items/flickable.rs
-@@ -353,6 +353,27 @@
+@@ -191,12 +191,14 @@
+     ) -> InputEventFilterResult {
+         if let Some(pos) = event.position() {
+             let geometry = Self::geometry_without_virtual_keyboard(self_rc);
++            let inner = self.data.inner.borrow();
+ 
+             if (pos.x < 0 as _
+                 || pos.y < 0 as _
+                 || pos.x_length() > geometry.width_length()
+                 || pos.y_length() > geometry.height_length())
+-                && self.data.inner.borrow().pressed_mouse_state.is_none()
++                && inner.pressed_mouse_state.is_none()
++                && !inner.cross_axis_locked
+             {
+                 return InputEventFilterResult::Intercept;
+             }
+@@ -353,6 +355,11 @@
          self.content(dimension).remove_binding();
      }
  
-+    pub(crate) fn is_cross_axis_drag(
-+        self: Pin<&Self>,
-+        self_rc: &ItemRc,
-+        position: LogicalPoint,
-+    ) -> bool {
-+        let inner = self.data.inner.borrow();
-+        if inner.capture_events.is_some() || inner.cross_axis_locked {
-+            return false;
-+        }
-+        inner.pressed_mouse_state.is_some_and(|(pressed_time, pressed_pos)| {
-+            crate::animations::current_tick() - pressed_time <= DURATION_THRESHOLD
-+                && FlickableData::is_cross_axis_delta(position - pressed_pos, self, self_rc)
-+        })
-+    }
-+
-+    pub(crate) fn yield_delayed_press(self: Pin<&Self>) {
++    pub(crate) fn take_cross_axis_yield(self: Pin<&Self>) -> bool {
 +        let mut inner = self.data.inner.borrow_mut();
-+        inner.cross_axis_locked = true;
-+        inner.pressed_mouse_state = None;
++        core::mem::take(&mut inner.cross_axis_yield_pending)
 +    }
 +
      /// Overrides the scrolling physics that depend on the platform otherwise.
      /// For Slint's internal tests.
      pub fn set_physics(self: Pin<&Self>, bounce: AutoBool, carry_momentum: AutoBool) {
-@@ -486,7 +507,7 @@
+@@ -486,7 +493,7 @@
  /// Time required before we stop caring about child event if the mouse hasn't been moved
  pub(super) const DURATION_THRESHOLD: Duration = Duration::from_millis(500);
  /// The delay to which press are forwarded to the inner item
@@ -617,33 +690,50 @@ diff -ruN orig/i-slint-core/items/flickable.rs new/i-slint-core/items/flickable.
  /// Duration to filter scroll events from children after receiving a scroll event
  /// Note: This needs to be rather long, as that makes it more intuitive when scrolling with the
  /// mouse in concrete steps.
-@@ -557,6 +578,9 @@
+@@ -557,6 +564,15 @@
      retained_velocity: Velocity,
  
      pending_flicked: bool,
 +
 +    /// Set when a single-axis Flickable yields an orthogonal drag to a nested child until release.
 +    cross_axis_locked: bool,
++
++    /// Set on the first move that locks cross-axis so `process_mouse_input` flushes the delayed press immediately.
++    cross_axis_yield_pending: bool,
++
++    /// Cached `(can_pan_x, can_pan_y)` sampled on `Pressed` to avoid geometry/property reads on every `Moved`.
++    pressed_axes: (bool, bool),
  }
  
  impl FlickableDataInner {
-@@ -1255,6 +1279,7 @@
+@@ -1255,12 +1271,16 @@
              MouseEvent::Pressed {
                  position, button: PointerEventButton::Left, event_time, ..
              } => {
+-                if inner.capture_events.is_none() && !Self::can_pan(flick, flick_rc) {
 +                inner.cross_axis_locked = false;
-                 if inner.capture_events.is_none() && !Self::can_pan(flick, flick_rc) {
++                inner.cross_axis_yield_pending = false;
++                let axes = Self::pan_axes(flick, flick_rc);
++                if inner.capture_events.is_none() && !(axes.0 || axes.1) {
                      // There is nothing to pan in either direction: don't hold up the press waiting to see if it turns into a drag,
                      // just let it fall through to whatever is underneath,
-@@ -1279,6 +1304,7 @@
+                     // the same way wheel events already are when the Flickable can't scroll in their direction.
+                     return InputEventFilterResult::ForwardAndIgnore;
+                 }
++                inner.pressed_axes = axes;
+ 
+                 inner.pressed_mouse_state = Some((crate::animations::current_tick(), *position));
+                 inner.track_press(event_time.unwrap_or_else(crate::animations::current_tick));
+@@ -1279,6 +1299,8 @@
              }
              MouseEvent::Exit | MouseEvent::Released { button: PointerEventButton::Left, .. } => {
                  inner.pressed_mouse_state = None;
 +                inner.cross_axis_locked = false;
++                inner.cross_axis_yield_pending = false;
                  if inner.capture_events.is_some() {
                      InputEventFilterResult::Intercept
                  } else {
-@@ -1287,18 +1313,24 @@
+@@ -1287,18 +1309,26 @@
                  }
              }
              MouseEvent::Moved { position, .. } => {
@@ -668,11 +758,13 @@ diff -ruN orig/i-slint-core/items/flickable.rs new/i-slint-core/items/flickable.
 +                if let Some((pressed_time, pressed_mouse_position)) = inner.pressed_mouse_state {
 +                    let mouse_delta = *position - pressed_mouse_position;
 +                    if crate::animations::current_tick() - pressed_time <= DURATION_THRESHOLD {
-+                        if self.should_capture_mouse_direction(mouse_delta, flick, flick_rc) {
++                        let (can_pan_x, can_pan_y) = inner.pressed_axes;
++                        if matches_pan_axis(mouse_delta, can_pan_x, can_pan_y) {
 +                            return InputEventFilterResult::Intercept;
 +                        }
-+                        if Self::is_cross_axis_delta(mouse_delta, flick, flick_rc) {
++                        if matches_cross_axis(mouse_delta, can_pan_x, can_pan_y) {
 +                            inner.cross_axis_locked = true;
++                            inner.cross_axis_yield_pending = true;
 +                            inner.pressed_mouse_state = None;
 +                            return InputEventFilterResult::ForwardEvent;
 +                        }
@@ -680,7 +772,7 @@ diff -ruN orig/i-slint-core/items/flickable.rs new/i-slint-core/items/flickable.
                      InputEventFilterResult::ForwardAndInterceptGrab
                  } else {
                      InputEventFilterResult::ForwardEvent
-@@ -1367,12 +1399,7 @@
+@@ -1367,32 +1397,7 @@
          }
      }
  
@@ -690,49 +782,6 @@ diff -ruN orig/i-slint-core/items/flickable.rs new/i-slint-core/items/flickable.
 -        flick: Pin<&Flickable>,
 -        flick_rc: &ItemRc,
 -    ) -> bool {
-+    fn pan_axes(flick: Pin<&Flickable>, flick_rc: &ItemRc) -> (bool, bool) {
-         let flickable_geometry = Flickable::geometry_without_virtual_keyboard(flick_rc);
-         let flickable_width = flickable_geometry.width_length();
-         let flickable_height = flickable_geometry.height_length();
-@@ -1380,29 +1407,35 @@
-         let content_height = flick.content_height();
-         let zero = LogicalLength::zero();
- 
--        // We should capture the mouse movement, if the flickable can move in this
--        // axis, and the mouse has moved more than the threshold in this axis.
--        let should_capture_x = (content_width > flickable_width || flick.content_x() != zero)
--            && abs(mouse_delta.x_length()) > DISTANCE_THRESHOLD;
--        let should_capture_y = (content_height > flickable_height || flick.content_y() != zero)
--            && abs(mouse_delta.y_length()) > DISTANCE_THRESHOLD;
--        should_capture_x || should_capture_y
-+        let can_pan_x = content_width > flickable_width || flick.content_x() != zero;
-+        let can_pan_y = content_height > flickable_height || flick.content_y() != zero;
-+        (can_pan_x, can_pan_y)
-+    }
-+
-+    fn should_capture_mouse_direction(
-+        &self,
-+        mouse_delta: LogicalVector,
-+        flick: Pin<&Flickable>,
-+        flick_rc: &ItemRc,
-+    ) -> bool {
-+        let (can_pan_x, can_pan_y) = Self::pan_axes(flick, flick_rc);
-+        matches_pan_axis(mouse_delta, can_pan_x, can_pan_y)
-+    }
-+
-+    fn is_cross_axis_delta(
-+        mouse_delta: LogicalVector,
-+        flick: Pin<&Flickable>,
-+        flick_rc: &ItemRc,
-+    ) -> bool {
-+        let (can_pan_x, can_pan_y) = Self::pan_axes(flick, flick_rc);
-+        matches_cross_axis(mouse_delta, can_pan_x, can_pan_y)
-     }
- 
-     /// Whether the flickable has any content to pan in either direction, regardless of mouse movement.
-     /// Used to decide whether a press that no descendant claimed is worth grabbing,
-     /// mirroring the direction check wheel events already get in `handle_mouse_filter`.
-     fn can_pan(flick: Pin<&Flickable>, flick_rc: &ItemRc) -> bool {
 -        let flickable_geometry = Flickable::geometry_without_virtual_keyboard(flick_rc);
 -        let flickable_width = flickable_geometry.width_length();
 -        let flickable_height = flickable_geometry.height_length();
@@ -740,22 +789,52 @@ diff -ruN orig/i-slint-core/items/flickable.rs new/i-slint-core/items/flickable.
 -        let content_height = flick.content_height();
 -        let zero = LogicalLength::zero();
 -
--        let can_pan_x = content_width > flickable_width || flick.content_x() != zero;
--        let can_pan_y = content_height > flickable_height || flick.content_y() != zero;
+-        // We should capture the mouse movement, if the flickable can move in this
+-        // axis, and the mouse has moved more than the threshold in this axis.
+-        let should_capture_x = (content_width > flickable_width || flick.content_x() != zero)
+-            && abs(mouse_delta.x_length()) > DISTANCE_THRESHOLD;
+-        let should_capture_y = (content_height > flickable_height || flick.content_y() != zero)
+-            && abs(mouse_delta.y_length()) > DISTANCE_THRESHOLD;
+-        should_capture_x || should_capture_y
+-    }
 -
-+        let (can_pan_x, can_pan_y) = Self::pan_axes(flick, flick_rc);
-         can_pan_x || can_pan_y
+-    /// Whether the flickable has any content to pan in either direction, regardless of mouse movement.
+-    /// Used to decide whether a press that no descendant claimed is worth grabbing,
+-    /// mirroring the direction check wheel events already get in `handle_mouse_filter`.
+-    fn can_pan(flick: Pin<&Flickable>, flick_rc: &ItemRc) -> bool {
++    fn pan_axes(flick: Pin<&Flickable>, flick_rc: &ItemRc) -> (bool, bool) {
+         let flickable_geometry = Flickable::geometry_without_virtual_keyboard(flick_rc);
+         let flickable_width = flickable_geometry.width_length();
+         let flickable_height = flickable_geometry.height_length();
+@@ -1402,8 +1407,7 @@
+ 
+         let can_pan_x = content_width > flickable_width || flick.content_x() != zero;
+         let can_pan_y = content_height > flickable_height || flick.content_y() != zero;
+-
+-        can_pan_x || can_pan_y
++        (can_pan_x, can_pan_y)
      }
  
-@@ -1421,6 +1454,7 @@
+     fn handle_mouse(
+@@ -1421,6 +1425,8 @@
              }
              MouseEvent::Exit | MouseEvent::Released { .. } => {
                  inner.pressed_mouse_state = None;
 +                inner.cross_axis_locked = false;
++                inner.cross_axis_yield_pending = false;
                  if let Some(c) = inner.capture_events {
                      if c == CaptureEvents::MouseMove {
                          let release_time = match event {
-@@ -1525,6 +1559,27 @@
+@@ -1467,7 +1473,7 @@
+                     );
+ 
+                     if is_capturing
+-                        || self.should_capture_mouse_direction(mouse_delta, flick, flick_rc)
++                        || matches_pan_axis(mouse_delta, inner.pressed_axes.0, inner.pressed_axes.1)
+                     {
+                         // The drag event is meant to move the content, set it to the new position
+                         // and start capturing mouse events.
+@@ -1525,6 +1531,27 @@
      LogicalLength::new(l.get().abs())
  }
  
@@ -783,7 +862,7 @@ diff -ruN orig/i-slint-core/items/flickable.rs new/i-slint-core/items/flickable.
  /// The effective bounce setting for one axis: the shared `bounce` property,
  /// forced off when that axis has nothing to overflow into (the content
  /// doesn't exceed the viewport on that axis, so there's nothing to
-@@ -1709,4 +1764,23 @@
+@@ -1709,4 +1736,23 @@
              without_history.velocity_rb.estimate_velocity(end).unwrap().velocity,
          );
      }
@@ -3256,7 +3335,7 @@ diff -ruN orig/i-slint-core/properties.rs new/i-slint-core/properties.rs
      }
  
      /// Register this property as a dependency to the current binding being evaluated
-+    #[inline]
++    #[inline(never)]
      fn register_as_dependency_to_current_binding(
          self: Pin<&Self>,
          #[cfg(slint_debug_property)] debug_name: &str,
@@ -3296,7 +3375,20 @@ diff -ruN orig/i-slint-core/properties.rs new/i-slint-core/properties.rs
          current_binding_storage::with(|cur_binding| {
              if let Some(cur_binding) = cur_binding {
                  let dependencies = self.dependencies();
-@@ -1383,12 +1684,65 @@
+@@ -846,7 +1147,12 @@
+ }
+ 
+ impl Drop for PropertyHandle {
++    #[inline(never)]
+     fn drop(&mut self) {
++        let h = self.handle.get();
++        if h.is_null() || h == const_sentinel() {
++            return;
++        }
+         self.remove_binding();
+         debug_assert!(Self::has_no_binding_or_lock(self.handle.get()));
+         if self.handle.get() != const_sentinel() {
+@@ -1383,12 +1689,65 @@
          self.holder.debug_name = debug_name;
      }
  
@@ -3329,7 +3421,7 @@ diff -ruN orig/i-slint-core/properties.rs new/i-slint-core/properties.rs
 +    }
 +
      /// Registers this property tracker as a dependency to the current binding being evaluated.
-+    #[inline]
++    #[inline(never)]
      pub fn register_as_dependency_to_current_binding(self: Pin<&Self>) {
 +        #[cfg(feature = "std")]
 +        if !current_binding_storage::any_binding_evaluating() {
@@ -3362,7 +3454,7 @@ diff -ruN orig/i-slint-core/properties.rs new/i-slint-core/properties.rs
          current_binding_storage::with(|cur_binding| {
              if let Some(cur_binding) = cur_binding {
                  debug_assert!(self.holder.dependencies.get() != const_sentinel());
-@@ -1438,6 +1792,18 @@
+@@ -1438,6 +1797,18 @@
          r
      }
  
@@ -3529,7 +3621,25 @@ diff -ruN orig/i-slint-core/textlayout/sharedparley/draw.rs new/i-slint-core/tex
 diff -ruN orig/i-slint-core/timers.rs new/i-slint-core/timers.rs
 --- i-slint-core/timers.rs
 +++ i-slint-core/timers.rs
-@@ -278,8 +278,10 @@
+@@ -170,8 +170,15 @@
+     /// Does nothing if the timer was never started.
+     pub fn restart(&self) {
+         if let Some((timers, slot)) = self.started() {
+-            timers.borrow_mut().deactivate_timer(slot);
+-            timers.borrow_mut().activate_timer(slot);
++            let mut timers = timers.borrow_mut();
++            timers.deactivate_timer(slot);
++            let has_callback = timers
++                .timers
++                .get(slot)
++                .is_some_and(|t| !matches!(t.callback, CallbackVariant::Empty) || t.being_activated);
++            if has_callback {
++                timers.activate_timer(slot);
++            }
+         }
+     }
+ 
+@@ -278,8 +285,10 @@
      running: bool,
      /// Set to true when it is removed when the callback is still running
      removed: bool,
@@ -3541,7 +3651,7 @@ diff -ruN orig/i-slint-core/timers.rs new/i-slint-core/timers.rs
  
      callback: CallbackVariant,
  }
-@@ -288,6 +290,7 @@
+@@ -288,6 +297,7 @@
  struct ActiveTimer {
      id: usize,
      timeout: Instant,
@@ -3549,7 +3659,7 @@ diff -ruN orig/i-slint-core/timers.rs new/i-slint-core/timers.rs
  }
  
  /// TimerList provides the interface to the event loop for activating times and
-@@ -296,6 +299,9 @@
+@@ -296,6 +306,9 @@
  pub struct TimerList {
      timers: slab::Slab<TimerData>,
      active_timers: Vec<ActiveTimer>,
@@ -3559,7 +3669,7 @@ diff -ruN orig/i-slint-core/timers.rs new/i-slint-core/timers.rs
      /// Set while [`TimerList::activate_expired`] walks the timers, so a re-entrant call skips it.
      activating: bool,
      /// This list's index in [`ThreadTimers::lists`], assigned the first time a timer id naming it
-@@ -307,12 +313,46 @@
+@@ -307,12 +320,47 @@
      context: Option<crate::SlintContextWeak>,
  }
  
@@ -3586,9 +3696,10 @@ diff -ruN orig/i-slint-core/timers.rs new/i-slint-core/timers.rs
 +                    timers.timers.remove(active_timer.id);
 +                } else {
 +                    t.being_activated = false;
-+                    // Callback was moved out and dropped during unwind without restarting the timer:
++                    // Callback was moved out and dropped during unwind without installing a new one
++                    // (even if the callback called `restart()` / `set_interval()` before panicking):
 +                    // unschedule it so it won't fire empty, while keeping the slot valid for its `Timer` handle.
-+                    if same_gen && matches!(t.callback, CallbackVariant::Empty) {
++                    if matches!(t.callback, CallbackVariant::Empty) {
 +                        timers.deactivate_timer(active_timer.id);
 +                    }
 +                }
@@ -3609,7 +3720,7 @@ diff -ruN orig/i-slint-core/timers.rs new/i-slint-core/timers.rs
      }
  }
  
-@@ -371,68 +411,85 @@
+@@ -371,68 +419,87 @@
              return false;
          }
          timers.borrow_mut().activating = true;
@@ -3641,8 +3752,11 @@ diff -ruN orig/i-slint-core/timers.rs new/i-slint-core/timers.rs
                  assert!(!timer.being_activated);
                  timer.being_activated = true;
  
-                 if matches!(timers.timers[expired_timer.id].mode, TimerMode::Repeated) {
+-                if matches!(timers.timers[expired_timer.id].mode, TimerMode::Repeated) {
 -                    timers.activate_timer(expired_timer.id);
++                if matches!(timers.timers[expired_timer.id].mode, TimerMode::Repeated)
++                    && !matches!(timers.timers[expired_timer.id].callback, CallbackVariant::Empty)
++                {
 +                    timers.activate_timer_at(expired_timer.id, now);
                  } else {
                      timers.timers[expired_timer.id].running = false;
@@ -3722,7 +3836,7 @@ diff -ruN orig/i-slint-core/timers.rs new/i-slint-core/timers.rs
  
              let callback_register = &mut timers.timers[active_timer.id].callback;
  
-@@ -448,10 +505,17 @@
+@@ -448,10 +515,17 @@
              } else {
                  t.being_activated = false;
              }
@@ -3740,7 +3854,7 @@ diff -ruN orig/i-slint-core/timers.rs new/i-slint-core/timers.rs
      fn start_or_restart_timer(
          &mut self,
          id: Option<usize>,
-@@ -459,6 +523,7 @@
+@@ -459,6 +533,7 @@
          duration: core::time::Duration,
          callback: CallbackVariant,
      ) -> usize {
@@ -3748,7 +3862,7 @@ diff -ruN orig/i-slint-core/timers.rs new/i-slint-core/timers.rs
          let mut timer_data = TimerData {
              duration,
              mode,
-@@ -466,6 +531,7 @@
+@@ -466,6 +541,7 @@
              removed: false,
              callback,
              being_activated: false,
@@ -3756,7 +3870,7 @@ diff -ruN orig/i-slint-core/timers.rs new/i-slint-core/timers.rs
          };
          let inactive_timer_id = if let Some(id) = id {
              self.deactivate_timer(id);
-@@ -480,6 +546,8 @@
+@@ -480,6 +556,8 @@
      }
  
      fn deactivate_timer(&mut self, id: usize) {
@@ -3765,7 +3879,7 @@ diff -ruN orig/i-slint-core/timers.rs new/i-slint-core/timers.rs
          let mut i = 0;
          while i < self.active_timers.len() {
              if self.active_timers[i].id == id {
-@@ -494,9 +562,15 @@
+@@ -494,9 +572,15 @@
      }
  
      fn activate_timer(&mut self, id: usize) {
@@ -4837,7 +4951,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
      }
  
      fn draw_image_impl(
-@@ -411,53 +693,158 @@
+@@ -411,53 +693,159 @@
          dest_rect: PhysicalRect,
      ) {
          let tiling = item.tiling();
@@ -4878,31 +4992,30 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
 +            texture_cache.get_or_take(&source, &picture, |pixels| {
 +                super::cached_image::image_buffer_to_skia_image(
 +                    &i_slint_core::graphics::SharedImageBuffer::RGBA8(pixels),
-                 )
--                .and_then(|skia_image| {
++                )
 +                .map(|image| self.upload(image))
 +            })
 +        } else if self.is_snapshot
-+            && i_slint_core::graphics::DiscardableImage::of(&source).is_some()
++            && let Some(picture) = i_slint_core::graphics::DiscardableImage::of(&source)
 +        {
 +            // Never pin full CPU pixel copies of discardable covers inside `image_cache` on snapshot.
-+            let tiling = item.tiling();
-+            let image_fit = if tiling != Default::default() {
-+                ImageFit::Preserve
++            // Reuse the GPU texture read-only when snapshotting on GPU; on CPU snapshots fall back
++            // to cached pixels or re-materialize already-uploaded covers whose CPU copy was discarded.
++            let raw = if self.surface.is_some() && self.canvas.direct_context().is_some() {
++                self.texture_cache.and_then(|tc| tc.peek_discardable(&picture))
 +            } else {
-+                item.image_fit()
-+            };
-+            super::cached_image::as_skia_image(
-+                source.clone(),
-+                &|| item.target_size(),
-+                image_fit,
-+                scale_factor,
-+                transform_scale,
-+                self.canvas,
-+                self.surface,
-+                true,
-+            )
-+            .and_then(|skia_image| {
++                None
++            }
++            .or_else(|| {
++                let pixels = picture
++                    .cached_pixels()
++                    .or_else(|| picture.is_uploaded().then(|| picture.pixels()).flatten())?;
++                super::cached_image::image_buffer_to_skia_image(
++                    &i_slint_core::graphics::SharedImageBuffer::RGBA8(pixels),
+                 )
+-                .and_then(|skia_image| {
++            });
++            raw.and_then(|skia_image| {
 +                if baked {
 +                    self.colorize_image(skia_image, colorize)
 +                } else {
@@ -4943,6 +5056,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
 +                        cache_key: i_slint_core::graphics::ImageCacheKey::Invalid,
 +                    } = <&i_slint_core::ImageInner>::from(&image)
 +                        && let Some(texture_cache) = self.texture_cache
++                        && !self.is_snapshot
 +                        && self.canvas.direct_context().is_some()
 +                        && !baked
 +                    {
@@ -4963,6 +5077,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
 -                        ),
 -                        &item.source(),
 +                    if let Some(texture_cache) = self.texture_cache
++                        && !self.is_snapshot
 +                        && !baked
 +                        && let Some((id, target_size)) = super::cached_image::svg_target(
 +                            &image,
@@ -5034,7 +5149,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
  
          let Some(skia_image) = skia_image else { return };
          let source_size = source.size();
-@@ -467,37 +854,23 @@
+@@ -467,37 +855,23 @@
              // source size.
              return;
          }
@@ -5086,7 +5201,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
              let src = skia_safe::IRect::from_xywh(
                  skia_image.width() * fit.clip_rect.origin.x / source_size.width as i32,
                  skia_image.height() * fit.clip_rect.origin.y / source_size.height as i32,
-@@ -505,14 +878,9 @@
+@@ -505,14 +879,9 @@
                  skia_image.height() * fit.clip_rect.size.height / source_size.height as i32,
              );
  
@@ -5103,7 +5218,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
                  let matrix = Matrix::translate(((fit.offset.x as i32), (fit.offset.y as i32)))
                      * Matrix::scale((
                          fit.source_to_target_x * source_size.width as f32
-@@ -530,7 +898,7 @@
+@@ -530,7 +899,7 @@
                  } else {
                      skia_image
                          .make_subset(
@@ -5112,7 +5227,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
                                  .recording_context()
                                  .as_mut()
                                  .map(|c| c.as_recorder() as &mut dyn skia_safe::Recorder),
-@@ -540,7 +908,7 @@
+@@ -540,7 +909,7 @@
                          .or_else(|| {
                              skia_image
                                  .make_raster_image(
@@ -5121,7 +5236,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
                                      skia_safe::image::CachingHint::Allow,
                                  )?
                                  .make_subset(
-@@ -553,23 +921,43 @@
+@@ -553,23 +922,43 @@
                  if let Some(shader) = tile.and_then(|i| {
                      i.to_shader((TileMode::Repeat, TileMode::Repeat), filter_mode, &matrix)
                  }) {
@@ -5177,7 +5292,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          }
      }
  
-@@ -577,6 +965,8 @@
+@@ -577,6 +966,8 @@
          if let Some((layer_offset, layer_image)) =
              i_slint_core::item_rendering::render_layer(self, item_rc)
          {
@@ -5186,7 +5301,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
              self.canvas.translate(skia_safe::Vector::from((layer_offset.x, layer_offset.y)));
              let _saved_canvas = self.pixel_align_origin_auto_restore();
              self.canvas.draw_image_with_sampling_options(
-@@ -589,46 +979,116 @@
+@@ -589,46 +980,116 @@
          RenderingResult::ContinueRenderingWithoutChildren
      }
  
@@ -5325,7 +5440,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
  impl ItemRenderer for SkiaItemRenderer<'_> {
      fn global_alpha_transparent(&self) -> bool {
          self.current_state.alpha == 0.0
-@@ -646,14 +1106,16 @@
+@@ -646,14 +1107,16 @@
              return;
          }
  
@@ -5346,7 +5461,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          paint.set_anti_alias(self.needs_anti_alias());
          self.canvas.draw_rect(to_skia_rect(&geometry), &paint);
      }
-@@ -671,28 +1133,38 @@
+@@ -671,28 +1134,38 @@
          let brush_width = layout.brush_size.width_length();
          let brush_height = layout.brush_size.height_length();
  
@@ -5402,7 +5517,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          }
      }
  
-@@ -736,10 +1208,11 @@
+@@ -736,10 +1209,11 @@
              horizontal,
              vertical,
          );
@@ -5416,7 +5531,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          }
      }
  
-@@ -754,10 +1227,11 @@
+@@ -754,10 +1228,11 @@
              text_input.horizontal_alignment(),
              text_input.vertical_alignment(),
          );
@@ -5430,7 +5545,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          }
      }
  
-@@ -824,7 +1298,7 @@
+@@ -824,7 +1299,7 @@
                  None => return,
              };
  
@@ -5439,7 +5554,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
  
          let anti_alias = path.anti_alias();
  
-@@ -832,38 +1306,53 @@
+@@ -832,38 +1307,53 @@
          let viewbox_width = path.viewbox_width();
          let viewbox_height = path.viewbox_height();
  
@@ -5522,7 +5637,40 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
              border_paint.set_anti_alias(anti_alias);
              border_paint.set_stroke_width((path.stroke_width() * self.scale_factor).get());
              border_paint.set_stroke_cap(match path.stroke_line_cap() {
-@@ -956,7 +1445,12 @@
+@@ -877,14 +1367,24 @@
+                 i_slint_core::items::LineJoin::Miter | _ => skia_safe::PaintJoin::Miter,
+             });
+             border_paint.set_stroke_miter(path.stroke_miter_limit());
+-            border_paint.set_path_effect(skia_safe::PathEffect::dash(
+-                &path
+-                    .stroke_dash_array()
+-                    .iter()
+-                    .map(|x| x * self.scale_factor.get())
+-                    .collect::<Vec<_>>(),
+-                path.stroke_dash_offset().get() * self.scale_factor.get(),
+-            ));
++            let dashes = path.stroke_dash_array();
++            if !dashes.is_empty() {
++                let scale = self.scale_factor.get();
++                let offset = path.stroke_dash_offset().get() * scale;
++                let mut buf = [0.0f32; 8];
++                if dashes.len() <= buf.len() {
++                    for (o, x) in buf.iter_mut().zip(dashes.iter()) {
++                        *o = x * scale;
++                    }
++                    border_paint.set_path_effect(skia_safe::PathEffect::dash(
++                        &buf[..dashes.len()],
++                        offset,
++                    ));
++                } else {
++                    let scaled: Vec<f32> = dashes.iter().map(|x| x * scale).collect();
++                    border_paint.set_path_effect(skia_safe::PathEffect::dash(&scaled, offset));
++                }
++            }
+ 
+             border_paint.set_stroke(true);
+             self.canvas.draw_path(&skpath, &border_paint);
+@@ -956,7 +1456,12 @@
              return;
          };
          self.canvas.save();
@@ -5536,7 +5684,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          let paint = Self::backdrop_layer_paint(self.current_state.alpha);
          let layer = skia_safe::canvas::SaveLayerRec::default()
              .bounds(&bounds)
-@@ -970,17 +1464,122 @@
+@@ -970,17 +1475,122 @@
      fn combine_clip(&mut self, rect: LogicalRect, radius: LogicalBorderRadius) -> bool {
          let rounded_rect =
              to_skia_rrect(&(rect * self.scale_factor), &(radius * self.scale_factor));
@@ -5662,7 +5810,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          self.canvas.translate(skia_safe::Vector::from((distance.x, distance.y)));
      }
  
-@@ -991,12 +1590,20 @@
+@@ -991,12 +1601,20 @@
      fn rotate(&mut self, angle_in_degrees: f32) {
          self.current_state.transform =
              self.current_state.transform.pre_rotate(euclid::Angle::degrees(angle_in_degrees));
@@ -5683,7 +5831,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
      }
  
      fn apply_opacity(&mut self, opacity: f32) {
-@@ -1004,13 +1611,27 @@
+@@ -1004,13 +1622,27 @@
      }
  
      fn save_state(&mut self) {
@@ -5715,7 +5863,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
      }
  
      fn scale_factor(&self) -> ScaleFactor {
-@@ -1065,6 +1686,7 @@
+@@ -1065,6 +1697,7 @@
              1.,
              self.canvas,
              self.surface,
@@ -5723,7 +5871,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          );
  
          let skia_image = match skia_image {
-@@ -1105,26 +1727,15 @@
+@@ -1105,26 +1738,15 @@
                  paint.set_alpha_f(opacity);
                  paint
              };
@@ -5754,7 +5902,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
      }
  
      fn visit_layer(
-@@ -1183,6 +1794,9 @@
+@@ -1183,6 +1805,9 @@
              self.text_layout_cache,
              self.box_shadow_cache,
          );
@@ -5764,7 +5912,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          sub_renderer.translate(-bounding_rect.origin.to_vector());
  
          i_slint_core::item_rendering::render_item_children(
-@@ -1191,37 +1805,56 @@
+@@ -1191,37 +1816,56 @@
              item_rc.index() as isize,
              &WindowInner::from_pub(self.window).window_adapter(),
          );
@@ -5834,7 +5982,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
      }
  
      fn platform_text_stroke_brush(
-@@ -1230,19 +1863,16 @@
+@@ -1230,19 +1874,16 @@
          physical_stroke_width: f32,
          size: LogicalSize,
      ) -> Option<Self::PlatformBrush> {
@@ -5858,7 +6006,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
              }
              None => None,
          }
-@@ -1264,15 +1894,28 @@
+@@ -1264,15 +1905,28 @@
          font_size: PhysicalLength,
          _normalized_coords: &[i16],
          synthesis: &fontique::Synthesis,
@@ -5889,7 +6037,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          let mut font = skia_safe::Font::from_typeface(type_face, font_size.get());
          font.set_subpixel(true);
          // The typeface itself is cached (keyed on blob + variation settings, not synthesis), so
-@@ -1284,20 +1927,29 @@
+@@ -1284,20 +1938,29 @@
          if let Some(skew_degrees) = synthesis.skew() {
              // Skia skews text left/right relative to the y-axis; a negative skew leans glyphs
              // to the right, matching the forward lean of real italic/oblique faces.
@@ -5928,7 +6076,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          );
      }
  
-@@ -1315,6 +1967,7 @@
+@@ -1315,6 +1978,7 @@
              physical_rect.height(),
          );
  
@@ -5936,7 +6084,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
          if radius.get() <= 0.0 && border.is_none() {
              self.canvas.draw_rect(rect, &paint);
              return;
-@@ -1323,9 +1976,10 @@
+@@ -1323,9 +1987,10 @@
          let rrect = skia_safe::RRect::new_rect_xy(rect, radius.get(), radius.get());
          self.canvas.draw_rrect(rrect, &paint);
  
@@ -5948,7 +6096,7 @@ diff -ruN orig/i-slint-renderer-skia/itemrenderer.rs new/i-slint-renderer-skia/i
              stroke_paint.set_style(skia_safe::PaintStyle::Stroke);
              stroke_paint.set_stroke_width(width.get());
              stroke_paint.set_anti_alias(true);
-@@ -1374,6 +2028,28 @@
+@@ -1374,6 +2039,28 @@
  }
  
  /// The result is gamma encoded sRGB, like the `slint::Color` it comes from.
@@ -6476,7 +6624,7 @@ diff -ruN orig/i-slint-renderer-skia/lib.rs new/i-slint-renderer-skia/lib.rs
 +                    &snapshot_layer_cache,
 +                    &snapshot_path_cache,
 +                    &snapshot_box_shadow_cache,
-+                    None,
++                    surface.is_some().then_some(&self.texture_cache),
 +                )
 +            } else {
 +                self.image_cache.clear_cache_if_scale_factor_changed(window);
@@ -7243,9 +7391,9 @@ diff -ruN orig/i-slint-renderer-skia/text_blobs.rs new/i-slint-renderer-skia/tex
 +    }
 +}
 diff -ruN orig/i-slint-renderer-skia/texture_cache.rs new/i-slint-renderer-skia/texture_cache.rs
---- i-slint-renderer-skia/texture_cache.rs	2026-12-30 01:53:27.802447984 +0100
-+++ i-slint-renderer-skia/texture_cache.rs	2026-12-30 01:01:09.547305134 +0100
-@@ -0,0 +1,284 @@
+--- i-slint-renderer-skia/texture_cache.rs
++++ i-slint-renderer-skia/texture_cache.rs
+@@ -0,0 +1,290 @@
 +// Copyright © SixtyFPS GmbH <info@slint.dev>
 +// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
 +
@@ -7466,6 +7614,12 @@ diff -ruN orig/i-slint-renderer-skia/texture_cache.rs new/i-slint-renderer-skia/
 +        let image = upload()?;
 +        inner.insert(key, Owner::Buffer { _buffer: buffer.clone() }, image.clone(), bytes);
 +        Some(image)
++    }
++
++    /// Read-only lookup for snapshots: returns the already-uploaded texture without touching recency.
++    pub fn peek_discardable(&self, picture: &DiscardableImage) -> Option<skia_safe::Image> {
++        let key = Key::Discardable(picture as *const DiscardableImage as usize);
++        self.inner.borrow().entries.get(&key).map(|entry| entry.image.clone())
 +    }
 +
 +    /// The same for a picture that keeps no pixels once they are uploaded.
