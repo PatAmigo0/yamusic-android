@@ -105,7 +105,7 @@ msgid "Не нравится"
 msgstr "Dislike"
 
 msgid "Убрать из «Мне нравится»"
-msgstr "Remove from Liked"
+msgstr "Remove from My Favorites"
 
 msgid "Убрать из «Не нравится»"
 msgstr "Remove dislike"
@@ -300,7 +300,7 @@ msgid "от {price} {currency}"
 msgstr "from {price} {currency}"
 
 msgid "Мне нравится"
-msgstr "Liked"
+msgstr "My Favorites"
 
 msgid "Любимые исполнители"
 msgstr "Favorite artists"
