@@ -439,14 +439,14 @@ fn shuffle_order(queue: &Value, len: usize) -> Option<Vec<usize>> {
 
 fn device_kind_label(kind: &str) -> &'static str {
     match kind {
-        "SMART_SPEAKER" => "Умная колонка",
+        "SMART_SPEAKER" => tr!("Умная колонка"),
         "ANDROID" => "Android",
         "IOS" => "iPhone / iPad",
-        "WEB_DESKTOP" => "Компьютер",
-        "WEB" => "Браузер",
-        "TV" | "ANDROID_TV" | "APPLE_TV" | "WEB_TV" => "Телевизор",
-        "ANDROID_WEAR" => "Часы",
-        _ => "Устройство",
+        "WEB_DESKTOP" => tr!("Компьютер"),
+        "WEB" => tr!("Браузер"),
+        "TV" | "ANDROID_TV" | "APPLE_TV" | "WEB_TV" => tr!("Телевизор"),
+        "ANDROID_WEAR" => tr!("Часы"),
+        _ => tr!("Устройство"),
     }
 }
 
@@ -481,7 +481,7 @@ fn parse_devices(state: &Value, my_id: &str) -> Vec<Device> {
         } else if !app_name.is_empty() && app_name != title {
             app_name
         } else {
-            "Яндекс Музыка"
+            tr!("Яндекс Музыка")
         };
         out.push(Device {
             id: id.to_string(),

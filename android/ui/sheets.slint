@@ -114,7 +114,7 @@ export component TrackSheet inherits Sheet {
         Text {
             y: 10px;
             width: parent.width;
-            text: "Моя волна по треку";
+            text: @tr("Моя волна по треку");
             color: T.c.on-box.with-alpha(0.75);
             font-size: 15px;
             font-weight: 500;
@@ -154,14 +154,14 @@ export component TrackSheet inherits Sheet {
         y: 232px;
         icon: Pages.menu-liked ? Icons.liked : Icons.like;
         on: Pages.menu-liked;
-        text: "Нравится";
+        text: @tr("Нравится");
         clicked => { Pages.menu-action(1); }
     }
     RoundItem {
         x: parent.width / 2 - 48px;
         y: 232px;
         icon: Icons.play-small;
-        text: "Следующим";
+        text: @tr("Следующим");
         clicked => {
             root.open = false;
             Pages.menu-action(2);
@@ -171,7 +171,7 @@ export component TrackSheet inherits Sheet {
         x: parent.width / 2 + 48px;
         y: 232px;
         icon: Icons.queue;
-        text: "В очередь";
+        text: @tr("В очередь");
         clicked => {
             root.open = false;
             Pages.menu-action(3);
@@ -180,7 +180,7 @@ export component TrackSheet inherits Sheet {
     MenuItem {
         y: 352px;
         icon: Icons.share;
-        text: "Поделиться";
+        text: @tr("Поделиться");
         clicked => {
             root.open = false;
             Pages.menu-action(4);
@@ -189,7 +189,7 @@ export component TrackSheet inherits Sheet {
     MenuItem {
         y: 400px;
         icon: Icons.download;
-        text: "Скачать";
+        text: @tr("Скачать");
         clicked => {
             root.open = false;
             Pages.menu-action(9);
@@ -198,7 +198,7 @@ export component TrackSheet inherits Sheet {
     MenuItem {
         y: 448px;
         icon: Icons.add;
-        text: "Добавить в плейлист";
+        text: @tr("Добавить в плейлист");
         clicked => {
             root.open = false;
             Pages.pick-open = true;
@@ -207,7 +207,7 @@ export component TrackSheet inherits Sheet {
     MenuItem {
         y: 496px;
         icon: Icons.album;
-        text: "Перейти к альбому";
+        text: @tr("Перейти к альбому");
         clicked => {
             root.open = false;
             Pages.menu-action(6);
@@ -216,7 +216,7 @@ export component TrackSheet inherits Sheet {
     MenuItem {
         y: 544px;
         icon: Icons.listeners;
-        text: "Перейти к исполнителю";
+        text: @tr("Перейти к исполнителю");
         clicked => {
             root.open = false;
             Pages.menu-action(7);
@@ -225,7 +225,7 @@ export component TrackSheet inherits Sheet {
     MenuItem {
         y: 592px;
         icon: Icons.info;
-        text: "О треке";
+        text: @tr("О треке");
         clicked => {
             root.open = false;
             Pages.menu-action(10);
@@ -241,7 +241,7 @@ export component TrackSheet inherits Sheet {
     MenuItem {
         y: 660px;
         icon: Icons.dislike;
-        text: Pages.menu-disliked ? "Убрать из «Не нравится»" : "Не нравится";
+        text: Pages.menu-disliked ? @tr("Убрать из «Не нравится»") : @tr("Не нравится");
         grey: !Pages.menu-disliked;
         clicked => {
             root.open = false;
@@ -263,7 +263,7 @@ export component PickSheet inherits Sheet {
     Text {
         x: 16px;
         y: 30px;
-        text: "Добавить в плейлист";
+        text: @tr("Добавить в плейлист");
         color: T.fg;
         font-size: 22px;
         font-weight: 700;
@@ -271,7 +271,7 @@ export component PickSheet inherits Sheet {
     if Now.playlists.length == 0: Text {
         x: 16px;
         y: 84px;
-        text: "Нет плейлистов";
+        text: @tr("Нет плейлистов");
         color: T.fg.with-alpha(0.55);
         font-size: 16px;
     }
@@ -322,7 +322,7 @@ export component AboutSheet inherits Sheet {
     Text {
         x: 16px;
         y: 30px;
-        text: "О треке";
+        text: @tr("О треке");
         color: T.fg;
         font-size: 22px;
         font-weight: 700;
@@ -384,7 +384,7 @@ export component ArtistsSheet inherits Sheet {
     Text {
         x: 16px;
         y: 30px;
-        text: "Исполнители";
+        text: @tr("Исполнители");
         color: T.fg;
         font-size: 22px;
         font-weight: 700;
@@ -476,7 +476,7 @@ export component MenuSheet inherits Sheet {
         Text {
             y: 10px;
             width: parent.width;
-            text: "Моя волна по треку";
+            text: @tr("Моя волна по треку");
             color: T.c.on-box.with-alpha(0.75);
             font-size: 15px;
             font-weight: 500;
@@ -516,14 +516,14 @@ export component MenuSheet inherits Sheet {
         y: 307.4px;
         icon: Now.liked ? Icons.liked : Icons.like;
         on: Now.liked;
-        text: "Нравится";
+        text: @tr("Нравится");
         clicked => { Now.like(); }
     }
     RoundItem {
         x: parent.width / 2;
         y: 307.4px;
         icon: Icons.trailer;
-        text: "Трейлер";
+        text: @tr("Трейлер");
         clicked => {
             root.open = false;
             Now.trailer();
@@ -532,7 +532,7 @@ export component MenuSheet inherits Sheet {
     MenuItem {
         y: 411.4px;
         icon: Icons.share;
-        text: "Поделиться";
+        text: @tr("Поделиться");
         clicked => {
             root.open = false;
             Now.share();
@@ -541,7 +541,7 @@ export component MenuSheet inherits Sheet {
     MenuItem {
         y: 459.4px;
         icon: Icons.download;
-        text: "Скачать";
+        text: @tr("Скачать");
         clicked => {
             root.open = false;
             Now.download();
@@ -550,7 +550,7 @@ export component MenuSheet inherits Sheet {
     MenuItem {
         y: 507.4px;
         icon: Icons.add;
-        text: "Добавить в плейлист";
+        text: @tr("Добавить в плейлист");
         clicked => {
             root.open = false;
             Pages.pick-current();
@@ -559,7 +559,7 @@ export component MenuSheet inherits Sheet {
     if Now.has-lyrics: MenuItem {
         y: 555.4px;
         icon: Icons.text;
-        text: "Показать текст песни";
+        text: @tr("Показать текст песни");
         clicked => {
             root.open = false;
             root.lyrics();
@@ -568,7 +568,7 @@ export component MenuSheet inherits Sheet {
     MenuItem {
         y: Now.has-lyrics ? 603.4px : 555.4px;
         icon: Icons.info;
-        text: "О треке";
+        text: @tr("О треке");
         clicked => {
             root.open = false;
             Pages.about-current();
@@ -584,7 +584,7 @@ export component MenuSheet inherits Sheet {
     MenuItem {
         y: 675.5px;
         icon: Icons.dislike;
-        text: "Не нравится";
+        text: @tr("Не нравится");
         grey: true;
         clicked => {
             root.open = false;
@@ -627,7 +627,7 @@ export component SortSheet inherits Sheet {
     Text {
         y: 30px;
         width: parent.width;
-        text: "Сортировка";
+        text: @tr("Сортировка");
         color: T.fg;
         font-family: "YS Music Headline";
         font-weight: 700;
@@ -642,11 +642,11 @@ export component SortSheet inherits Sheet {
         border-radius: 12px;
         background: T.fg.with-alpha(0.06);
         VerticalLayout {
-            SortItem { text: "По дате добавления"; value: 0; }
+            SortItem { text: @tr("По дате добавления"); value: 0; }
             Rectangle { height: 1px; background: T.fg.with-alpha(0.08); }
-            SortItem { text: "Недавно обновлённые"; value: 1; }
+            SortItem { text: @tr("Недавно обновлённые"); value: 1; }
             Rectangle { height: 1px; background: T.fg.with-alpha(0.08); }
-            SortItem { text: "По алфавиту"; value: 2; }
+            SortItem { text: @tr("По алфавиту"); value: 2; }
         }
     }
 }
@@ -656,7 +656,7 @@ export component QualitySheet inherits Sheet {
     Text {
         y: 38px;
         width: parent.width;
-        text: "Настройки звука";
+        text: @tr("Настройки звука");
         color: T.fg;
         font-family: "YS Music Headline";
         font-weight: 700;
@@ -719,7 +719,7 @@ export component DevicesSheet inherits Sheet {
     Text {
         y: 30px;
         width: parent.width;
-        text: "Слушать на устройстве";
+        text: @tr("Слушать на устройстве");
         color: T.fg;
         font-family: "YS Music Headline";
         font-weight: 700;
@@ -735,8 +735,8 @@ export component DevicesSheet inherits Sheet {
         background: T.fg.with-alpha(0.06);
         VerticalLayout {
             DeviceItem {
-                title: "Этот телефон";
-                subtitle: "Текущее устройство";
+                title: @tr("Этот телефон");
+                subtitle: @tr("Текущее устройство");
                 active: !Now.remote-device-active;
                 clicked => {
                     root.open = false;
@@ -765,7 +765,7 @@ export component DevicesSheet inherits Sheet {
         x: 20px;
         y: 158px;
         width: parent.width - 40px;
-        text: Now.devices-loading ? "Ищем устройства…" : Now.devices-hint;
+        text: Now.devices-loading ? @tr("Ищем устройства…") : Now.devices-hint;
         color: T.fg.with-alpha(0.55);
         font-size: 14px;
         wrap: word-wrap;
@@ -799,7 +799,7 @@ export component TimerSheet inherits Sheet {
     Text {
         y: 47px;
         width: parent.width;
-        text: "Таймер сна";
+        text: @tr("Таймер сна");
         color: T.fg;
         font-family: "YS Music Headline";
         font-weight: 700;
@@ -811,7 +811,7 @@ export component TimerSheet inherits Sheet {
         y: 116.9px;
         width: max(0px, parent.width - 100px);
         overflow: elide;
-        text: "Конец трека или выпуска";
+        text: @tr("Конец трека или выпуска");
         color: T.fg.with-alpha(0.90);
         font-size: 16px;
     }
@@ -949,7 +949,7 @@ export component TimerSheet inherits Sheet {
         x: 16px;
         y: 518px;
         width: parent.width - 32px;
-        text: Now.timer-on ? "Остановить" : "Запустить";
+        text: Now.timer-on ? @tr("Остановить") : @tr("Запустить");
         clicked => {
             if Now.timer-on {
                 Now.stop-timer();

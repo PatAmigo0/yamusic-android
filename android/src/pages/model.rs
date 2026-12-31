@@ -40,7 +40,7 @@ impl Block {
 
     /// Надпись там, где показать нечего.
     pub(super) fn nothing() -> Self {
-        Block { text: "Здесь пока пусто".into(), ..Block::new(EMPTY, "") }
+        Block { text: tr!("Здесь пока пусто").into(), ..Block::new(EMPTY, "") }
     }
 
     pub(super) fn or_nothing(self) -> Self {

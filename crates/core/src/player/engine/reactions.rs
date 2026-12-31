@@ -88,7 +88,7 @@ impl Engine {
             if let Some(done) = done {
                 done(track, !remove, &refused);
             }
-            return self.error("Отметка не сохранилась: нет связи с сервером");
+            return self.error(tr!("Отметка не сохранилась: нет связи с сервером"));
         };
         let old = if self.likes.lock().unwrap().contains(&track.id) {
             Some(Reaction::Like)
@@ -160,9 +160,12 @@ impl Engine {
             self.prune_reaction_writes();
         }
         if let Err(e) = result {
-            let name = if kind == Reaction::Like { "Лайк" } else { "Дизлайк" };
-            crate::config::log(format!("{name}: {e}"));
-            self.error(format!("{name} не сохранился: {}", crate::api::for_screen(&e)));
+            crate::config::log(format!("{}: {e}", if kind == Reaction::Like { "лайк" } else { "дизлайк" }));
+            let why = crate::api::for_screen(&e);
+            self.error(match kind {
+                Reaction::Like => tr!("Лайк не сохранился: {why}", why),
+                Reaction::Dislike => tr!("Дизлайк не сохранился: {why}", why),
+            });
         }
     }
 }

@@ -1,6 +1,7 @@
 //! HTTP-клиент API Яндекс Музыки: заголовки, подписи запросов, потоки скачивания.
 
 use crate::audio::stream::{is_same_version, strong_etag, Segment};
+use crate::lang;
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
 use md5::{Digest, Md5};
@@ -8,6 +9,7 @@ use reqwest::blocking::{Client, RequestBuilder};
 use reqwest::Method;
 use serde_json::Value;
 use sha2::Sha256;
+use std::borrow::Cow;
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -278,15 +280,18 @@ pub fn is_temporary(err: &str) -> bool {
 }
 
 /// Ошибка словами для экрана: адреса запросов и коды сокетов остаются в журнале.
-pub fn for_screen(err: &str) -> &str {
+pub fn for_screen(err: &str) -> Cow<'_, str> {
     if is_network_error(err) || err.starts_with("ynison:") {
-        "нет связи с сервером"
+        tr!("нет связи с сервером").into()
     } else if is_portal(err) {
-        "Wi-Fi просит войти в сеть"
+        tr!("Wi-Fi просит войти в сеть").into()
     } else if is_temporary(err) && !is_auth_error(err) {
-        "сервер сейчас не отвечает"
+        tr!("сервер сейчас не отвечает").into()
+    } else if lang::knows(err) {
+        lang::saved(err)
     } else {
-        err
+        // Внутренние ошибки написаны по-русски, целиком они в журнале.
+        tr!("неожиданный ответ").into()
     }
 }
 

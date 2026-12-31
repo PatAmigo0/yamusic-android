@@ -230,12 +230,12 @@ fn resolve_playing_with(api: &Api, p: Playing, saved: Option<&SavedSource>) -> R
             let first = entity.split(',').next().unwrap_or_default();
             let (kind, id) = first.split_once(':').unwrap_or((first, ""));
             let (default_header, track_title) = match kind {
-                "artist" => ("Моя волна по исполнителю", artist(id)),
-                "album" => ("Моя волна по альбому", album(id)),
-                "track" if id == track.id => ("Моя волна по треку", track.title.clone()),
-                "track" => ("Моя волна по треку", String::new()),
-                "playlist" => ("Моя волна по плейлисту", String::new()),
-                _ => ("Моя волна", String::new()),
+                "artist" => (tr_later!("Моя волна по исполнителю"), artist(id)),
+                "album" => (tr_later!("Моя волна по альбому"), album(id)),
+                "track" if id == track.id => (tr_later!("Моя волна по треку"), track.title.clone()),
+                "track" => (tr_later!("Моя волна по треку"), String::new()),
+                "playlist" => (tr_later!("Моя волна по плейлисту"), String::new()),
+                _ => (tr_later!("Моя волна"), String::new()),
             };
             let (header, title) = if let Some(s) = saved_match {
                 let h = if s.header.is_empty() { default_header.to_string() } else { s.header.clone() };

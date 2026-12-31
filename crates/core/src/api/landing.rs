@@ -5,7 +5,7 @@
 use super::target;
 use super::types::{album_kind_word, hex_color, parse_album, parse_artist, parse_playlist, parse_track, str_of, Res, Track};
 use super::Api;
-use crate::fmt::MONTHS;
+use crate::{fmt, lang};
 use super::json::Json;
 
 /// Блок скелета: что за блок и откуда брать данные.
@@ -147,8 +147,13 @@ fn uri(v: Json, p: &str) -> Option<String> {
     v.pointer(p).and_then(|u| u.as_str()).filter(|u| !u.is_empty()).map(String::from)
 }
 
-const MONTHS_SHORT: [&str; 12] = ["янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
-const WEEKDAYS: [&str; 7] = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
+const MONTHS_SHORT: [&str; 12] = [
+    tr_later!("янв"), tr_later!("фев"), tr_later!("мар"), tr_later!("апр"), tr_later!("май"), tr_later!("июн"),
+    tr_later!("июл"), tr_later!("авг"), tr_later!("сен"), tr_later!("окт"), tr_later!("ноя"), tr_later!("дек"),
+];
+const WEEKDAYS: [&str; 7] = [
+    tr_later!("пн"), tr_later!("вт"), tr_later!("ср"), tr_later!("чт"), tr_later!("пт"), tr_later!("сб"), tr_later!("вс"),
+];
 
 fn ymd(iso: &str) -> Option<(i32, u32, u32)> {
     let n = |r: std::ops::Range<usize>| iso.get(r).and_then(|s| s.parse::<i64>().ok());
@@ -182,7 +187,7 @@ fn release_day(iso: &str) -> String {
             m = m % 12 + 1;
         }
     }
-    format!("{d} {}", MONTHS[m as usize - 1])
+    fmt::day_and_month(d, m, None)
 }
 
 fn concert_date(iso: &str) -> Option<(String, String, String)> {
@@ -190,7 +195,7 @@ fn concert_date(iso: &str) -> Option<(String, String, String)> {
     if !(1..=12).contains(&m) {
         return None;
     }
-    Some((MONTHS_SHORT[m as usize - 1].into(), d.to_string(), WEEKDAYS[weekday(y, m, d)].into()))
+    Some((lang::tr(MONTHS_SHORT[m as usize - 1]).into(), d.to_string(), lang::tr(WEEKDAYS[weekday(y, m, d)]).into()))
 }
 
 fn album_lcard(v: Json) -> Option<LCard> {
@@ -199,7 +204,7 @@ fn album_lcard(v: Json) -> Option<LCard> {
     Some(LCard {
         title: a.title.clone(),
         subtitle: a.artists.clone(),
-        sub2: if a.kind == "single" { "Сингл".into() } else { String::new() },
+        sub2: if a.kind == "single" { tr!("Сингл").into() } else { String::new() },
         covers: a.cover.iter().cloned().collect(),
         explicit,
         target: target::album(&a.id),
@@ -255,7 +260,7 @@ fn item_card(it: Json) -> Option<LCard> {
             let mut c = concert_card(d.get("concert")?)?;
             if let Some(p) = d.get("minPrice") {
                 let v = p.get("value").and_then(|x| x.as_u64()).unwrap_or(0);
-                c.extra = format!("от {} {}", crate::fmt::group_digits(v), str_of(p, "currencySymbol"));
+                c.extra = tr!("от {price} {currency}", price = fmt::group_digits(v), currency = str_of(p, "currencySymbol"));
             }
             Some(c)
         }
@@ -278,7 +283,7 @@ fn concert_card(c: Json) -> Option<LCard> {
     let rating = str_of(c, "contentRating");
     Some(LCard {
         title: str_of(c, "concertTitle"),
-        subtitle: [String::from("Концерт"), rating].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" • "),
+        subtitle: [String::from(tr!("Концерт")), rating].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" • "),
         sub2: str_of(c, "city"),
         covers: uri(c, "/cover/uri").into_iter().collect(),
         date: concert_date(&str_of(c, "datetime")),
@@ -361,7 +366,7 @@ pub fn parse_block(kind: &str, v: Json) -> LBlock {
                 covers.extend(f.get("trackCovers").and_then(|c| c.as_array()).into_iter().flatten().filter_map(|c| uri(c, "/uri")));
                 b.cards.push(LCard {
                     title: str_of(f, "title"),
-                    subtitle: crate::fmt::tracks_word(count),
+                    subtitle: fmt::tracks_word(count),
                     covers,
                     target: "likes".into(),
                     ..Default::default()
@@ -539,7 +544,7 @@ pub fn parse_block(kind: &str, v: Json) -> LBlock {
                 let left = lp.get("durationLeft").and_then(|x| x.as_u64()).unwrap_or(0);
                 b.cards.push(LCard {
                     title: t.as_ref().map(|t| t.title.clone()).unwrap_or_default(),
-                    subtitle: format!("{} минут", left.div_ceil(60)),
+                    subtitle: fmt::minutes(left.div_ceil(60)),
                     covers: al.and_then(|a| uri(a, "/cover/uri")).into_iter().collect(),
                     bg: al.and_then(|a| hex_color(a.pointer("/cover/derivedColors/average"))),
                     target: al.and_then(|a| a.get("id")).and_then(Json::as_text).map(|id| target::album(&id)).unwrap_or_default(),

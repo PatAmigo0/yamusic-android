@@ -196,6 +196,15 @@ pub fn share(text: &str) {
     }
 }
 
+/// Языки телефона по порядку: `en-US,ru-RU`.
+pub fn languages() -> Option<String> {
+    with_env(|env, _| {
+        let list = env.call_static_method("android/os/LocaleList", "getDefault", "()Landroid/os/LocaleList;", &[])?.l()?;
+        let tags = env.call_method(&list, "toLanguageTags", "()Ljava/lang/String;", &[])?.l()?;
+        java_string(env, tags)
+    })
+}
+
 /// Общая папка «Музыка» во внешней памяти.
 pub fn music_dir() -> Option<PathBuf> {
     with_env(|env, _| {

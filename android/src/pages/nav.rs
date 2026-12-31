@@ -134,6 +134,11 @@ pub fn open_artists(artists: &[api::Named]) {
     }
 }
 
+/// Открыть заново вкладку, которая на экране: сменился язык.
+pub fn reopen(ui: &App) {
+    tab(ui.get_tab());
+}
+
 pub(super) fn tab(t: i32) {
     with(|s| {
         let Some(ui) = s.ui.upgrade() else { return };
@@ -325,7 +330,7 @@ pub(super) fn open_target(target: &str, title: &str, card: Option<&LCard>) {
         "station" => {
             with(|s| {
                 let own = arg == api::WAVE;
-                let source = if own { Source::Wave } else { Source::Seed { station: arg.into(), header: "Моя волна".into(), title: title.into() } };
+                let source = if own { Source::Wave } else { Source::Seed { station: arg.into(), header: tr_later!("Моя волна").into(), title: title.into() } };
                 s.player.send(Cmd::Wave(source));
                 s.player.send(Cmd::Resume);
             });

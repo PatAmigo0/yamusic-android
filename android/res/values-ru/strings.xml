@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Имя под значком: его показывает система на языке телефона, а не приложения. -->
+    <string name="app_name">Яндекс Музыка RS</string>
+</resources>

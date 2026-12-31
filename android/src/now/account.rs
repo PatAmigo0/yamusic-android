@@ -89,13 +89,13 @@ pub fn add_to_playlist(i: usize, t: Track) {
         let res = api.add_to_playlist(&uid, &list.kind, &[t]);
         session.post(move || match res {
             Ok(()) => {
-                crate::toast(format!("Добавлено в «{}»", list.title));
+                crate::toast(tr!("Добавлено в «{playlist}»", playlist = list.title));
                 // Число треков в строке поменялось.
                 reload_playlists();
             }
             Err(e) => {
                 log(format!("добавить в плейлист: {e}"));
-                crate::toast(format!("Не удалось добавить в «{}»", list.title));
+                crate::toast(tr!("Не удалось добавить в «{playlist}»", playlist = list.title));
             }
         });
     });

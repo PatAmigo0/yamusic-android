@@ -1,0 +1,1027 @@
+# Английский словарь. Ключи: русские надписи из кода, проверяет их `cargo test lang`.
+msgid ""
+msgstr ""
+"Project-Id-Version: yamusic-android\n"
+"Language: en\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+# Вкладки и волна
+msgid "Моя волна"
+msgstr "My Vibe"
+
+msgid "Обзор"
+msgstr "Browse"
+
+msgid "Коллекция"
+msgstr "Collection"
+
+msgid "Подключаемся…"
+msgstr "Connecting…"
+
+msgid "Загружаем волну…"
+msgstr "Loading My Vibe…"
+
+msgid "Моя волна по треку"
+msgstr "My Vibe by track"
+
+msgid "Моя волна по альбому"
+msgstr "My Vibe by album"
+
+msgid "Моя волна по исполнителю"
+msgstr "My Vibe by artist"
+
+msgid "Моя волна по артисту"
+msgstr "My Vibe by artist"
+
+msgid "Моя волна по плейлисту"
+msgstr "My Vibe by playlist"
+
+msgid "Под занятие"
+msgstr "By activity"
+
+# Вход
+msgid "Вход в Яндекс"
+msgstr "Sign in to Yandex"
+
+msgid "Получаем код…"
+msgstr "Getting a code…"
+
+msgid "Откройте ya.ru/device и введите этот код. Можно на этом же телефоне."
+msgstr "Open ya.ru/device and enter this code. You can do it on this phone."
+
+msgid "Открыть ya.ru/device"
+msgstr "Open ya.ru/device"
+
+msgid "Скопировать код"
+msgstr "Copy code"
+
+msgid "Код скопирован"
+msgstr "Code copied"
+
+msgid "Получить новый код"
+msgstr "Get a new code"
+
+msgid "Код истёк. Получите новый."
+msgstr "The code has expired. Get a new one."
+
+msgid "Не удалось получить код: {why}"
+msgstr "Couldn't get a code: {why}"
+
+msgid "Вход больше не действует. Выйдите из аккаунта и войдите снова"
+msgstr "Your session has expired. Sign out and sign in again"
+
+msgid "Нет активной подписки Яндекс Плюс — сервер отдаёт рекламу вместо треков"
+msgstr "No active Yandex Plus subscription: the server sends ads instead of tracks"
+
+# Плеер
+msgid "Слушать"
+msgstr "Play"
+
+msgid "Пауза"
+msgstr "Pause"
+
+msgid "Предыдущий трек"
+msgstr "Previous track"
+
+msgid "Следующий трек"
+msgstr "Next track"
+
+msgid "Предыдущий"
+msgstr "Previous"
+
+msgid "Следующий"
+msgstr "Next"
+
+msgid "Перемотка"
+msgstr "Seek"
+
+msgid "Нравится"
+msgstr "Like"
+
+msgid "Не нравится"
+msgstr "Dislike"
+
+msgid "Убрать из «Мне нравится»"
+msgstr "Remove from Liked"
+
+msgid "Убрать из «Не нравится»"
+msgstr "Remove dislike"
+
+msgid "Без повтора"
+msgstr "Repeat off"
+
+msgid "Повтор списка"
+msgstr "Repeat all"
+
+msgid "Повтор трека"
+msgstr "Repeat track"
+
+msgid "Вперемешку"
+msgstr "Shuffle"
+
+msgid "Текст песни"
+msgstr "Lyrics"
+
+msgid "Текст на весь экран"
+msgstr "Full-screen lyrics"
+
+msgid "Свернуть"
+msgstr "Minimize"
+
+msgid "Очередь"
+msgstr "Queue"
+
+msgid "Ещё"
+msgstr "More"
+
+msgid "Похожие треки"
+msgstr "Similar tracks"
+
+msgid "Трек загружается…"
+msgstr "Loading track…"
+
+msgid "Загрузка…"
+msgstr "Loading…"
+
+msgid "Плеер"
+msgstr "Player"
+
+msgid "Яндекс Музыка"
+msgstr "Yandex Music"
+
+# Меню трека
+msgid "Следующим"
+msgstr "Play next"
+
+msgid "В очередь"
+msgstr "Queue"
+
+msgid "Поделиться"
+msgstr "Share"
+
+msgid "Скачать"
+msgstr "Download"
+
+msgid "Добавить в плейлист"
+msgstr "Add to playlist"
+
+msgid "Перейти к альбому"
+msgstr "Go to album"
+
+msgid "Перейти к исполнителю"
+msgstr "Go to artist"
+
+msgid "Показать текст песни"
+msgstr "Show lyrics"
+
+msgid "О треке"
+msgstr "About track"
+
+msgid "Трейлер"
+msgstr "Trailer"
+
+msgid "Нет плейлистов"
+msgstr "No playlists"
+
+msgid "Добавлено в «{playlist}»"
+msgstr "Added to “{playlist}”"
+
+msgid "Не удалось добавить в «{playlist}»"
+msgstr "Couldn't add to “{playlist}”"
+
+msgid "Нет данных об участниках записи"
+msgstr "No credits available"
+
+# Таймер сна, устройства, сортировка
+msgid "Таймер сна"
+msgstr "Sleep timer"
+
+msgid "Конец трека или выпуска"
+msgstr "End of track or episode"
+
+msgid "Запустить"
+msgstr "Start"
+
+msgid "Остановить"
+msgstr "Stop"
+
+msgid "Слушать на устройстве"
+msgstr "Play on device"
+
+msgid "Этот телефон"
+msgstr "This phone"
+
+msgid "Текущее устройство"
+msgstr "Current device"
+
+msgid "Ищем устройства…"
+msgstr "Looking for devices…"
+
+msgid "Другие устройства не найдены. Откройте Яндекс Музыку на другом устройстве с тем же аккаунтом"
+msgstr "No other devices found. Open Yandex Music on another device with the same account"
+
+msgid "Не удалось загрузить устройства: {why}"
+msgstr "Couldn't load devices: {why}"
+
+msgid "Воспроизведение переведено на «{device}»"
+msgstr "Now playing on “{device}”"
+
+msgid "Не удалось переключить: {why}"
+msgstr "Couldn't switch: {why}"
+
+msgid "Умная колонка"
+msgstr "Smart speaker"
+
+msgid "Компьютер"
+msgstr "Computer"
+
+msgid "Браузер"
+msgstr "Browser"
+
+msgid "Телевизор"
+msgstr "TV"
+
+msgid "Часы"
+msgstr "Watch"
+
+msgid "Устройство"
+msgstr "Device"
+
+msgid "Сортировка"
+msgstr "Sort by"
+
+msgid "По дате добавления"
+msgstr "Date added"
+
+msgid "Недавно обновлённые"
+msgstr "Recently updated"
+
+msgid "По алфавиту"
+msgstr "Alphabetically"
+
+# Страницы
+msgid "Что послушать"
+msgstr "What to play"
+
+msgid "Подборки музыки"
+msgstr "Music mixes"
+
+msgid "Тренды"
+msgstr "Trends"
+
+msgid "Книги"
+msgstr "Books"
+
+msgid "Детям"
+msgstr "Kids"
+
+msgid "Подкасты"
+msgstr "Podcasts"
+
+msgid "Клипы"
+msgstr "Videos"
+
+msgid "Концерты"
+msgstr "Concerts"
+
+msgid "Концерты рядом"
+msgstr "Concerts near you"
+
+msgid "Концерты для вас"
+msgstr "Concerts for you"
+
+msgid "Концерт"
+msgstr "Concert"
+
+msgid "от {price} {currency}"
+msgstr "from {price} {currency}"
+
+msgid "Мне нравится"
+msgstr "Liked"
+
+msgid "Любимые исполнители"
+msgstr "Favorite artists"
+
+msgid "Ещё у вас в Коллекции"
+msgstr "More in your Collection"
+
+msgid "Ваши дизлайки"
+msgstr "Your dislikes"
+
+msgid "Моя полка"
+msgstr "My shelf"
+
+msgid "История"
+msgstr "History"
+
+msgid "Новые выпуски"
+msgstr "New episodes"
+
+msgid "Треки"
+msgstr "Tracks"
+
+msgid "Все треки"
+msgstr "All tracks"
+
+msgid "Исполнители"
+msgstr "Artists"
+
+msgid "Альбомы"
+msgstr "Albums"
+
+msgid "Плейлисты"
+msgstr "Playlists"
+
+msgid "Сборники"
+msgstr "Compilations"
+
+msgid "Выпуски"
+msgstr "Episodes"
+
+msgid "Подкасты и книги"
+msgstr "Podcasts and books"
+
+msgid "Популярные треки"
+msgstr "Popular tracks"
+
+msgid "Популярные альбомы"
+msgstr "Popular albums"
+
+msgid "Новый релиз"
+msgstr "New release"
+
+msgid "Похожие исполнители"
+msgstr "Similar artists"
+
+msgid "Плейлисты, где встречается"
+msgstr "Featured in playlists"
+
+msgid "Об исполнителе"
+msgstr "About artist"
+
+msgid "О подкасте"
+msgstr "About podcast"
+
+msgid "О книге"
+msgstr "About book"
+
+msgid "О сказке"
+msgstr "About story"
+
+msgid "Оглавление"
+msgstr "Contents"
+
+msgid "Описания пока нет."
+msgstr "No description yet."
+
+msgid "Чтец"
+msgstr "Narrator"
+
+msgid "Чтецы"
+msgstr "Narrators"
+
+msgid "Издатель"
+msgstr "Publisher"
+
+msgid "Издатели"
+msgstr "Publishers"
+
+msgid "Лейбл"
+msgstr "Label"
+
+msgid "Лейблы"
+msgstr "Labels"
+
+msgid "Возрастное ограничение: 18+"
+msgstr "Age rating: 18+"
+
+msgid "Альбом"
+msgstr "Album"
+
+msgid "Сингл"
+msgstr "Single"
+
+msgid "Сборник"
+msgstr "Compilation"
+
+msgid "Подкаст"
+msgstr "Podcast"
+
+msgid "Аудиокнига"
+msgstr "Audiobook"
+
+msgid "Плейлист"
+msgstr "Playlist"
+
+msgid "Артист"
+msgstr "Artist"
+
+msgid "альбом"
+msgstr "album"
+
+msgid "плейлист"
+msgstr "playlist"
+
+msgid "исполнитель"
+msgstr "artist"
+
+msgid "Нет треков"
+msgstr "No tracks"
+
+msgid "{count} за месяц"
+msgstr "{count} a month"
+
+msgid "Здесь пока пусто"
+msgstr "Nothing here yet"
+
+msgid "Повторить"
+msgstr "Try again"
+
+msgid "Трек, альбом, исполнитель, подкаст"
+msgstr "Track, album, artist, podcast"
+
+msgid "По запросу «{query}» ничего не нашлось"
+msgstr "No results for “{query}”"
+
+msgid "Поиск не удался: {why}"
+msgstr "Search failed: {why}"
+
+msgid "Не удалось загрузить: {why}"
+msgstr "Couldn't load: {why}"
+
+# Профиль и настройки
+msgid "Профиль"
+msgstr "Profile"
+
+msgid "Профиль {}"
+msgstr "Profile {}"
+
+msgid "Аккаунт Яндекса"
+msgstr "Yandex account"
+
+msgid "Управлять подпиской"
+msgstr "Manage subscription"
+
+msgid "Написать в поддержку"
+msgstr "Contact support"
+
+msgid "Изменить портрет и имя"
+msgstr "Change photo and name"
+
+msgid "Выйти из аккаунта"
+msgstr "Sign out"
+
+msgid "Точно выйти из аккаунта?"
+msgstr "Sign out of your account?"
+
+msgid "Выйти"
+msgstr "Sign out"
+
+msgid "Отмена"
+msgstr "Cancel"
+
+msgid "Настройки"
+msgstr "Settings"
+
+msgid "{}, выбрано"
+msgstr "{}, selected"
+
+msgid "{}, включено"
+msgstr "{}, on"
+
+msgid "{}, выключено"
+msgstr "{}, off"
+
+msgid "Звук и управление"
+msgstr "Sound and controls"
+
+msgid "Качество звука"
+msgstr "Sound quality"
+
+msgid "Настройки звука"
+msgstr "Sound settings"
+
+msgid "Выключен"
+msgstr "Off"
+
+msgid "Меньше ИИ"
+msgstr "Less AI"
+
+msgid "В рекомендациях будет реже встречаться музыка, созданная с помощью ИИ"
+msgstr "AI-generated music will appear less often in recommendations"
+
+msgid "Детский контент"
+msgstr "Content for children"
+
+msgid "Ограничить контент для детей"
+msgstr "Restrict content for children"
+
+msgid "Музыка, подкасты и книги с пометкой 18+ не будут включаться"
+msgstr "Music, podcasts and books marked 18+ won't play"
+
+msgid "Тема оформления"
+msgstr "Theme"
+
+msgid "Системная"
+msgstr "System"
+
+msgid "Светлая"
+msgstr "Light"
+
+msgid "Тёмная"
+msgstr "Dark"
+
+msgid "Цвета из обоев"
+msgstr "Wallpaper colors"
+
+msgid "Без них приложение жёлтое, как Яндекс Музыка"
+msgstr "Without them the app is yellow, like Yandex Music"
+
+msgid "Добавлять треки в конец плейлиста"
+msgstr "Add tracks to the end of a playlist"
+
+msgid "Воспроизведение"
+msgstr "Playback"
+
+msgid "Плавный переход между треками"
+msgstr "Crossfade between tracks"
+
+msgid "Конец трека затихает, а следующий звучит поверх него"
+msgstr "The end of a track fades out while the next one starts over it"
+
+msgid "Приложение"
+msgstr "App"
+
+msgid "Язык"
+msgstr "Language"
+
+msgid "Как в телефоне"
+msgstr "Same as phone"
+
+msgid "Русский"
+msgstr "Russian"
+
+msgid "Английский"
+msgstr "English"
+
+msgid "Тактильный отклик"
+msgstr "Haptic feedback"
+
+msgid "Лёгкая вибрация при прокрутке колеса волн"
+msgstr "A light vibration when you scroll the wheel of vibes"
+
+msgid "Настройка не сохранилась"
+msgstr "The setting wasn't saved"
+
+msgid "Помощь и обратная связь"
+msgstr "Help and feedback"
+
+msgid "Сообщать о новинках"
+msgstr "Notify about updates"
+
+msgid "Напомним, когда выйдет новая версия приложения"
+msgstr "We'll let you know when a new version is out"
+
+msgid "Вышла версия {version}. Нажмите, чтобы скачать"
+msgstr "Version {version} is out. Tap to download"
+
+msgid "Справка"
+msgstr "Help"
+
+msgid "О приложении"
+msgstr "About the app"
+
+msgid "Версия {}"
+msgstr "Version {}"
+
+msgid "Доступна версия {}"
+msgstr "Version {} is available"
+
+msgid "Яндекс Музыка RS {}"
+msgstr "Yandex Music RS {}"
+
+msgid "Лицензионное соглашение"
+msgstr "License agreement"
+
+msgid "Сторонние компоненты"
+msgstr "Third-party components"
+
+msgid "Политика конфиденциальности"
+msgstr "Privacy policy"
+
+msgid "Правила рекомендаций"
+msgstr "Recommendation rules"
+
+msgid "Сервис Яндекс Музыка может содержать информацию, не предназначенную для несовершеннолетних"
+msgstr "Yandex Music may contain information not suitable for minors"
+
+msgid "Неофициальный клиент Яндекс Музыки"
+msgstr "An unofficial Yandex Music client"
+
+msgid "Форк {}"
+msgstr "A fork of {}"
+
+# Качество звука
+msgid "Автоматическое"
+msgstr "Automatic"
+
+msgid "Звук автоматически подстраивается под текущее качество вашей сети"
+msgstr "Sound adjusts to the current quality of your network"
+
+msgid "Превосходное"
+msgstr "Excellent"
+
+msgid "Музыка в lossless и других высококачественных форматах, для безлимитного интернета и хорошей акустики"
+msgstr "Lossless and other high-quality formats, for unlimited internet and good speakers"
+
+msgid "Оптимальное"
+msgstr "Optimal"
+
+msgid "Сбалансированный звук для большинства устройств, со средним расходом трафика"
+msgstr "Balanced sound for most devices, with moderate data usage"
+
+msgid "Экономичное"
+msgstr "Economy"
+
+msgid "Для медленного интернета, с минимальным расходом трафика"
+msgstr "For slow internet, with minimal data usage"
+
+# Тонкая настройка
+msgid "Тонкая настройка"
+msgstr "Fine tuning"
+
+msgid "Движение волны, память и отрисовка"
+msgstr "Wave motion, memory and drawing"
+
+msgid "Волна под музыку"
+msgstr "Wave with music"
+
+msgid "Выключено"
+msgstr "Off"
+
+msgid "Волна стоит на месте, заряд уходит медленнее всего"
+msgstr "The wave stands still, battery lasts longest"
+
+msgid "30 кадров в секунду"
+msgstr "30 frames per second"
+
+msgid "Волна переливается под музыку и почти не тратит заряд"
+msgstr "The wave flows with the music and barely uses the battery"
+
+msgid "60 кадров в секунду"
+msgstr "60 frames per second"
+
+msgid "Плавнее, работы видеочипу вдвое больше"
+msgstr "Smoother, twice the work for the GPU"
+
+msgid "Как экран"
+msgstr "Match the screen"
+
+msgid "До 120 кадров в секунду и больше, если экран умеет"
+msgstr "Up to 120 frames per second and more if the screen can"
+
+msgid "Волна на паузе"
+msgstr "Wave when paused"
+
+msgid "Стоит"
+msgstr "Still"
+
+msgid "Пока музыка не играет, волна не движется и заряд не тратит"
+msgstr "While no music is playing, the wave doesn't move or use the battery"
+
+msgid "20 кадров в секунду"
+msgstr "20 frames per second"
+
+msgid "Экономнее, на медленном течении почти незаметно"
+msgstr "Saves more, hardly noticeable in slow motion"
+
+msgid "Ровно и плавно"
+msgstr "Steady and smooth"
+
+msgid "Плавнее всего, работы втрое больше, чем на 20"
+msgstr "The smoothest, three times the work of 20"
+
+msgid "Память под обложки"
+msgstr "Memory for covers"
+
+msgid "Экономно"
+msgstr "Low"
+
+msgid "Обложки чаще читаются с диска и появляются на миг позже"
+msgstr "Covers are read from storage more often and appear a moment later"
+
+msgid "Обычно"
+msgstr "Normal"
+
+msgid "Памяти столько, сколько уместно для этого телефона"
+msgstr "As much memory as suits this phone"
+
+msgid "Больше"
+msgstr "High"
+
+msgid "Длинные списки с картинками листаются туда и обратно без загрузки"
+msgstr "Long lists of pictures scroll back and forth without loading"
+
+msgid "Отрисовка"
+msgstr "Drawing"
+
+msgid "Рисовать экран целиком"
+msgstr "Redraw the whole screen"
+
+msgid "Включите, если на экране остаются следы прошлых кадров. Заряда уйдёт больше"
+msgstr "Turn on if traces of previous frames stay on the screen. Uses more battery"
+
+# Эквалайзер
+msgid "Эквалайзер"
+msgstr "Equalizer"
+
+msgid "Включить эквалайзер"
+msgstr "Turn on the equalizer"
+
+msgid "Своя настройка"
+msgstr "Custom"
+
+msgid "По умолчанию"
+msgstr "Default"
+
+msgid "Классическая музыка"
+msgstr "Classical"
+
+msgid "Клубная музыка"
+msgstr "Club"
+
+msgid "Танцевальная музыка"
+msgstr "Dance"
+
+msgid "Усиление НЧ"
+msgstr "Bass boost"
+
+msgid "Усиление НЧ и ВЧ"
+msgstr "Bass and treble boost"
+
+msgid "Усиление ВЧ"
+msgstr "Treble boost"
+
+msgid "Колонки ноутбука"
+msgstr "Laptop speakers"
+
+msgid "Большой зал"
+msgstr "Large hall"
+
+msgid "Вечеринка"
+msgstr "Party"
+
+msgid "Поп"
+msgstr "Pop"
+
+msgid "Регги"
+msgstr "Reggae"
+
+msgid "Рок"
+msgstr "Rock"
+
+msgid "Ска"
+msgstr "Ska"
+
+msgid "Мягкое звучание"
+msgstr "Soft"
+
+msgid "Софт-рок"
+msgstr "Soft rock"
+
+msgid "Техно"
+msgstr "Techno"
+
+# Скачивание
+msgid "Скачиваем трек"
+msgstr "Downloading the track"
+
+msgid "Скачиваем {tracks}"
+msgstr "Downloading {tracks}"
+
+msgid "Скачивание уже идёт"
+msgstr "A download is already in progress"
+
+msgid "Трек сохранён в «Музыку»"
+msgstr "Track saved to Music"
+
+msgid "Не удалось скачать трек"
+msgstr "Couldn't download the track"
+
+msgid "Скачано {ok} из {total}"
+msgstr "Downloaded {ok} of {total}"
+
+msgid "Скачано {ok} из {total}, не удалось {failed}"
+msgstr "Downloaded {ok} of {total}, {failed} failed"
+
+msgid "Не нашлась папка «Музыка»"
+msgstr "Couldn't find the Music folder"
+
+msgid "Разрешите доступ к файлам и нажмите ещё раз"
+msgstr "Allow access to files and tap again"
+
+# Сообщения и ошибки
+msgid "Загружаем треки…"
+msgstr "Loading tracks…"
+
+msgid "Нет сети. Музыка продолжится, когда она появится"
+msgstr "No connection. Music will resume when it's back"
+
+msgid "Нет сети. Волна продолжится, когда она появится"
+msgstr "No connection. My Vibe will resume when it's back"
+
+msgid "Сети всё нет. Музыка на паузе"
+msgstr "Still no connection. Music is paused"
+
+msgid "Трек ждёт: {why}"
+msgstr "The track is waiting: {why}"
+
+msgid "«{name}» не загрузился: {why}"
+msgstr "Couldn't load “{name}”: {why}"
+
+msgid "Не удалось получить треки волны: {why}"
+msgstr "Couldn't get tracks for My Vibe: {why}"
+
+msgid "Отметка не сохранилась"
+msgstr "Your rating wasn't saved"
+
+msgid "Отметка не сохранилась: нет связи с сервером"
+msgstr "Your rating wasn't saved: no connection to the server"
+
+msgid "Лайк не сохранился: {why}"
+msgstr "Your like wasn't saved: {why}"
+
+msgid "Дизлайк не сохранился: {why}"
+msgstr "Your dislike wasn't saved: {why}"
+
+msgid "Треки 18+ скрыты. Их можно включить в меню профиля"
+msgstr "18+ tracks are hidden. You can turn them on in the profile menu"
+
+msgid "Здесь только треки 18+. Их можно включить в меню профиля"
+msgstr "There are only 18+ tracks here. You can turn them on in the profile menu"
+
+msgid "В этой волне только треки 18+. Их можно включить в меню профиля"
+msgstr "This vibe has only 18+ tracks. You can turn them on in the profile menu"
+
+msgid "Плейлист изменился. Выберите трек ещё раз после обновления"
+msgstr "The playlist has changed. Refresh it and choose the track again"
+
+msgid "Запись плейлиста изменилась. Обновите список"
+msgstr "This playlist entry has changed. Refresh the list"
+
+msgid "трек уже отсутствует в плейлисте"
+msgstr "the track is no longer in the playlist"
+
+msgid "Не найдено аудиоустройство"
+msgstr "No audio device found"
+
+msgid "Не открылся ни один звуковой выход. Для PipeWire нужен pipewire-alsa"
+msgstr "No audio output could be opened. PipeWire needs pipewire-alsa"
+
+msgid "нет связи с сервером"
+msgstr "no connection to the server"
+
+msgid "сервер сейчас не отвечает"
+msgstr "the server isn't responding right now"
+
+msgid "Wi-Fi просит войти в сеть"
+msgstr "the Wi-Fi network asks you to sign in"
+
+msgid "неожиданный ответ"
+msgstr "unexpected response"
+
+# Даты
+msgid "Сегодня"
+msgstr "Today"
+
+msgid "Вчера"
+msgstr "Yesterday"
+
+msgid "Позавчера"
+msgstr "Two days ago"
+
+msgid "{day} {month}"
+msgstr "{month} {day}"
+
+msgid "{day} {month} {year}"
+msgstr "{month} {day}, {year}"
+
+msgid "{day} {month} {year} г."
+msgstr "{month} {day}, {year}"
+
+msgid "января"
+msgstr "January"
+
+msgid "февраля"
+msgstr "February"
+
+msgid "марта"
+msgstr "March"
+
+msgid "апреля"
+msgstr "April"
+
+msgid "мая"
+msgstr "May"
+
+msgid "июня"
+msgstr "June"
+
+msgid "июля"
+msgstr "July"
+
+msgid "августа"
+msgstr "August"
+
+msgid "сентября"
+msgstr "September"
+
+msgid "октября"
+msgstr "October"
+
+msgid "ноября"
+msgstr "November"
+
+msgid "декабря"
+msgstr "December"
+
+msgid "янв"
+msgstr "Jan"
+
+msgid "фев"
+msgstr "Feb"
+
+msgid "мар"
+msgstr "Mar"
+
+msgid "апр"
+msgstr "Apr"
+
+msgid "май"
+msgstr "May"
+
+msgid "июн"
+msgstr "Jun"
+
+msgid "июл"
+msgstr "Jul"
+
+msgid "авг"
+msgstr "Aug"
+
+msgid "сен"
+msgstr "Sep"
+
+msgid "окт"
+msgstr "Oct"
+
+msgid "ноя"
+msgstr "Nov"
+
+msgid "дек"
+msgstr "Dec"
+
+msgid "пн"
+msgstr "Mon"
+
+msgid "вт"
+msgstr "Tue"
+
+msgid "ср"
+msgstr "Wed"
+
+msgid "чт"
+msgstr "Thu"
+
+msgid "пт"
+msgstr "Fri"
+
+msgid "сб"
+msgstr "Sat"
+
+msgid "вс"
+msgstr "Sun"
+
+# Слова со счётом: одна штука и несколько
+msgid "трек"
+msgid_plural "треков"
+msgstr[0] "track"
+msgstr[1] "tracks"
+
+msgid "выпуск"
+msgid_plural "выпусков"
+msgstr[0] "episode"
+msgstr[1] "episodes"
+
+msgid "минута"
+msgid_plural "минут"
+msgstr[0] "minute"
+msgstr[1] "minutes"
+
+msgid "час"
+msgid_plural "часов"
+msgstr[0] "hour"
+msgstr[1] "hours"

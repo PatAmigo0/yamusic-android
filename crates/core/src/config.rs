@@ -44,7 +44,8 @@ pub struct Config {
     pub eq_preset: usize,
     pub eq_preamp: f32,
     pub eq_gains: [f32; 10],
-    /// Язык интерфейса Яндекса: ru, en, uz, kk — уходит в Accept-Language.
+    /// Код языка из `lang::LANGUAGES`, пусто: как в телефоне. До 1.8 всегда хранилось «ru», и у тех,
+    /// кто обновился, приложение остаётся русским.
     pub lang: String,
     pub navbar_collapsed: bool,
     pub hide_nav_trends: bool,
@@ -130,7 +131,7 @@ impl Default for Config {
             eq_preset: 1,
             eq_preamp: 1.0,
             eq_gains: [0.0; 10],
-            lang: "ru".into(),
+            lang: String::new(),
             navbar_collapsed: false,
             hide_nav_trends: false,
             hide_nav_concerts: false,

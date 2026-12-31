@@ -1,5 +1,8 @@
 //! Яндекс Музыка RS для Android: окно, системные вызовы и фон «Моей волны» поверх `yamusic-core`.
 
+#[macro_use]
+extern crate yamusic_core;
+
 mod allocator;
 mod blob;
 mod branding;
@@ -7,6 +10,7 @@ mod covers;
 mod download;
 mod fonts;
 mod home;
+mod language;
 mod look;
 mod media;
 mod mood;
@@ -36,6 +40,7 @@ use std::time::{Duration, Instant};
 use yamusic_core::api::{self, auth, Api, Track};
 use yamusic_core::config::{self, log, Config, Secrets};
 use yamusic_core::data::assets;
+use yamusic_core::lang;
 use wave_gl::install_wave;
 use yamusic_core::player::{After, Cmd, ListKind, Player, Repeat, Shared, Source, Status};
 
@@ -54,7 +59,7 @@ pub fn toast(text: impl Into<String>) {
 
 /// Вышла новая версия: нажатие открывает её страницу.
 fn toast_update(version: &str) {
-    show_toast(format!("Вышла версия {version}. Нажмите, чтобы скачать"), true);
+    show_toast(tr!("Вышла версия {version}. Нажмите, чтобы скачать", version), true);
 }
 
 fn show_toast(text: String, opens_update: bool) {
@@ -203,6 +208,8 @@ fn set_hidden(hidden: bool) {
 }
 
 fn run() -> Result<(), slint::PlatformError> {
+    let cfg = Config::load();
+    language::init(&cfg.lang);
     let ui = App::new()?;
     let _ = UI.set(ui.as_weak());
     ui.set_calm(sys::wants_calm());
@@ -210,8 +217,8 @@ fn run() -> Result<(), slint::PlatformError> {
     look::draw_wave(&ui);
     branding::load(&ui);
 
-    let wave: Rc<RefCell<Option<wave_gl::Wave>>> = Default::default();
-    install_wave(&ui, Rc::default(), wave.clone());
+    let scene: Rc<wave_gl::Scene> = Rc::default();
+    install_wave(&ui, scene.clone(), Rc::default());
 
     let weak = ui.as_weak();
     let player = Player::spawn(std::sync::Arc::new(move || {
@@ -227,18 +234,24 @@ fn run() -> Result<(), slint::PlatformError> {
     // Громкость на телефоне задают кнопки системы, своего ползунка у оригинала нет.
     player.send(Cmd::Volume(1.0));
     media::start(player.clone());
-    profile::bind(&ui, &player);
+    profile::bind(&ui, &player, &cfg);
+    language::show(&ui, &cfg.lang);
     {
         let (weak, p) = (ui.as_weak(), player.clone());
         ui.global::<Prof>().on_logout(move || {
             let Some(ui) = weak.upgrade() else { return };
             logout(&ui, &p);
         });
+        let (weak, p) = (ui.as_weak(), player.clone());
+        ui.global::<Prof>().on_language_picked(move |choice| {
+            if let Some(ui) = weak.upgrade() {
+                language::change(&ui, &p, choice);
+            }
+        });
     }
     // Slint узнаёт масштаб вместе с окном, а обложки с диска просят раньше: без него они мутные.
     // Шрифты уже подключены: от смены масштаба Slint заодно забывает раскладку без них.
     ui.window().dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: sys::start_scale() });
-    let cfg = Config::load();
     api::QUALITY.store(cfg.quality, std::sync::atomic::Ordering::Relaxed);
     ui.global::<Now>().set_quality(quality_index(cfg.quality));
     if let Some(token) = cfg.token {
@@ -255,7 +268,7 @@ fn run() -> Result<(), slint::PlatformError> {
         ui.on_play_wheel(move |i| {
             let Some(w) = home::wheel_item(i as usize) else { return };
             let source = match w.station() {
-                Some(station) => Source::Seed { station, header: "Моя волна".into(), title: w.name },
+                Some(station) => Source::Seed { station, header: tr_later!("Моя волна").into(), title: w.name },
                 None => Source::Wave,
             };
             p.send(Cmd::Wave(source));
@@ -279,12 +292,12 @@ fn run() -> Result<(), slint::PlatformError> {
     let refresh = {
         let weak = ui.as_weak();
         let player = player.clone();
-        let wave = wave.clone();
+        let scene = scene.clone();
         let queue: Rc<RefCell<Arc<[Track]>>> = Default::default();
         move || {
             if let Some(ui) = weak.upgrade() {
                 let s = player.state();
-                sync(&ui, &player, &s, &wave, &queue);
+                sync(&ui, &player, &s, &scene, &queue);
                 let sleeping = tick_sleep(&ui, &player, &s, &sleep);
                 set_pace(s.playing, sleeping, ui.get_player_open());
                 if ui.get_player_open() {

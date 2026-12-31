@@ -1,6 +1,6 @@
 // Фон «Моей волны» рисует OpenGL под прозрачным окном.
 
-import { Icons, WheelCard, Row, ArtistCard, DeviceRow, Now, Cover, T, Palette, Press, TextButton, FillButton } from "common.slint";
+import { Icons, WheelCard, Row, ArtistCard, DeviceRow, ChoiceText, Now, Cover, T, Palette, Press, TextButton, FillButton } from "common.slint";
 import { Player } from "player.slint";
 import { MenuSheet, QualitySheet, DevicesSheet, TimerSheet, TrackSheet, PickSheet, ArtistsSheet, AboutSheet, SortSheet } from "sheets.slint";
 import { Prof, ProfileScreens, AboutPage, LogoutSheet, AccountButton } from "profile.slint";
@@ -8,7 +8,7 @@ import { Pages, PageView, PCard, PRow, PBlock, PPage } from "pages.slint";
 import { MiniPlayer } from "mini.slint";
 import { TrackSwipe, FadingPhoto, FadingName } from "wave.slint";
 
-export { Icons, WheelCard, Row, ArtistCard, DeviceRow, Now, Pages, PCard, PRow, PBlock, PPage, Prof, T, Palette }
+export { Icons, WheelCard, Row, ArtistCard, DeviceRow, ChoiceText, Now, Pages, PCard, PRow, PBlock, PPage, Prof, T, Palette }
 
 component TabIcon inherits Rectangle {
     in property <image> icon;
@@ -89,7 +89,7 @@ component LoginScreen inherits Rectangle {
             padding-left: 32px;
             padding-right: 32px;
             Text {
-                text: "Вход в Яндекс";
+                text: @tr("Вход в Яндекс");
                 color: #fff;
                 font-size: 28px;
                 font-weight: 700;
@@ -123,7 +123,7 @@ component LoginScreen inherits Rectangle {
             TextButton {
                 fill: #ff0;
                 ink: #000;
-                text: root.failed ? "Получить новый код" : "Открыть ya.ru/device";
+                text: root.failed ? @tr("Получить новый код") : @tr("Открыть ya.ru/device");
                 clicked => {
                     if root.failed {
                         root.retry();
@@ -136,7 +136,7 @@ component LoginScreen inherits Rectangle {
             if root.code != "": TextButton {
                 fill: #ffffff1f;
                 ink: #fff;
-                text: root.copied ? "Код скопирован" : "Скопировать код";
+                text: root.copied ? @tr("Код скопирован") : @tr("Скопировать код");
                 clicked => { root.copy-code(); }
             }
         }
@@ -368,7 +368,7 @@ export component App inherits EdgeSwipeGuard {
                 y: wave.header-y;
                 width: parent.width;
                 height: 44px;
-                text: "Моя волна";
+                text: @tr("Моя волна");
                 color: #ff0;
                 font-family: "YS Music Headline";
                 font-weight: 900;
@@ -381,7 +381,7 @@ export component App inherits EdgeSwipeGuard {
                 opacity: root.started ? 0 : 1;
                 visible: self.opacity > 0;
                 animate opacity { duration: T.fade; easing: ease-in-out; }
-                text: "Моя волна";
+                text: @tr("Моя волна");
                 x: 0;
                 y: max(wave.header-y + 40px, wave.play-y - 100px);
                 width: parent.width;
@@ -511,7 +511,7 @@ export component App inherits EdgeSwipeGuard {
                 y: wave.track-y;
                 width: 56px;
                 height: 56px;
-                label: Now.on ? "Пауза" : "Слушать";
+                label: Now.on ? @tr("Пауза") : @tr("Слушать");
                 icon: Now.on ? Icons.pause : Icons.play;
                 icon-size: 28px;
                 on: Now.on;
@@ -524,7 +524,7 @@ export component App inherits EdgeSwipeGuard {
                 y: wave.track-y;
                 width: 56px;
                 height: 56px;
-                label: Now.liked ? "Убрать из «Мне нравится»" : "Нравится";
+                label: Now.liked ? @tr("Убрать из «Мне нравится»") : @tr("Нравится");
                 icon: Now.liked ? Icons.liked : Icons.like;
                 on: Now.liked;
                 fill: #ffffff24;
@@ -727,9 +727,9 @@ export component App inherits EdgeSwipeGuard {
             height: max(0px, parent.height - self.y);
         }
         for item[i] in [
-            { icon: Icons.tab-wave, label: "Моя волна" },
-            { icon: Icons.tab-home, label: "Обзор" },
-            { icon: Icons.tab-collection, label: "Коллекция" }
+            { icon: Icons.tab-wave, label: @tr("Моя волна") },
+            { icon: Icons.tab-home, label: @tr("Обзор") },
+            { icon: Icons.tab-collection, label: @tr("Коллекция") }
         ]: TabIcon {
             x: root.rail ? (nav.width - self.width) / 2 : (nav.width / 3) * i;
             y: root.rail ? (nav.height - 3 * self.height) / 2 + i * self.height : 0px;

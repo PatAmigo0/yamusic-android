@@ -9,7 +9,11 @@ fn main() {
     println!("cargo:rerun-if-env-changed=FOR_BOLT");
     let packing = if std::env::var_os("FOR_BOLT").is_some() { "none" } else { "android" };
     println!("cargo:rustc-link-arg-cdylib=-Wl,--pack-dyn-relocs={packing}");
-    slint_build::compile("ui/app.slint").unwrap();
+    let config = slint_build::CompilerConfiguration::new()
+        // Словарь общий с кодом: crates/core/src/lang.
+        .with_bundled_translations("../lang")
+        .with_default_translation_context(slint_build::DefaultTranslationContext::None);
+    slint_build::compile_with_config("ui/app.slint", config).unwrap();
 }
 
 /// Версия живёт только в манифесте. В Cargo.toml она постоянная: от неё зависят имена функций, и с

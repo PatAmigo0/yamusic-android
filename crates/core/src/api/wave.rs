@@ -262,7 +262,7 @@ impl Api {
                 })
             })
             .collect();
-        let activity = (!activities.is_empty()).then(|| WaveSettingGroup { name: "Под занятие".into(), options: activities });
+        let activity = (!activities.is_empty()).then(|| WaveSettingGroup { name: tr!("Под занятие").into(), options: activities });
         let groups = activity
             .into_iter()
             .chain(["diversity", "moodEnergy", "language"].iter().filter_map(|key| all.get(*key)).map(|g| WaveSettingGroup {

@@ -3,7 +3,7 @@
 //!
 //! `run.sh <первое зерно> <зёрен на процесс> <шагов> <процессов>`, с `GL=1` на видеочипе.
 //! `GL=1 NO_READ=1 partial-check bench` меряет процессорное время обычных экранов,
-//! `bench-wave` движение волны, `bench-player` открытый плеер.
+//! `bench-wave` движение волны, `bench-player` открытый плеер. `shots ПАПКА` снимает экраны.
 use i_slint_core::partial_renderer::DirtyRegion;
 use i_slint_core::renderer::DrawOutcome;
 use i_slint_renderer_skia::{DiscardableImage, Pixels, SkiaRenderer, SkiaSharedContext, Surface};
@@ -13,6 +13,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
+
+#[macro_use]
+extern crate yamusic_core;
 
 slint::include_modules!();
 
@@ -29,6 +32,7 @@ mod pulse;
 #[allow(dead_code)]
 #[path = "../../../android/src/wave_audio.rs"]
 mod wave_audio;
+mod shots;
 mod wave_layer;
 #[allow(dead_code)]
 #[path = "../../../android/src/wave_gl.rs"]
@@ -317,7 +321,7 @@ impl Script {
             }));
         }
         let pic = self.pics[r.below(self.pics.len() as u64) as usize].clone();
-        match r.below(26) {
+        match r.below(27) {
             0..=7 => {
                 self.at = LogicalPosition::new(r.unit() * self.size.width, r.unit() * self.size.height);
                 self.down = true;
@@ -345,7 +349,8 @@ impl Script {
                 }))
             }
             22 => { let v = r.below(6) as i32 - 1; (format!("lyric {v}"), Box::new(move |a, _| { let n = a.global::<Now>(); n.set_has_lyrics(true); n.set_lyric(v); })) }
-            23 => { let v = r.below(5) as i32; (format!("profile {v}"), Box::new(move |a, _| a.global::<Prof>().set_screen(v))) }
+            23 => { let v = r.below(7) as i32; (format!("profile {v}"), Box::new(move |a, _| a.global::<Prof>().set_screen(v))) }
+            25 => { let code = if r.flag() { "en" } else { "" }; (format!("language {code:?}"), Box::new(move |_, _| slint::select_bundled_translation(code).unwrap())) }
             24 => { let n = r.below(5) as i32; let v = r.flag(); (format!("sheet {n} {v}"), Box::new(move |a, _| { let p = a.global::<Pages>(); match n { 0 => p.set_menu_open(v), 1 => p.set_pick_open(v), 2 => p.set_sort_open(v), 3 => p.set_about_open(v), _ => p.set_viewer_open(v) } })) }
             _ => { let n = 1 + r.below(8); let list: Vec<_> = (0..n).map(|_| Row { title: word(r), subtitle: word(r), cover: self.pics[r.below(4) as usize].clone(), explicit: r.flag() }).collect();
                 (format!("queue of {n}"), Box::new(move |a, _| { let g = a.global::<Now>(); g.set_queue(model(list.clone())); g.set_similar(model(list.clone())); g.set_playlists(model(list.clone())); })) }
@@ -380,6 +385,7 @@ fn prepare(app: &App, pics: &[Image]) {
     app.set_wheel(model((0..8).map(|i| WheelCard { name: format!("Волна {i}").into(), description: "волна".into(), cover: pics[i % pics.len()].clone(), round: i % 2 == 0, blob: pics[i % pics.len()].clone() }).collect()));
     app.set_wheel_offset(app.get_wheel_home());
     app.global::<Prof>().set_eq_gains(model(vec![0.; 10]));
+    app.global::<Prof>().set_languages(model(vec![ChoiceText { title: "Русский".into(), text: "".into() }, ChoiceText { title: "English".into(), text: "Английский".into() }]));
 }
 
 fn pixels(state: &RefCell<Shared>) -> Vec<u8> {
@@ -539,7 +545,7 @@ fn open_player(app: &App, adapter: &Adapter) {
     now.set_playing(true); now.set_can_seek(true); now.set_progress(0.6);
     app.global::<Pages>().set_shown(true);
     pass(adapter, 50);
-    let size = adapter.size.to_logical(SCALE);
+    let size = adapter.size.to_logical(adapter.window.scale_factor());
     let above = if size.width >= 600. { 0. } else { 72. };
     tap(adapter, LogicalPosition::new(size.width / 2., size.height - above - 40.));
     pass(adapter, 900);
@@ -547,6 +553,10 @@ fn open_player(app: &App, adapter: &Adapter) {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("shots") {
+        slint::platform::set_platform(Box::new(Host)).unwrap();
+        return shots::run(&std::env::args().nth(2).expect("папка для снимков"));
+    }
     if std::env::args().nth(1).as_deref() == Some("bench-player") {
         slint::platform::set_platform(Box::new(Host)).unwrap();
         return bench_player();
@@ -631,7 +641,11 @@ fn main() {
                     draw(&aw, &bw);
                     y = pixels(&aw.state);
                     differ = x.iter().zip(&y).enumerate().filter(|(_, (p, q))| p.abs_diff(**q) > LIMIT).map(|(i, _)| i / 4).collect::<Vec<_>>();
-                    if differ.len() < 16 { drift += 1; break 'seed; }
+                    if differ.len() < 16 {
+                        drift += 1;
+                        println!("drift of {} bytes at step {step}: {}", differ.len(), history[history.len().saturating_sub(4)..].join(" | "));
+                        break 'seed;
+                    }
                 }
                 if !differ.is_empty() {
                     bad += 1;

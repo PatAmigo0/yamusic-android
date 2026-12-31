@@ -46,7 +46,7 @@ pub(super) fn bind_player(ui: &App, player: &Player, sleep: &Rc<RefCell<SleepTim
     let p = player.clone();
     now.on_track_wave(move || {
         let Some(t) = p.state().track else { return };
-        p.send(Cmd::Wave(Source::Seed { station: format!("track:{}", t.id), header: "Моя волна по треку".into(), title: t.title }));
+        p.send(Cmd::Wave(Source::Seed { station: format!("track:{}", t.id), header: tr_later!("Моя волна по треку").into(), title: t.title }));
         p.send(Cmd::Resume);
     });
     let p = player.clone();
@@ -73,7 +73,7 @@ pub(super) fn bind_player(ui: &App, player: &Player, sleep: &Rc<RefCell<SleepTim
         let tracks = now::similar();
         if (i as usize) < tracks.len() {
             p.send(Cmd::PlayList {
-                source: Source::List { kind: ListKind::Tracks, id: String::new(), title: "Похожие треки".into() },
+                source: Source::List { kind: ListKind::Tracks, id: String::new(), title: tr!("Похожие треки").into() },
                 tracks,
                 start: i as usize,
                 after: After::Wave(Source::Wave),
@@ -168,13 +168,13 @@ pub(super) fn bind_player(ui: &App, player: &Player, sleep: &Rc<RefCell<SleepTim
                     _ if PICKED.get() != picked => {}
                     Ok(()) => {
                         if let Some(title) = title {
-                            toast(format!("Воспроизведение переведено на «{title}»"));
+                            toast(tr!("Воспроизведение переведено на «{device}»", device = title));
                         }
                         now::mark_active_device(id.as_deref());
                     }
                     Err(e) => {
                         log(format!("перевод музыки: {e}"));
-                        toast(format!("Не удалось переключить: {}", api::for_screen(&e)));
+                        toast(tr!("Не удалось переключить: {why}", why = api::for_screen(&e)));
                     }
                 })
             }),
@@ -247,7 +247,12 @@ pub(super) fn timer_text(sec: f32) -> String {
 }
 
 /// Состояние плеера → свойства окна и сцена волны.
-pub(super) fn sync(ui: &App, player: &Player, s: &Shared, wave: &Rc<RefCell<Option<wave_gl::Wave>>>, queue: &Rc<RefCell<Arc<[Track]>>>) {
+/// Как назвать список, у которого своего названия нет: оно меняется вместе с языком.
+fn own_title(kind: ListKind) -> Option<&'static str> {
+    (kind == ListKind::Likes).then(|| tr!("Мне нравится"))
+}
+
+pub(super) fn sync(ui: &App, player: &Player, s: &Shared, scene: &wave_gl::Scene, queue: &Rc<RefCell<Arc<[Track]>>>) {
     now::set_uid(&s.uid);
     now::track_changed(s.track.as_ref());
     pages::source_changed(s);
@@ -276,24 +281,24 @@ pub(super) fn sync(ui: &App, player: &Player, s: &Shared, wave: &Rc<RefCell<Opti
         Repeat::One => 2,
     });
     let source = match &s.source {
-        Source::Wave => "Моя волна",
-        Source::Seed { header, .. } => header.as_str(),
-        Source::List { title, .. } => title.as_str(),
+        Source::Wave => tr!("Моя волна"),
+        Source::Seed { header, .. } => &lang::saved(header),
+        Source::List { title, kind, .. } => own_title(*kind).unwrap_or(title),
     };
     now.set_source(source.into());
     let pill = match &s.source {
         Source::Wave => "",
         Source::Seed { title, .. } if !title.is_empty() => title.as_str(),
-        Source::Seed { header, .. } => header.as_str(),
-        Source::List { title, .. } => title.as_str(),
+        Source::Seed { header, .. } => &lang::saved(header),
+        Source::List { title, kind, .. } => own_title(*kind).unwrap_or(title),
     };
     now.set_pill(pill.into());
     let status = match &s.status {
         Status::LoggedOut => "",
-        Status::Connecting => "Подключаемся…",
-        Status::Ready if s.track.is_none() => "Загружаем волну…",
+        Status::Connecting => tr!("Подключаемся…"),
+        Status::Ready if s.track.is_none() => tr!("Загружаем волну…"),
         Status::Ready => "",
-        Status::Failed(e) => api::for_screen(e),
+        Status::Failed(e) => &api::for_screen(e),
     };
     let status = s.error.as_ref().map(|(e, _)| e.as_str()).unwrap_or(status);
     now.set_status(status.into());
@@ -308,7 +313,7 @@ pub(super) fn sync(ui: &App, player: &Player, s: &Shared, wave: &Rc<RefCell<Opti
         set_queue(ui, &s.upcoming);
         *queue.borrow_mut() = s.upcoming.clone();
     }
-    if wave.borrow_mut().as_mut().is_some_and(|w| w.set_mood(crate::mood::WaveMood::from_track(s.track.as_ref()), ui.get_wave_eases())) {
+    if scene.set_mood(crate::mood::WaveMood::from_track(s.track.as_ref()), ui.get_wave_eases()) {
         ui.window().request_redraw();
     }
 }

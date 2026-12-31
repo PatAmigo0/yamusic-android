@@ -42,7 +42,7 @@ pub(super) fn search_edited(text: String, delay: Duration) {
                             Err(err) => {
                                 log(format!("поиск: {err}"));
                                 e.data = None;
-                                e.error = format!("Поиск не удался: {}", api::for_screen(&err));
+                                e.error = tr!("Поиск не удался: {why}", why = api::for_screen(&err));
                             }
                         }
                         e.scroll = 0.0;

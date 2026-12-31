@@ -377,7 +377,7 @@ impl Engine {
             s.loading = false;
             s.status = Status::Failed(e);
         }
-        self.error("Вход больше не действует. Выйдите из аккаунта и войдите снова");
+        self.error(tr!("Вход больше не действует. Выйдите из аккаунта и войдите снова"));
     }
 
     pub(super) fn set_source(&mut self, src: Source) {
@@ -669,9 +669,9 @@ impl Engine {
                         let (offline, first) = (e.contains(loading::NETWORK), self.wave.retry.tries() == 0);
                         log(format!("волна: {e}"));
                         if first && offline {
-                            self.error("Нет сети. Волна продолжится, когда она появится");
+                            self.error(tr!("Нет сети. Волна продолжится, когда она появится"));
                         } else if first {
-                            self.error(format!("Не удалось получить треки волны: {}", crate::api::for_screen(&e)));
+                            self.error(tr!("Не удалось получить треки волны: {why}", why = crate::api::for_screen(&e)));
                         }
                         self.wave.take_back(sent);
                         let awaited = !self.paused && self.q.queue.is_empty();
@@ -989,7 +989,7 @@ impl Engine {
                     return;
                 }
                 if !crate::api::allow_explicit() && tracks.iter().all(|t| t.explicit) {
-                    self.error("Здесь только треки 18+. Их можно включить в меню профиля");
+                    self.error(tr!("Здесь только треки 18+. Их можно включить в меню профиля"));
                     return;
                 }
                 self.end_current(Some("skip"), true, "other_track");
@@ -1027,7 +1027,7 @@ impl Engine {
                 if !tracks.is_empty() && !crate::api::allow_explicit() {
                     tracks.retain(|t| !t.explicit);
                     if tracks.is_empty() {
-                        self.error("Треки 18+ скрыты. Их можно включить в меню профиля");
+                        self.error(tr!("Треки 18+ скрыты. Их можно включить в меню профиля"));
                     }
                 }
                 if tracks.is_empty() {

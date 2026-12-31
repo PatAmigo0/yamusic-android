@@ -73,7 +73,7 @@ pub(super) fn landing_block(kind: &str, title: &str, more: bool, uri: &str, b: L
             ),
             _ => Block::default(),
         },
-        "MIXES" | "MIXES_MUSIC" | "MIXES_GRID" => Block::cards(MIXES, if title.is_empty() { "Подборки музыки" } else { title }, b.cards),
+        "MIXES" | "MIXES_MUSIC" | "MIXES_GRID" => Block::cards(MIXES, if title.is_empty() { tr!("Подборки музыки") } else { title }, b.cards),
         "CLIPS" | "EDITORIAL_CLIPS" | "DYNAMIC_BANNER" | "STATIC_DIV" | "NON_MUSIC_BANNER" | "KIDS_EASY_LOGIN_PROMO" => Block::default(),
         "HISTORY" => Block::cards(ROWS, title, b.cards),
         _ => {
@@ -199,14 +199,14 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key, on_part: &(dyn Fn(PageData)
                 SHORTCUTS,
                 "",
                 vec![
-                    shortcut("Тренды", "chart", "landing:main:1", [0xff, 0x2d, 0x7a], [0xff, 0x8a, 0x3d]),
-                    shortcut("Книги", "book", "landing:non_music:0", [0x2b, 0x8c, 0xff], [0x7a, 0xd3, 0xff]),
-                    shortcut("Детям", "kids", "landing:kids:0", [0xff, 0x8a, 0x00], [0xff, 0xd0, 0x3d]),
-                    shortcut("Подкасты", "podcast", "landing:non_music:1", [0x1f, 0xb5, 0x4a], [0x9b, 0xe8, 0x5a]),
-                    shortcut("Концерты", "concerts", "concerts", [0x8c, 0x3b, 0xff], [0xd4, 0x6b, 0xff]),
+                    shortcut(tr!("Тренды"), "chart", "landing:main:1", [0xff, 0x2d, 0x7a], [0xff, 0x8a, 0x3d]),
+                    shortcut(tr!("Книги"), "book", "landing:non_music:0", [0x2b, 0x8c, 0xff], [0x7a, 0xd3, 0xff]),
+                    shortcut(tr!("Детям"), "kids", "landing:kids:0", [0xff, 0x8a, 0x00], [0xff, 0xd0, 0x3d]),
+                    shortcut(tr!("Подкасты"), "podcast", "landing:non_music:1", [0x1f, 0xb5, 0x4a], [0x9b, 0xe8, 0x5a]),
+                    shortcut(tr!("Концерты"), "concerts", "concerts", [0x8c, 0x3b, 0xff], [0xd4, 0x6b, 0xff]),
                 ],
             )];
-            let page = |head| PageData { has_search: true, unsure: true, ..PageData::new("Что послушать", head) };
+            let page = |head| PageData { has_search: true, unsure: true, ..PageData::new(tr!("Что послушать"), head) };
             let blocks = load_blocks(api, &defs, &gaps, &|start| on_part(page(head.iter().cloned().chain(start).collect())));
             head.extend(blocks);
             page(head)
@@ -224,7 +224,7 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key, on_part: &(dyn Fn(PageData)
         Key::Concerts => {
             let v = api.get_raw(FEED)?;
             let b = landing::parse_block("CONCERTS_PERSONAL", v.root());
-            PageData { has_search: true, ..PageData::new("Концерты рядом", vec![Block::cards(CONCERTS, "Концерты для вас", b.cards)]) }
+            PageData { has_search: true, ..PageData::new(tr!("Концерты рядом"), vec![Block::cards(CONCERTS, tr!("Концерты для вас"), b.cards)]) }
         }
         Key::Collection => collection(api, &gaps)?,
         Key::Search => {
@@ -258,24 +258,24 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key, on_part: &(dyn Fn(PageData)
         }
         Key::Results(q) => search(api, q)?,
         Key::Artist(id) => artist(api, id, &gaps)?,
-        Key::ArtistTracks(id) => PageData::new("Все треки", vec![Block::new(PLAY, ""), Block::tracks("", api.artist_tracks(id)?)]),
+        Key::ArtistTracks(id) => PageData::new(tr!("Все треки"), vec![Block::new(PLAY, ""), Block::tracks("", api.artist_tracks(id)?)]),
         Key::ArtistAlbums(id) => {
             let cards = api.artist_albums(id, "direct-albums")?.iter().map(lcard_from).collect();
-            PageData::new("Альбомы", vec![Block::cards(GRID, "", cards)])
+            PageData::new(tr!("Альбомы"), vec![Block::cards(GRID, "", cards)])
         }
         Key::ArtistPlaylists(id) => {
             let v = api.get_raw(&format!("/artists/{id}/blocks/artist-playlists"))?;
-            PageData::new("Плейлисты", vec![Block::cards(GRID, "", landing::parse_block("", v.root()).cards)])
+            PageData::new(tr!("Плейлисты"), vec![Block::cards(GRID, "", landing::parse_block("", v.root()).cards)])
         }
         Key::Similar(id) => {
             let cards = api.similar_artists(id)?.iter().map(lcard_from).collect();
-            PageData::new("Похожие исполнители", vec![Block::cards(GRID, "", cards)])
+            PageData::new(tr!("Похожие исполнители"), vec![Block::cards(GRID, "", cards)])
         }
         Key::About(id) => {
             let v = api.get_raw(&format!("/artists/{id}/brief-info"))?;
             let text = str_at(v.root(), "/artist/description/text").to_string();
-            let text = if text.is_empty() { "Описания пока нет.".to_string() } else { text };
-            PageData::new("Об исполнителе", vec![Block { text, ..Block::new(TEXT, "") }])
+            let text = if text.is_empty() { tr!("Описания пока нет.").to_string() } else { text };
+            PageData::new(tr!("Об исполнителе"), vec![Block { text, ..Block::new(TEXT, "") }])
         }
         Key::Album(id) => {
             let (album, liked) = std::thread::scope(|sc| {
@@ -302,17 +302,17 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key, on_part: &(dyn Fn(PageData)
             };
             let pos = (1..=tracks.len()).map(|n| n.to_string()).collect();
             let podcast = a.kind == "podcast";
-            let episodes = if podcast { fmt::plural(tracks.len() as u64, "выпуск", "выпуска", "выпусков") } else { "Оглавление".into() };
+            let episodes = if podcast { format!("{} {}", tracks.len(), plural!(tracks.len() as u64, "выпуск", "выпуска", "выпусков")) } else { tr!("Оглавление").into() };
             let list = Block { kind: NUMBERED, pos, subtitle: a.artists.clone(), best: true, dates: podcast, ..Block::tracks("", tracks) };
             let cover = LCard { covers: a.cover.iter().cloned().collect(), ..Default::default() };
-            let wave = Block { subtitle: a.title.clone(), bg, cards: vec![cover], ..Block::new(WAVE, "Моя волна по альбому") };
+            let wave = Block { subtitle: a.title.clone(), bg, cards: vec![cover], ..Block::new(WAVE, tr!("Моя волна по альбому")) };
             let mut d = PageData { overlay: true, has_search: true, entity: Entity::Album(a.id.clone()), ..PageData::new(&a.title, vec![head]) };
             match &a.about {
                 Some(about) => {
                     let title = match a.kind.as_str() {
-                        "podcast" => "О подкасте",
-                        "audiobook" => "О книге",
-                        _ => "О сказке",
+                        "podcast" => tr!("О подкасте"),
+                        "audiobook" => tr!("О книге"),
+                        _ => tr!("О сказке"),
                     };
                     let text = Block { text: about_text(&a, about), ..Block::new(TEXT, "") };
                     let tabs = vec![(episodes, vec![list, wave]), (title.to_string(), vec![text])];
@@ -329,14 +329,14 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key, on_part: &(dyn Fn(PageData)
                 (api.playlist(u, k), liked.join().unwrap_or_default())
             });
             let (p, tracks) = playlist?;
-            let sub = [p.owner.clone(), tracks_word(tracks.len() as u64)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+            let sub = [p.owner.clone(), fmt::tracks_word(tracks.len() as u64)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
             let liked = liked.contains(&format!("playlist:{u}:{k}"));
             let head = Block { subtitle: sub, image: p.covers.first().cloned(), text: likes_text(p.likes), liked, ..Block::new(LIST_HEAD, &p.title) };
             PageData { entity: Entity::Playlist(p.uid.clone(), p.kind.clone()), ..PageData::new(&p.title, vec![head, Block { best: true, ..Block::tracks("", tracks) }]) }
         }
         Key::Likes => {
             let tracks = api.liked_tracks(uid)?;
-            PageData::new("Мне нравится", vec![Block::new(PLAY, ""), Block::tracks("", tracks)])
+            PageData::new(tr!("Мне нравится"), vec![Block::new(PLAY, ""), Block::tracks("", tracks)])
         }
         Key::LikedArtists => {
             let cards = api
@@ -344,7 +344,7 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key, on_part: &(dyn Fn(PageData)
                 .into_iter()
                 .map(|a| LCard { title: a.name, covers: a.cover.into_iter().collect(), round: true, target: format!("artist:{}", a.id), ..Default::default() })
                 .collect();
-            PageData::new("Любимые исполнители", vec![Block::cards(GRID, "", cards)])
+            PageData::new(tr!("Любимые исполнители"), vec![Block::cards(GRID, "", cards)])
         }
         Key::Dislikes => {
             let (tracks, artists) = std::thread::scope(|sc| {
@@ -357,17 +357,17 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key, on_part: &(dyn Fn(PageData)
                 .map(|a| LCard { title: a.name, covers: a.cover.into_iter().collect(), round: true, target: format!("artist:{}", a.id), ..Default::default() })
                 .collect();
             let tabs = vec![
-                ("Треки".to_string(), vec![Block::tracks("", tracks)]),
-                ("Исполнители".to_string(), vec![Block::cards(GRID, "", artists)]),
+                (tr!("Треки").to_string(), vec![Block::tracks("", tracks)]),
+                (tr!("Исполнители").to_string(), vec![Block::cards(GRID, "", artists)]),
             ];
-            let mut d = PageData::new("Ваши дизлайки", vec![]);
+            let mut d = PageData::new(tr!("Ваши дизлайки"), vec![]);
             d.head.push(Block { tabs: tabs.iter().map(|t| (t.0.clone(), Vec::new())).collect(), ..Block::new(CHIPS, "") });
             d.tabs = tabs;
             d
         }
         Key::Playlists => {
             let playlists = api.collection_playlists()?;
-            let mut d = PageData::new("Плейлисты", vec![]);
+            let mut d = PageData::new(tr!("Плейлисты"), vec![]);
             d.head.push(Block { tabs: playlists.iter().map(|t| (t.0.clone(), Vec::new())).collect(), ..Block::new(CHIPS, "") });
             d.tabs = sorted_playlists(&playlists, PLAYLIST_SORT.load(Ordering::Relaxed));
             d.playlists = playlists;
@@ -375,21 +375,21 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key, on_part: &(dyn Fn(PageData)
         }
         Key::Albums => {
             let tabs: Vec<(String, Vec<LCard>)> = api.collection_tabs("albums-liked-and-albums-presaved")?.into_iter().map(|(t, c)| (t, c.iter().map(lcard_from).collect())).collect();
-            let mut d = PageData::new("Альбомы", vec![]);
+            let mut d = PageData::new(tr!("Альбомы"), vec![]);
             d.head.push(Block { tabs: tabs.iter().map(|t| (t.0.clone(), Vec::new())).collect(), ..Block::new(CHIPS, "") });
             d.tabs = tabs.into_iter().map(|(t, c)| (t, vec![Block::cards(GRID, "", c)])).collect();
             d
         }
         Key::Shelf => {
             let tabs: Vec<(String, Vec<LCard>)> = api.bookshelf()?.into_iter().map(|(t, c)| (t, c.iter().map(lcard_from).collect())).collect();
-            let mut d = PageData::new("Моя полка", vec![]);
+            let mut d = PageData::new(tr!("Моя полка"), vec![]);
             d.head.push(Block { tabs: tabs.iter().map(|t| (t.0.clone(), Vec::new())).collect(), ..Block::new(CHIPS, "") });
             d.tabs = tabs.into_iter().map(|(t, c)| (t, vec![Block::cards(GRID, "", c)])).collect();
             d
         }
         Key::NewEpisodes => {
             let (title, tracks) = api.new_episodes()?;
-            let title = if title.is_empty() { "Новые выпуски" } else { &title };
+            let title = if title.is_empty() { tr!("Новые выпуски") } else { &title };
             let head = if tracks.is_empty() { vec![] } else { vec![Block::new(PLAY, ""), Block::tracks("", tracks)] };
             PageData::new(title, head)
         }
@@ -406,7 +406,7 @@ pub(super) fn fetch(api: &Api, uid: &str, key: &Key, on_part: &(dyn Fn(PageData)
                     Block::cards(ROWS, &day.date, cards)
                 })
                 .collect();
-            PageData::new("История", blocks)
+            PageData::new(tr!("История"), blocks)
         }
         Key::Block(kind, uri, title) => {
             // В блоке лендинга первые восемь карточек, весь список — в его `entities`.
@@ -468,30 +468,30 @@ fn collection(api: &Api, gaps: &Gaps) -> Result<PageData, String> {
         .and_then(|b| b.pointer("/data/cover/uri"))
         .and_then(|u| u.as_str())
         .map(String::from);
-    let likes = Block { subtitle: tracks_word(c.likes_count), image: heart, more: Some(Key::Likes), ..Block::new(LIKES_HEAD, "Мне нравится") };
+    let likes = Block { subtitle: fmt::tracks_word(c.likes_count), image: heart, more: Some(Key::Likes), ..Block::new(LIKES_HEAD, tr!("Мне нравится")) };
     let preview = Block { kind: TRACK_COLUMNS, ..Block::tracks("", c.likes_preview.into_iter().take(15).collect()) };
     let first_names = |names: Vec<String>| names.into_iter().take(3).collect::<Vec<_>>().join(", ");
     let pls: Vec<_> = c.playlist_tabs.first().map(|t| t.1.clone()).unwrap_or_default();
     let als: Vec<_> = c.album_tabs.first().map(|t| t.1.clone()).unwrap_or_default();
     let tiles = vec![
         LCard {
-            title: "Плейлисты".into(),
+            title: tr!("Плейлисты").into(),
             subtitle: first_names(pls.iter().map(|p| p.title.clone()).collect()),
             covers: pls.first().and_then(|p| p.covers.first().cloned()).into_iter().collect(),
             target: "playlists".into(),
             ..Default::default()
         },
         LCard {
-            title: "Альбомы".into(),
+            title: tr!("Альбомы").into(),
             subtitle: first_names(als.iter().map(|a| a.title.clone()).collect()),
             covers: als.first().and_then(|a| a.cover.clone()).into_iter().collect(),
             target: "albums".into(),
             ..Default::default()
         },
-        LCard { title: "Клипы".into(), extra: "icon:clip".into(), ..Default::default() },
-        LCard { title: "Книги".into(), extra: "icon:book".into(), target: "landing:non_music:0".into(), ..Default::default() },
-        LCard { title: "Подкасты".into(), extra: "icon:podcast".into(), target: "landing:non_music:1".into(), ..Default::default() },
-        LCard { title: "Детям".into(), extra: "icon:kids".into(), target: "landing:kids:0".into(), ..Default::default() },
+        LCard { title: tr!("Клипы").into(), extra: "icon:clip".into(), ..Default::default() },
+        LCard { title: tr!("Книги").into(), extra: "icon:book".into(), target: "landing:non_music:0".into(), ..Default::default() },
+        LCard { title: tr!("Подкасты").into(), extra: "icon:podcast".into(), target: "landing:non_music:1".into(), ..Default::default() },
+        LCard { title: tr!("Детям").into(), extra: "icon:kids".into(), target: "landing:kids:0".into(), ..Default::default() },
     ];
     let mut head = vec![likes, preview];
     if !c.top_artists.is_empty() {
@@ -507,11 +507,11 @@ fn collection(api: &Api, gaps: &Gaps) -> Result<PageData, String> {
                 ..Default::default()
             })
             .collect();
-        head.push(Block::cards(ARTISTS, "Любимые исполнители", cards).more(Key::LikedArtists));
+        head.push(Block::cards(ARTISTS, tr!("Любимые исполнители"), cards).more(Key::LikedArtists));
     }
-    head.push(Block::cards(TILES, "Ещё у вас в Коллекции", tiles));
-    head.push(Block::new(HEADING, "Ваши дизлайки").more(Key::Dislikes));
-    Ok(PageData { has_search: true, ..PageData::new("Коллекция", head) })
+    head.push(Block::cards(TILES, tr!("Ещё у вас в Коллекции"), tiles));
+    head.push(Block::new(HEADING, tr!("Ваши дизлайки")).more(Key::Dislikes));
+    Ok(PageData { has_search: true, ..PageData::new(tr!("Коллекция"), head) })
 }
 
 pub(super) fn search(api: &Api, q: &str) -> Result<PageData, String> {
@@ -521,16 +521,16 @@ pub(super) fn search(api: &Api, q: &str) -> Result<PageData, String> {
     let playlists = r.playlists.iter().map(|p| lcard_from(&api::playlist_card(p))).collect();
     let podcasts = r.podcasts.iter().map(|a| lcard_from(&api::album_card(a))).collect();
     let mut head = vec![
-        Block::tracks("Треки", r.tracks.into_iter().take(10).collect()),
-        Block::cards(ARTISTS, "Исполнители", artists),
-        Block::cards(CARDS, "Альбомы", albums),
-        Block::cards(CARDS, "Плейлисты", playlists),
-        Block::cards(CARDS, "Подкасты и книги", podcasts),
-        Block::tracks("Выпуски", r.podcast_episodes.into_iter().take(10).collect()),
+        Block::tracks(tr!("Треки"), r.tracks.into_iter().take(10).collect()),
+        Block::cards(ARTISTS, tr!("Исполнители"), artists),
+        Block::cards(CARDS, tr!("Альбомы"), albums),
+        Block::cards(CARDS, tr!("Плейлисты"), playlists),
+        Block::cards(CARDS, tr!("Подкасты и книги"), podcasts),
+        Block::tracks(tr!("Выпуски"), r.podcast_episodes.into_iter().take(10).collect()),
     ];
     head.retain(|b| !b.is_empty());
     if head.is_empty() {
-        head.push(Block { text: format!("По запросу «{q}» ничего не нашлось"), ..Block::new(EMPTY, "") });
+        head.push(Block { text: tr!("По запросу «{query}» ничего не нашлось", query = q), ..Block::new(EMPTY, "") });
     }
     Ok(PageData { head, ..Default::default() })
 }
@@ -546,7 +546,7 @@ fn artist(api: &Api, id: &str, gaps: &Gaps) -> Result<PageData, String> {
     let about = str_at(brief.root(), "/artist/description/text").to_string();
     let photo = a.cover.clone();
     let head = Block {
-        subtitle: a.listeners.map(|n| format!("{} за месяц", fmt::group_digits(n))).unwrap_or_default(),
+        subtitle: a.listeners.map(|n| tr!("{count} за месяц", count = fmt::group_digits(n))).unwrap_or_default(),
         image: photo.clone(),
         bg: a.color,
         text: likes_text(likes),
@@ -555,24 +555,24 @@ fn artist(api: &Api, id: &str, gaps: &Gaps) -> Result<PageData, String> {
     };
     let mut blocks = vec![
         head,
-        Block::tracks("Популярные треки", a.popular.clone()).more(Key::ArtistTracks(id.into())),
-        Block { subtitle: a.name.clone(), ..Block::new(WAVE, "Моя волна по артисту") },
+        Block::tracks(tr!("Популярные треки"), a.popular.clone()).more(Key::ArtistTracks(id.into())),
+        Block { subtitle: a.name.clone(), ..Block::new(WAVE, tr!("Моя волна по артисту")) },
     ];
     let albums: Vec<LCard> = if a.albums.is_empty() { &a.studio } else { &a.albums }.iter().map(lcard_from).collect();
-    blocks.push(Block::cards(CARDS, "Популярные альбомы", albums).more(Key::ArtistAlbums(id.into())));
+    blocks.push(Block::cards(CARDS, tr!("Популярные альбомы"), albums).more(Key::ArtistAlbums(id.into())));
     if let Some(r) = &a.release {
-        blocks.push(Block::cards(CARDS, "Новый релиз", vec![lcard_from(r)]));
+        blocks.push(Block::cards(CARDS, tr!("Новый релиз"), vec![lcard_from(r)]));
     }
     if !a.playlists.is_empty() {
-        blocks.push(Block { subtitle: a.name.clone(), ..Block::new(LINK, "Плейлисты, где встречается") }.more(Key::ArtistPlaylists(id.into())));
+        blocks.push(Block { subtitle: a.name.clone(), ..Block::new(LINK, tr!("Плейлисты, где встречается")) }.more(Key::ArtistPlaylists(id.into())));
     }
     if !about.is_empty() {
-        blocks.push(Block { image: photo, ..Block::new(ABOUT, "Об исполнителе") }.more(Key::About(id.into())));
+        blocks.push(Block { image: photo, ..Block::new(ABOUT, tr!("Об исполнителе")) }.more(Key::About(id.into())));
     }
     if !a.compilations.is_empty() {
-        blocks.push(Block::cards(CARDS, "Сборники", a.compilations.iter().map(lcard_from).collect()));
+        blocks.push(Block::cards(CARDS, tr!("Сборники"), a.compilations.iter().map(lcard_from).collect()));
     }
-    blocks.push(Block::cards(ARTISTS, "Похожие исполнители", a.similar.iter().map(lcard_from).collect()).more(Key::Similar(id.into())));
+    blocks.push(Block::cards(ARTISTS, tr!("Похожие исполнители"), a.similar.iter().map(lcard_from).collect()).more(Key::Similar(id.into())));
     Ok(PageData { overlay: true, has_search: true, entity: Entity::Artist(id.into()), ..PageData::new(&a.name, blocks) })
 }
 

@@ -59,7 +59,7 @@ impl Api {
     pub fn trailer(&self, path: &str) -> Res<(String, Vec<Track>)> {
         let v = self.get_raw(&format!("/{path}/trailer"))?;
         let t = v.get("trailer").unwrap_or(v.root());
-        let title = t.get("title").and_then(|x| x.as_str()).unwrap_or("Трейлер").to_string();
+        let title = t.get("title").and_then(|x| x.as_str()).unwrap_or(tr!("Трейлер")).to_string();
         let tracks: Vec<Track> = t
             .get("tracks")
             .and_then(|a| a.as_array())
@@ -361,14 +361,14 @@ impl Api {
         let best = v.get("best").and_then(|b| {
             let item = b.get("result")?;
             Some(match b.get("type")?.as_str()? {
-                "artist" => Card { subtitle: "исполнитель".into(), ..artist_card(&parse_artist(item)?) },
-                "album" | "podcast" => Card { subtitle: "альбом".into(), ..album_card(&parse_album(item)?) },
-                "playlist" => Card { subtitle: "плейлист".into(), ..playlist_card(&parse_playlist(item)?) },
+                "artist" => Card { subtitle: tr!("исполнитель").into(), ..artist_card(&parse_artist(item)?) },
+                "album" | "podcast" => Card { subtitle: tr!("альбом").into(), ..album_card(&parse_album(item)?) },
+                "playlist" => Card { subtitle: tr!("плейлист").into(), ..playlist_card(&parse_playlist(item)?) },
                 "track" => {
                     let t = parse_track(item)?;
                     Card {
                         title: t.title,
-                        subtitle: "трек".into(),
+                        subtitle: plural!(1, "трек", "трека", "треков").into(),
                         covers: t.cover.into_iter().collect(),
                         target: super::target::album(&t.album_id?),
                         ..Default::default()

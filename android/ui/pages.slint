@@ -476,7 +476,7 @@ component ArtistHead inherits Rectangle {
         }
         RoundButton {
             icon: Icons.trailer;
-            label: "Трейлер";
+            label: @tr("Трейлер");
             clicked => { root.action(1); }
         }
         RoundButton {
@@ -484,7 +484,7 @@ component ArtistHead inherits Rectangle {
             on: Pages.here && Now.playing;
             fill: T.tint(root.block.bg);
             tint: T.ink(root.block.bg);
-            label: Pages.here && Now.playing ? "Пауза" : "Слушать";
+            label: Pages.here && Now.playing ? @tr("Пауза") : @tr("Слушать");
             clicked => { root.action(2); }
         }
         RoundButton {
@@ -492,7 +492,7 @@ component ArtistHead inherits Rectangle {
             on: root.block.disliked;
             fill: root.block.disliked ? T.tint(root.block.bg) : #ffffff33;
             tint: root.block.disliked ? T.ink(root.block.bg) : #fff;
-            label: "Не нравится";
+            label: @tr("Не нравится");
             clicked => { root.action(3); }
         }
     }
@@ -568,7 +568,7 @@ component AlbumHead inherits Rectangle {
             fill: #ffffff33;
             tint: #fffbe6;
             label-color: #fffbe6;
-            label: "Скачать";
+            label: @tr("Скачать");
             clicked => { root.action(6); }
         }
         RoundButton {
@@ -586,7 +586,7 @@ component AlbumHead inherits Rectangle {
             fill: T.tint(root.block.bg);
             tint: T.ink(root.block.bg);
             label-color: #fffbe6;
-            label: Pages.here && Now.playing ? "Пауза" : "Слушать";
+            label: Pages.here && Now.playing ? @tr("Пауза") : @tr("Слушать");
             clicked => { root.action(2); }
         }
     }
@@ -648,7 +648,7 @@ component ListHead inherits Rectangle {
             fill: T.c.primary;
             tint: T.c.on-primary;
             label-color: T.fg.with-alpha(0.60);
-            label: Pages.here && Now.playing ? "Пауза" : "Слушать";
+            label: Pages.here && Now.playing ? @tr("Пауза") : @tr("Слушать");
             clicked => { root.action(2); }
         }
         RoundButton {
@@ -656,7 +656,7 @@ component ListHead inherits Rectangle {
             fill: T.c.second;
             tint: T.c.on-second;
             label-color: T.fg.with-alpha(0.60);
-            label: "Поделиться";
+            label: @tr("Поделиться");
             clicked => { root.action(3); }
         }
     }
@@ -1054,7 +1054,7 @@ component BlockView inherits Rectangle {
                             colorize: #000;
                         }
                         Text {
-                            text: "Слушать";
+                            text: @tr("Слушать");
                             color: #000;
                             font-size: 17px;
                             font-weight: 500;
@@ -1379,7 +1379,7 @@ component BlockView inherits Rectangle {
             Text {
                 x: 20px;
                 y: parent.height - 40px;
-                text: "Ещё";
+                text: @tr("Ещё");
                 color: #ffffff99;
                 font-size: 15px;
             }
@@ -1585,14 +1585,14 @@ component BlockView inherits Rectangle {
             height: 56px;
             spacing: 8px;
             TextButton {
-                text: Pages.here && Now.playing ? "Пауза" : "Слушать";
+                text: Pages.here && Now.playing ? @tr("Пауза") : @tr("Слушать");
                 icon: Pages.here && Now.playing ? Icons.pause : Icons.play;
                 clicked => { Pages.action(root.index, 2); }
             }
             FillButton {
                 width: 72px;
                 height: 56px;
-                label: "Вперемешку";
+                label: @tr("Вперемешку");
                 icon: Icons.shuffle;
                 on: Pages.here && Now.shuffle;
                 clicked => { Pages.action(root.index, 7); }
@@ -1835,7 +1835,7 @@ export component PageView inherits Rectangle {
             TextButton {
                 width: 200px;
                 main: false;
-                text: "Повторить";
+                text: @tr("Повторить");
                 clicked => { Pages.retry(); }
             }
         }
@@ -1967,7 +1967,7 @@ export component PageView inherits Rectangle {
             y: 0;
             width: parent.width - 66px;
             height: parent.height;
-            text: "Трек, альбом, исполнитель, подкаст";
+            text: @tr("Трек, альбом, исполнитель, подкаст");
             color: T.fg.with-alpha(0.40);
             font-size: 17px;
             vertical-alignment: center;

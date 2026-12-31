@@ -671,12 +671,12 @@ pub(super) fn playlist_remove_index(list: Json, track: &Track) -> Res<usize> {
             .ok_or_else(|| "трека нет в плейлисте".into());
     };
     if list.get("revision").and_then(Json::as_u64) != Some(slot.revision) {
-        return Err("Плейлист изменился. Выберите трек ещё раз после обновления".into());
+        return Err(tr_later!("Плейлист изменился. Выберите трек ещё раз после обновления").into());
     }
-    let item = items.get(slot.index).ok_or("трек уже отсутствует в плейлисте")?;
+    let item = items.get(slot.index).ok_or(tr_later!("трек уже отсутствует в плейлисте"))?;
     let id = s(item.get("id")).or_else(|| s(item.pointer("/track/id")));
     if id.as_ref() != Some(&track.id) || s(item.get("albumId")) != slot.album {
-        return Err("Запись плейлиста изменилась. Обновите список".into());
+        return Err(tr_later!("Запись плейлиста изменилась. Обновите список").into());
     }
     Ok(slot.index)
 }
@@ -1217,10 +1217,10 @@ pub fn album_card(a: &Album) -> Card {
     Card {
         title: a.title.clone(),
         subtitle: a.artists.clone(),
-        year: match (year.is_empty(), kind) {
-            (_, "Альбом") => year,
-            (true, k) => k.to_string(),
-            (false, k) => format!("{year} · {k}"),
+        year: match (year.is_empty(), kind == album_kind_word("")) {
+            (_, true) => year,
+            (true, _) => kind.to_string(),
+            (false, _) => format!("{year} · {kind}"),
         },
         likes: None,
         covers: a.cover.iter().cloned().collect(),
@@ -1291,11 +1291,11 @@ pub(super) fn release_card(v: Json) -> Option<Card> {
 
 pub fn album_kind_word(kind: &str) -> &'static str {
     match kind {
-        "single" => "Сингл",
-        "compilation" => "Сборник",
-        "podcast" => "Подкаст",
-        "audiobook" => "Аудиокнига",
-        _ => "Альбом",
+        "single" => tr!("Сингл"),
+        "compilation" => tr!("Сборник"),
+        "podcast" => tr!("Подкаст"),
+        "audiobook" => tr!("Аудиокнига"),
+        _ => tr!("Альбом"),
     }
 }
 
@@ -1312,14 +1312,14 @@ pub(super) fn parse_pin(v: Json) -> Option<Pin> {
         },
         "playlist_item" => Pin {
             title: str_of(d, "title"),
-            subtitle: "Плейлист".into(),
+            subtitle: tr!("Плейлист").into(),
             cover: cover("/cover/uri"),
             round: false,
             target: target::playlist(s(d.get("uid"))?, s(d.get("kind"))?),
         },
         "artist_item" => Pin {
             title: str_of(d, "name"),
-            subtitle: "Артист".into(),
+            subtitle: tr!("Артист").into(),
             cover: cover("/cover/uri"),
             round: true,
             target: target::artist(s(d.get("id"))?),

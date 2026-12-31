@@ -373,7 +373,7 @@ impl St {
                     return;
                 }
                 (e.data, e.is_preview) = (None, false);
-                e.error = format!("Не удалось загрузить: {}", api::for_screen(&err));
+                e.error = tr!("Не удалось загрузить: {why}", why = api::for_screen(&err));
             }
         }
         if is_top {
@@ -598,7 +598,7 @@ impl St {
             Key::Album(id) => (ListKind::Album, id.clone(), title),
             Key::Playlist(u, k) => (ListKind::Playlist, format!("{u}:{k}"), title),
             Key::Artist(id) | Key::ArtistTracks(id) => (ListKind::Artist, id.clone(), title),
-            Key::Likes => (ListKind::Likes, "likes".into(), "Мне нравится".into()),
+            Key::Likes => (ListKind::Likes, "likes".into(), tr!("Мне нравится").into()),
             _ => (ListKind::Tracks, String::new(), title),
         }
     }

@@ -29,13 +29,13 @@ pub fn load_devices() {
                             let empty = list.is_empty();
                             s.set_devices(&ui, list);
                             now.set_devices_hint(
-                                if empty { "Другие устройства не найдены. Откройте Яндекс Музыку на другом устройстве с тем же аккаунтом" } else { "" }.into(),
+                                if empty { tr!("Другие устройства не найдены. Откройте Яндекс Музыку на другом устройстве с тем же аккаунтом") } else { "" }.into(),
                             );
                         }
                         Err(e) => {
                             log(format!("устройства ynison: {e}"));
                             s.set_devices(&ui, Vec::new());
-                            now.set_devices_hint(format!("Не удалось загрузить устройства: {}", api::for_screen(&e)).into());
+                            now.set_devices_hint(tr!("Не удалось загрузить устройства: {why}", why = api::for_screen(&e)).into());
                         }
                     }
                 });

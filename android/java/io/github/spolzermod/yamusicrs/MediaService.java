@@ -27,6 +27,13 @@ public class MediaService extends Service {
 
     static native void action(int code);
 
+    private static native String translate(String text);
+
+    /** Надпись на языке приложения. Словарь один на всех и лежит в Rust, без него она остаётся русской. */
+    static String tr(String text) {
+        return ready ? translate(text) : text;
+    }
+
     static native void seek(long ms);
 
     static native void volume(int level, int max);

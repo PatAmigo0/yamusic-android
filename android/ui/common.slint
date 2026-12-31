@@ -88,7 +88,7 @@ export struct DeviceRow {
 export global Now {
     in property <bool> has-track;
     in property <string> track-id;
-    in property <string> source: "Моя волна";
+    in property <string> source: @tr("Моя волна");
     in property <string> title;
     in property <string> version;
     in property <string> artists;
@@ -355,7 +355,7 @@ component Choice inherits Rectangle {
     background: root.checked ? T.c.second : transparent;
     animate background { duration: T.quick; }
     accessible-role: button;
-    accessible-label: root.title + (root.checked ? ", выбрано" : "");
+    accessible-label: root.checked ? @tr("{}, выбрано", root.title) : root.title;
     accessible-action-default => { root.clicked(); }
     Press {
         border-radius: 20px;
@@ -374,7 +374,7 @@ component Choice inherits Rectangle {
             font-size: 16px;
             font-weight: 500;
         }
-        Text {
+        if root.text != "": Text {
             text: root.text;
             color: (root.checked ? T.c.on-second : T.fg).with-alpha(0.65);
             font-size: 14px;
@@ -393,7 +393,7 @@ component Choice inherits Rectangle {
     }
 }
 
-struct ChoiceText {
+export struct ChoiceText {
     title: string,
     text: string,
 }
@@ -420,10 +420,10 @@ export component QualityList inherits ChoiceList {
     picked: Now.quality;
     pick(i) => { Now.set-quality(i); }
     choices: [
-        { title: "Автоматическое", text: "Звук автоматически подстраивается под текущее качество вашей сети" },
-        { title: "Превосходное", text: "Музыка в lossless и других высококачественных форматах, для безлимитного интернета и хорошей акустики" },
-        { title: "Оптимальное", text: "Сбалансированный звук для большинства устройств, со средним расходом трафика" },
-        { title: "Экономичное", text: "Для медленного интернета, с минимальным расходом трафика" }
+        { title: @tr("Автоматическое"), text: @tr("Звук автоматически подстраивается под текущее качество вашей сети") },
+        { title: @tr("Превосходное"), text: @tr("Музыка в lossless и других высококачественных форматах, для безлимитного интернета и хорошей акустики") },
+        { title: @tr("Оптимальное"), text: @tr("Сбалансированный звук для большинства устройств, со средним расходом трафика") },
+        { title: @tr("Экономичное"), text: @tr("Для медленного интернета, с минимальным расходом трафика") }
     ];
 }
 

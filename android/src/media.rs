@@ -3,8 +3,9 @@
 use yamusic_core::api::Track;
 use yamusic_core::config::log;
 use yamusic_core::data::images;
+use yamusic_core::lang;
 use yamusic_core::player::{Cmd, Player};
-use jni::objects::{GlobalRef, JClass, JObject, JValue};
+use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
 use jni::sys::{jint, jlong};
 use jni::{JNIEnv, NativeMethod};
 use std::ffi::c_void;
@@ -20,6 +21,9 @@ static WAKE: OnceLock<Sender<()>> = OnceLock::new();
 static CLASS: OnceLock<GlobalRef> = OnceLock::new();
 /// Появилась сеть: обложку, которая не скачалась, можно просить снова.
 static ONLINE: AtomicBool = AtomicBool::new(false);
+
+/// Сменился язык: шторку надо показать заново, хотя трек тот же.
+static IS_RELABELED: AtomicBool = AtomicBool::new(false);
 
 /// Что сейчас показано в шторке.
 struct Shown {
@@ -41,6 +45,12 @@ impl Shown {
             self.position
         }
     }
+}
+
+/// Сменился язык: у шторки другие надписи на кнопках.
+pub fn relabel() {
+    IS_RELABELED.store(true, Ordering::Relaxed);
+    changed();
 }
 
 /// Плеер что-то поменял.
@@ -118,7 +128,7 @@ pub fn start(player: Player) {
             if let Some(url) = url.filter(|_| cover.is_none()) {
                 covers.fetch(url);
             }
-            if same && cover.is_none() {
+            if same && cover.is_none() && !IS_RELABELED.swap(false, Ordering::Relaxed) {
                 continue;
             }
             let state = PlayerState { duration: s.duration, position: s.position, playing, buffering, liked };
@@ -188,6 +198,7 @@ fn register() -> bool {
         env.register_native_methods(
             &class,
             &[
+                NativeMethod { name: "translate".into(), sig: "(Ljava/lang/String;)Ljava/lang/String;".into(), fn_ptr: on_translate as *mut c_void },
                 NativeMethod { name: "action".into(), sig: "(I)V".into(), fn_ptr: on_action as *mut c_void },
                 NativeMethod { name: "seek".into(), sig: "(J)V".into(), fn_ptr: on_seek as *mut c_void },
                 NativeMethod { name: "volume".into(), sig: "(II)V".into(), fn_ptr: on_volume as *mut c_void },
@@ -312,6 +323,12 @@ extern "system" fn on_action(_env: JNIEnv, _class: JClass, code: jint) {
         }
         _ => {}
     }
+}
+
+/// Надпись для шторки на языке приложения.
+extern "system" fn on_translate<'a>(mut env: JNIEnv<'a>, _class: JClass<'a>, text: JString<'a>) -> JString<'a> {
+    let translated = env.get_string(&text).ok().and_then(|text| env.new_string(lang::saved(&String::from(text))).ok());
+    translated.unwrap_or(text)
 }
 
 extern "system" fn on_seek(_env: JNIEnv, _class: JClass, ms: jlong) {

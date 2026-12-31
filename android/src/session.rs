@@ -50,7 +50,7 @@ pub(super) static PLUS_WARNED: AtomicBool = AtomicBool::new(false);
 /// Предупредить один раз за сессию, если нет подписки Яндекс Плюс.
 pub(crate) fn warn_no_plus(s: &yamusic_core::player::Shared) {
     if s.status == Status::Ready && !s.has_plus && !PLUS_WARNED.swap(true, Ordering::Relaxed) {
-        toast("Нет активной подписки Яндекс Плюс — сервер отдаёт рекламу вместо треков");
+        toast(tr!("Нет активной подписки Яндекс Плюс — сервер отдаёт рекламу вместо треков"));
     }
 }
 
@@ -116,7 +116,7 @@ pub(super) fn start_login(ui: &App, player: Player) {
     ui.set_logged_in(false);
     ui.set_login_failed(false);
     ui.set_login_code("".into());
-    ui.set_login_hint("Получаем код…".into());
+    ui.set_login_hint(tr!("Получаем код…").into());
     let weak = ui.as_weak();
     std::thread::spawn(move || {
         let set = |code: String, hint: String| {
@@ -133,10 +133,10 @@ pub(super) fn start_login(ui: &App, player: Player) {
             Ok(c) => c,
             Err(e) => {
                 log(format!("код для входа: {e}"));
-                return set(String::new(), format!("Не удалось получить код: {}", api::for_screen(&e)));
+                return set(String::new(), tr!("Не удалось получить код: {why}", why = api::for_screen(&e)));
             }
         };
-        set(code.user_code.clone(), "Откройте ya.ru/device и введите этот код. Можно на этом же телефоне.".into());
+        set(code.user_code.clone(), tr!("Откройте ya.ru/device и введите этот код. Можно на этом же телефоне.").into());
         let mut interval = code.interval;
         let deadline = std::time::Instant::now() + Duration::from_secs(code.expires_in);
         while std::time::Instant::now() < deadline {
@@ -171,6 +171,6 @@ pub(super) fn start_login(ui: &App, player: Player) {
                 }
             }
         }
-        set(String::new(), "Код истёк. Получите новый.".into());
+        set(String::new(), tr!("Код истёк. Получите новый.").into());
     });
 }

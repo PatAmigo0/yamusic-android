@@ -19,15 +19,15 @@ pub fn start(api: Arc<Api>, folder: &Path, naming: Naming, tracks: Vec<Track>) {
         return;
     }
     if !sys::storage_permission() {
-        toast("Разрешите доступ к файлам и нажмите ещё раз");
+        toast(tr!("Разрешите доступ к файлам и нажмите ещё раз"));
         return;
     }
     let Some(music) = sys::music_dir() else {
-        toast("Не нашлась папка «Музыка»");
+        toast(tr!("Не нашлась папка «Музыка»"));
         return;
     };
     if BUSY.swap(true, Ordering::SeqCst) {
-        toast("Скачивание уже идёт");
+        toast(tr!("Скачивание уже идёт"));
         return;
     }
     let dir = music.join("Яндекс Музыка").join(folder);
@@ -35,7 +35,7 @@ pub fn start(api: Arc<Api>, folder: &Path, naming: Naming, tracks: Vec<Track>) {
     // Lossless качаем, когда в настройках выбрано «Превосходное».
     let flac = api::QUALITY.load(Ordering::Relaxed) == 0;
     let total = tracks.len();
-    toast(if total == 1 { "Скачиваем трек".into() } else { format!("Скачиваем {}", crate::pages::tracks_word(total as u64)) });
+    toast(if total == 1 { tr!("Скачиваем трек").into() } else { tr!("Скачиваем {tracks}", tracks = yamusic_core::fmt::tracks_word(total as u64)) });
     std::thread::spawn(move || {
         // Папка своя и в кэше: в двух альбомах бывают файлы с одним именем.
         let tmp = sys::cache_base().join("downloads").join(&folder);
@@ -63,10 +63,10 @@ pub fn start(api: Arc<Api>, folder: &Path, naming: Naming, tracks: Vec<Track>) {
         }
         BUSY.store(false, Ordering::SeqCst);
         toast(match (total, failed) {
-            (1, 0) => "Трек сохранён в «Музыку»".into(),
-            (1, _) => "Не удалось скачать трек".into(),
-            (_, 0) => format!("Скачано {ok} из {total}"),
-            _ => format!("Скачано {ok} из {total}, не удалось {failed}"),
+            (1, 0) => tr!("Трек сохранён в «Музыку»").into(),
+            (1, _) => tr!("Не удалось скачать трек").into(),
+            (_, 0) => tr!("Скачано {ok} из {total}", ok, total),
+            _ => tr!("Скачано {ok} из {total}, не удалось {failed}", ok, total, failed),
         });
     });
 }

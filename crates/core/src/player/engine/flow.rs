@@ -93,7 +93,7 @@ impl Engine {
         if !b.tracks.iter().any(|t| crate::api::allow_explicit() || !t.explicit) {
             // Играть из пачки нечего. Просить следующую сразу значит долбить сервер.
             if self.wave.retry.tries() == 0 && !b.tracks.is_empty() {
-                self.error("В этой волне только треки 18+. Их можно включить в меню профиля");
+                self.error(tr!("В этой волне только треки 18+. Их можно включить в меню профиля"));
             }
             self.wave.retry_replaces |= replace;
             let awaited = !self.paused;
@@ -212,7 +212,7 @@ impl Engine {
         if let Some(pos) = self.held_pos.filter(|_| self.loaded && self.audio.is_none()) {
             if !self.restore_at(pos) {
                 self.paused = true;
-                self.error(NO_OUTPUT);
+                self.error(crate::lang::tr(NO_OUTPUT));
                 return;
             }
         }

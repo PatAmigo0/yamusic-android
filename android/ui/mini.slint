@@ -112,7 +112,7 @@ export component MiniPlayer inherits Rectangle {
         x: parent.width - 104px;
         width: 44px;
         height: 44px;
-        label: Now.liked ? "Убрать из «Мне нравится»" : "Нравится";
+        label: Now.liked ? @tr("Убрать из «Мне нравится»") : @tr("Нравится");
         icon: Now.liked ? Icons.liked : Icons.like;
         fill: transparent;
         ink: Now.liked ? root.button : root.ink;
@@ -122,7 +122,7 @@ export component MiniPlayer inherits Rectangle {
         x: parent.width - 54px;
         width: 44px;
         height: 44px;
-        label: Now.on ? "Пауза" : "Слушать";
+        label: Now.on ? @tr("Пауза") : @tr("Слушать");
         icon: Now.on ? Icons.pause : Icons.play;
         on: Now.on;
         fill: root.button;

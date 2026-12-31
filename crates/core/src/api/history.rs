@@ -4,7 +4,7 @@ use super::json::{Json, Reply};
 use super::target;
 use super::types::{hex_color, parse_album, parse_artist, parse_playlist, parse_track, str_of, Res, Track};
 use super::Api;
-use crate::fmt::MONTHS;
+use crate::fmt;
 use chrono::{Datelike, NaiveDate};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
@@ -131,8 +131,8 @@ fn group<'a>(it: &Item<'a>, models: &Models<'a>) -> Group {
             let w = fm.get("wave").unwrap_or(Json::NULL);
             g.kind = Kind::Wave;
             g.target = format!("station:{}", c.pointer("/data/itemId/seeds/0").and_then(|s| s.as_str()).unwrap_or(crate::api::WAVE));
-            g.title = Some(str_of(w, "title")).filter(|t| !t.is_empty()).unwrap_or_else(|| "Моя волна".into());
-            g.subtitle = Some(str_of(w, "header")).filter(|t| !t.is_empty()).unwrap_or_else(|| "Моя волна".into());
+            g.title = Some(str_of(w, "title")).filter(|t| !t.is_empty()).unwrap_or_else(|| tr!("Моя волна").into());
+            g.subtitle = Some(str_of(w, "header")).filter(|t| !t.is_empty()).unwrap_or_else(|| tr!("Моя волна").into());
             g.cover = fm.get("simpleWaveForegroundImageUrl").and_then(|u| u.as_str()).map(String::from);
             g.bg = hex_color(fm.get("simpleWaveBackgroundColor"));
         }
@@ -170,14 +170,11 @@ fn group<'a>(it: &Item<'a>, models: &Models<'a>) -> Group {
 /// Вкладка и заголовок дня: «Вчера» и «Вчера, 20 ноября», дальше просто «16 ноября».
 pub fn day_titles(date: &str, today: NaiveDate) -> (String, String) {
     let Ok(d) = NaiveDate::parse_from_str(date, "%Y-%m-%d") else { return (date.into(), date.into()) };
-    let mut full = format!("{} {}", d.day(), MONTHS[d.month0() as usize]);
-    if d.year() != today.year() {
-        full = format!("{full} {}", d.year());
-    }
+    let full = fmt::day_and_month(d.day(), d.month(), (d.year() != today.year()).then_some(d.year()));
     let near = match (today - d).num_days() {
-        0 => "Сегодня",
-        1 => "Вчера",
-        2 => "Позавчера",
+        0 => tr!("Сегодня"),
+        1 => tr!("Вчера"),
+        2 => tr!("Позавчера"),
         _ => return (full.clone(), full),
     };
     (near.into(), format!("{near}, {full}"))

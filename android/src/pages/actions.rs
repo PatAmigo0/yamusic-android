@@ -64,7 +64,7 @@ pub(super) fn menu_action(n: i32) {
     let Some((t, player, api)) = with(|s| s.menu_track.clone().map(|t| (t, s.player.clone(), s.api.clone()))).flatten() else { return };
     match n {
         0 => {
-            player.send(Cmd::Wave(Source::Seed { station: format!("track:{}", t.id), header: "Моя волна по треку".into(), title: t.title.clone() }));
+            player.send(Cmd::Wave(Source::Seed { station: format!("track:{}", t.id), header: tr_later!("Моя волна по треку").into(), title: t.title.clone() }));
             player.send(Cmd::Resume);
         }
         1 => player.send(Cmd::LikeTrack(t, None)),
@@ -118,7 +118,7 @@ pub fn about(t: &Track) {
     pages.set_about_artists(t.artists.clone().into());
     pages.set_about_roles(ModelRc::default());
     pages.set_about_names(ModelRc::default());
-    pages.set_about_status("Загрузка…".into());
+    pages.set_about_status(tr!("Загрузка…").into());
     pages.set_about_open(true);
     let id = t.id.clone();
     ABOUT.with(|a| a.replace(id.clone()));
@@ -131,7 +131,7 @@ pub fn about(t: &Track) {
             let Some(ui) = crate::UI.get().and_then(|w| w.upgrade()) else { return };
             let pages = ui.global::<Pages>();
             match res {
-                Ok(credits) if credits.is_empty() => pages.set_about_status("Нет данных об участниках записи".into()),
+                Ok(credits) if credits.is_empty() => pages.set_about_status(tr!("Нет данных об участниках записи").into()),
                 Ok(credits) => {
                     let (roles, names): (Vec<SharedString>, Vec<SharedString>) = credits.into_iter().map(|(r, n)| (r.into(), n.into())).unzip();
                     pages.set_about_roles(ModelRc::new(VecModel::from(roles)));
@@ -139,7 +139,7 @@ pub fn about(t: &Track) {
                 }
                 Err(e) => {
                     log(format!("о треке: {e}"));
-                    pages.set_about_status(format!("Не удалось загрузить: {}", api::for_screen(&e)).into());
+                    pages.set_about_status(tr!("Не удалось загрузить: {why}", why = api::for_screen(&e)).into());
                 }
             }
         });
@@ -210,7 +210,7 @@ pub(super) fn action(b: usize, n: i32) {
         match (n, &d.entity) {
             // «Моя волна по исполнителю» и «Слушать» у исполнителя.
             (_, Entity::Album(id)) if block.kind == WAVE => {
-                s.player.send(Cmd::Wave(Source::Seed { station: format!("album:{id}"), header: "Моя волна по альбому".into(), title: d.title.clone() }));
+                s.player.send(Cmd::Wave(Source::Seed { station: format!("album:{id}"), header: tr_later!("Моя волна по альбому").into(), title: d.title.clone() }));
                 s.player.send(Cmd::Resume);
             }
             (4, _) => {
@@ -253,7 +253,7 @@ pub(super) fn action(b: usize, n: i32) {
                     if let Some(top) = s.stack.last_mut() {
                         top.pending_action = Some((b, n));
                     }
-                    return crate::toast("Загружаем треки…");
+                    return crate::toast(tr!("Загружаем треки…"));
                 }
                 let tracks = d.tracks().to_vec();
                 let (kind, id, title) = s.list_source();
@@ -262,7 +262,7 @@ pub(super) fn action(b: usize, n: i32) {
             }
             (_, Entity::Artist(id)) if block.kind == WAVE || n == 2 => {
                 let name = d.title.clone();
-                s.player.send(Cmd::Wave(Source::Seed { station: format!("artist:{id}"), header: "Моя волна по исполнителю".into(), title: name }));
+                s.player.send(Cmd::Wave(Source::Seed { station: format!("artist:{id}"), header: tr_later!("Моя волна по исполнителю").into(), title: name }));
                 s.player.send(Cmd::Resume);
             }
             (0 | 3, Entity::Artist(id)) => {
@@ -296,7 +296,7 @@ pub(super) fn action(b: usize, n: i32) {
                     if let Some(top) = s.stack.last_mut() {
                         top.pending_action = Some((b, n));
                     }
-                    return crate::toast("Загружаем треки…");
+                    return crate::toast(tr!("Загружаем треки…"));
                 }
                 let tracks: Vec<Track> = d.tracks().to_vec();
                 let (kind, id, title) = s.list_source();
@@ -322,7 +322,7 @@ pub(super) fn action(b: usize, n: i32) {
                     session.post(move || {
                         let back = with(|s| s.likes.finish(&page, number, liked, accepted).inspect(|&saved| s.show_like(&page, b, saved))).flatten();
                         if back.is_some() {
-                            crate::toast("Отметка не сохранилась");
+                            crate::toast(tr!("Отметка не сохранилась"));
                         }
                     });
                 });
@@ -332,7 +332,7 @@ pub(super) fn action(b: usize, n: i32) {
                     if let Some(top) = s.stack.last_mut() {
                         top.pending_action = Some((b, n));
                     }
-                    return crate::toast("Загружаем треки…");
+                    return crate::toast(tr!("Загружаем треки…"));
                 }
                 let tracks: Vec<Track> = d.tracks().to_vec();
                 let artist = matches!(d.entity, Entity::Album(_)).then(|| d.head.first().map(|h| h.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default());

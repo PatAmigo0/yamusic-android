@@ -219,7 +219,7 @@ export component Player inherits Rectangle {
                 IconButton {
                     x: parent.width - 52px;
                     y: 4px;
-                    label: "Текст на весь экран";
+                    label: @tr("Текст на весь экран");
                     icon: Icons.fullscreen;
                     tint: #ffffffb3;
                     clicked => { root.lyrics-full = true; }
@@ -307,7 +307,7 @@ export component Player inherits Rectangle {
                 IconButton {
                     x: controls.width - 99.8px - 12px;
                     y: 26.3px;
-                    label: "Поделиться";
+                    label: @tr("Поделиться");
                     icon: Icons.share;
                     tint: #ffffffe6;
                     clicked => { Now.share(); }
@@ -315,7 +315,7 @@ export component Player inherits Rectangle {
                 IconButton {
                     x: controls.width - 51.8px - 12px;
                     y: 26.3px;
-                    label: "Ещё";
+                    label: @tr("Ещё");
                     icon: Icons.more;
                     tint: #ffffffe6;
                     clicked => { root.open-menu(); }
@@ -337,7 +337,7 @@ export component Player inherits Rectangle {
                 Text {
                     x: root.side;
                     y: 120px;
-                    text: seek-bar.blocked-touch ? "Трек загружается…" : Now.loading && !Now.can-seek ? "Загрузка…" : Now.position-text;
+                    text: seek-bar.blocked-touch ? @tr("Трек загружается…") : Now.loading && !Now.can-seek ? @tr("Загрузка…") : Now.position-text;
                     color: Now.loading && !Now.can-seek ? root.tint : #ffffffcc;
                     font-size: 14px;
                 }
@@ -360,7 +360,7 @@ export component Player inherits Rectangle {
                     property <length> skip: (self.width - 2 * 48px - 4 * self.spacing) * 0.29;
                     FillButton {
                         y: 12px;
-                        label: "Не нравится";
+                        label: @tr("Не нравится");
                         icon: Icons.dislike;
                         fill: transparent;
                         ink: #ffffffcc;
@@ -370,7 +370,7 @@ export component Player inherits Rectangle {
                         width: buttons.skip + (self.pressed ? buttons.grow : play.pressed ? -buttons.grow / 2 : 0px);
                         animate width { duration: 200ms; easing: ease-out; }
                         height: 72px;
-                        label: "Предыдущий трек";
+                        label: @tr("Предыдущий трек");
                         fill: root.soft;
                         ink: #fff;
                         round: 24px;
@@ -384,7 +384,7 @@ export component Player inherits Rectangle {
                         horizontal-stretch: 1;
                         width: buttons.width - 2 * 48px - 4 * buttons.spacing - prev.width - next.width;
                         height: 72px;
-                        label: Now.on ? "Пауза" : "Слушать";
+                        label: Now.on ? @tr("Пауза") : @tr("Слушать");
                         icon: Now.on ? Icons.pause : Icons.play;
                         icon-size: 34px;
                         round: Now.on ? 24px : 36px;
@@ -406,7 +406,7 @@ export component Player inherits Rectangle {
                         width: buttons.skip + (self.pressed ? buttons.grow : play.pressed ? -buttons.grow / 2 : 0px);
                         animate width { duration: 200ms; easing: ease-out; }
                         height: 72px;
-                        label: "Следующий трек";
+                        label: @tr("Следующий трек");
                         fill: root.soft;
                         ink: #fff;
                         round: 24px;
@@ -419,7 +419,7 @@ export component Player inherits Rectangle {
                     }
                     FillButton {
                         y: 12px;
-                        label: Now.liked ? "Убрать из «Мне нравится»" : "Нравится";
+                        label: Now.liked ? @tr("Убрать из «Мне нравится»") : @tr("Нравится");
                         icon: Now.liked ? Icons.liked : Icons.like;
                         on: Now.liked;
                         fill: Now.liked ? root.tint : transparent;
@@ -438,7 +438,7 @@ export component Player inherits Rectangle {
                     FillButton {
                         width: (parent.width - 8px) / 3;
                         height: 52px;
-                        label: Now.repeat == 2 ? "Повтор трека" : Now.repeat == 1 ? "Повтор списка" : "Без повтора";
+                        label: Now.repeat == 2 ? @tr("Повтор трека") : Now.repeat == 1 ? @tr("Повтор списка") : @tr("Без повтора");
                         icon: Now.repeat == 2 ? Icons.repeat-one : Icons.repeat;
                         round: Now.repeat != 0 ? 26px : 14px;
                         fill: Now.repeat != 0 ? root.tint : root.soft;
@@ -449,7 +449,7 @@ export component Player inherits Rectangle {
                         property <bool> shown: Now.has-lyrics && Now.lyrics-mode;
                         width: (parent.width - 8px) / 3;
                         height: 52px;
-                        label: "Текст песни";
+                        label: @tr("Текст песни");
                         icon: Icons.lyrics;
                         icon-size: 28px;
                         round: self.shown ? 26px : 14px;
@@ -464,7 +464,7 @@ export component Player inherits Rectangle {
                     FillButton {
                         width: (parent.width - 8px) / 3;
                         height: 52px;
-                        label: "Вперемешку";
+                        label: @tr("Вперемешку");
                         icon: Now.shuffle ? Icons.shuffle-on : Icons.shuffle;
                         round: Now.shuffle ? 26px : 14px;
                         fill: Now.shuffle ? root.tint : root.soft;
@@ -486,7 +486,7 @@ export component Player inherits Rectangle {
                 Text {
                     y: 10px;
                     width: parent.width;
-                    text: "Моя волна по треку";
+                    text: @tr("Моя волна по треку");
                     color: #ffffffcc;
                     font-size: 15px;
                     font-weight: 500;
@@ -611,7 +611,7 @@ export component Player inherits Rectangle {
                 height: 29.3px;
                 spacing: 6px;
                 Text {
-                    text: "Похожие треки";
+                    text: @tr("Похожие треки");
                     color: #fff;
                     font-family: "YS Music Headline";
                     font-weight: 700;
@@ -646,7 +646,7 @@ export component Player inherits Rectangle {
                 height: 29.3px;
                 spacing: 6px;
                 Text {
-                    text: "Добавить в плейлист";
+                    text: @tr("Добавить в плейлист");
                     color: #fff;
                     font-family: "YS Music Headline";
                     font-weight: 700;
@@ -694,7 +694,7 @@ export component Player inherits Rectangle {
                 IconButton {
                     x: body.width - 63.6px;
                     y: 16px;
-                    label: "Добавить в плейлист";
+                    label: @tr("Добавить в плейлист");
                     icon: Icons.add;
                     tint: #ffffffe6;
                     clicked => { Now.add-to-playlist(i); }
@@ -706,7 +706,7 @@ export component Player inherits Rectangle {
                 y: root.buttons-y;
                 width: 78px;
                 height: 52px;
-                label: "Таймер сна";
+                label: @tr("Таймер сна");
                 icon: Icons.timer;
                 round: Now.timer-on ? 26px : 14px;
                 fill: Now.timer-on ? root.tint : root.soft;
@@ -718,7 +718,7 @@ export component Player inherits Rectangle {
                 y: root.buttons-y;
                 width: 78px;
                 height: 52px;
-                label: "Качество звука";
+                label: @tr("Качество звука");
                 icon: Icons.sound;
                 round: 14px;
                 fill: root.soft;
@@ -902,7 +902,7 @@ export component Player inherits Rectangle {
     IconButton {
         x: 0;
         y: root.header-y;
-        label: "Свернуть";
+        label: @tr("Свернуть");
         icon: Icons.chevron-down;
         tint: #ffffffe6;
         clicked => {
@@ -952,7 +952,7 @@ export component Player inherits Rectangle {
     IconButton {
         x: root.width - 47.8px;
         y: root.header-y;
-        label: "Очередь";
+        label: @tr("Очередь");
         icon: Icons.queue;
         tint: #ffffffe6;
         clicked => { root.queue-open = !root.queue-open; }

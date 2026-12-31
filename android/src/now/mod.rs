@@ -20,9 +20,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use yamusic_core::api::{self, Api, Playlist, SyncLine, Track};
 use yamusic_core::config::{log, Config};
+use yamusic_core::fmt;
 
 use state::*;
-use text::*;
 
 pub use account::{add_to_playlist, playlist, reload_playlists, set_uid, uid};
 pub use artists::{artist_disliked, artist_id, artist_liked, toggle_artist, toggle_artist_dislike, toggle_artist_like};

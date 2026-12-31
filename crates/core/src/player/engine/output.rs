@@ -102,11 +102,11 @@ fn open_server_output(host: &rodio::cpal::Host) -> Option<Output> {
 
 /// Что сказать, когда звуковой выход не открылся.
 #[cfg(windows)]
-pub(super) const NO_OUTPUT: &str = "Не найдено аудиоустройство";
+pub(super) const NO_OUTPUT: &str = tr_later!("Не найдено аудиоустройство");
 #[cfg(target_os = "linux")]
-pub(super) const NO_OUTPUT: &str = "Не открылся ни один звуковой выход. Для PipeWire нужен pipewire-alsa";
+pub(super) const NO_OUTPUT: &str = tr_later!("Не открылся ни один звуковой выход. Для PipeWire нужен pipewire-alsa");
 #[cfg(not(any(windows, target_os = "linux")))]
-pub(super) const NO_OUTPUT: &str = "Не найдено аудиоустройство";
+pub(super) const NO_OUTPUT: &str = tr_later!("Не найдено аудиоустройство");
 
 /// Сколько позиция может стоять на месте у играющего скачанного трека.
 const STALL_LIMIT: Duration = Duration::from_secs(3);

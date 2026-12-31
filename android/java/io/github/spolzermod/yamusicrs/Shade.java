@@ -17,6 +17,7 @@ import android.os.SystemClock;
 final class Shade {
     static final int ID = 1;
     private static final String CHANNEL = "playback";
+    private static String channelName;
 
     /** Что показать. */
     static final class Track {
@@ -78,7 +79,7 @@ final class Shade {
         ensureChannel(app);
         return new Notification.Builder(app, CHANNEL)
                 .setSmallIcon(R.drawable.ic_star)
-                .setContentTitle("Яндекс Музыка")
+                .setContentTitle(MediaService.tr("Яндекс Музыка"))
                 .setContentIntent(openApp(app))
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setShowWhen(false)
@@ -93,10 +94,10 @@ final class Shade {
                         | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS
                         | PlaybackState.ACTION_SEEK_TO | PlaybackState.ACTION_STOP)
                 .setState(code, t.position, t.playing && !t.buffering ? 1f : 0f, SystemClock.elapsedRealtime())
-                .addCustomAction(new PlaybackState.CustomAction.Builder("dislike", "Не нравится",
+                .addCustomAction(new PlaybackState.CustomAction.Builder("dislike", MediaService.tr("Не нравится"),
                         R.drawable.ic_dislike).build())
                 .addCustomAction(new PlaybackState.CustomAction.Builder("like",
-                        t.liked ? "Убрать из «Мне нравится»" : "Нравится",
+                        t.liked ? MediaService.tr("Убрать из «Мне нравится»") : MediaService.tr("Нравится"),
                         t.liked ? R.drawable.ic_liked : R.drawable.ic_like).build())
                 .build();
     }
@@ -115,11 +116,11 @@ final class Shade {
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setShowWhen(false)
                 .setOngoing(t.playing)
-                .addAction(button(app, R.drawable.ic_prev, "Предыдущий", MediaService.PREV))
-                .addAction(t.playing ? button(app, R.drawable.ic_pause, "Пауза", MediaService.PAUSE)
-                        : button(app, R.drawable.ic_play, "Слушать", MediaService.PLAY))
-                .addAction(button(app, R.drawable.ic_next, "Следующий", MediaService.NEXT))
-                .addAction(button(app, t.liked ? R.drawable.ic_liked : R.drawable.ic_like, "Нравится", MediaService.LIKE))
+                .addAction(button(app, R.drawable.ic_prev, MediaService.tr("Предыдущий"), MediaService.PREV))
+                .addAction(t.playing ? button(app, R.drawable.ic_pause, MediaService.tr("Пауза"), MediaService.PAUSE)
+                        : button(app, R.drawable.ic_play, MediaService.tr("Слушать"), MediaService.PLAY))
+                .addAction(button(app, R.drawable.ic_next, MediaService.tr("Следующий"), MediaService.NEXT))
+                .addAction(button(app, t.liked ? R.drawable.ic_liked : R.drawable.ic_like, MediaService.tr("Нравится"), MediaService.LIKE))
                 .setStyle(new Notification.MediaStyle()
                         .setMediaSession(session.getSessionToken())
                         .setShowActionsInCompactView(0, 1, 2))
@@ -139,10 +140,13 @@ final class Shade {
 
     private static void ensureChannel(Context app) {
         NotificationManager nm = manager(app);
-        if (nm != null && nm.getNotificationChannel(CHANNEL) == null) {
-            NotificationChannel ch = new NotificationChannel(CHANNEL, "Плеер", NotificationManager.IMPORTANCE_LOW);
+        String name = MediaService.tr("Плеер");
+        // Повторное создание меняет каналу только имя: оно на языке приложения.
+        if (nm != null && !name.equals(channelName)) {
+            NotificationChannel ch = new NotificationChannel(CHANNEL, name, NotificationManager.IMPORTANCE_LOW);
             ch.setShowBadge(false);
             nm.createNotificationChannel(ch);
+            channelName = name;
         }
     }
 

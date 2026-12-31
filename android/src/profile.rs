@@ -2,12 +2,13 @@
 
 use crate::{covers, sys, App, Prof, T};
 use crate::session::Session;
-use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Image, Model, ModelRc, VecModel};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 use std::time::Duration;
+use yamusic_core::lang;
 use yamusic_core::api::{self, Api};
 use yamusic_core::audio::eq;
 use yamusic_core::config::{log, Config};
@@ -88,8 +89,7 @@ pub fn flush_config(timeout: Duration) {
 }
 
 /// Настройки из config.json в интерфейс и плеер, кнопки экранов настроек.
-pub fn bind(ui: &App, player: &Player) {
-    let c = Config::load();
+pub fn bind(ui: &App, player: &Player, c: &Config) {
     UI_CFG.with(|cfg| *cfg.borrow_mut() = c.clone());
     let p = ui.global::<Prof>();
     p.set_theme(match c.theme.as_str() {
@@ -106,14 +106,12 @@ pub fn bind(ui: &App, player: &Player) {
     p.set_wave_idle_pace(c.wave_idle_pace.into());
     p.set_cover_memory(c.cover_memory.into());
     p.set_whole_frames(c.whole_frames);
-    tune(&c);
+    tune(c);
     p.set_crossfade(c.crossfade_secs > 0);
     p.set_updates(c.check_updates);
     p.set_eq_on(c.eq_on);
     p.set_eq_preset(c.eq_preset.min(eq::PRESETS.len() - 1) as i32);
     p.set_eq_gains(gains_model(&c.eq_gains));
-    let names: Vec<SharedString> = eq::PRESETS.iter().map(|(n, _)| (*n).into()).collect();
-    p.set_eq_presets(ModelRc::from(Rc::new(VecModel::from(names))));
     p.set_version(env!("APP_VERSION").into());
     api::ALLOW_EXPLICIT.store(c.allow_explicit, Relaxed);
     api::ADD_TO_END.store(c.add_to_end, Relaxed);
@@ -215,7 +213,7 @@ pub fn bind(ui: &App, player: &Player) {
                 let back = LESS_AI.with(|e| e.borrow_mut().finish(&(), number, on, accepted));
                 let Some((ui, saved)) = weak.upgrade().zip(back) else { return };
                 show_less_ai(&ui, saved);
-                crate::toast("Настройка не сохранилась");
+                crate::toast(tr!("Настройка не сохранилась"));
             });
         });
     });
@@ -297,7 +295,6 @@ pub fn bind(ui: &App, player: &Player) {
             "support" => SUPPORT_CHAT.into(),
             "account" => "https://id.yandex.ru/personal".into(),
             "help" => "https://yandex.ru/support/music-app-android/".into(),
-            "donate" => "https://pay.cloudtips.ru/p/befb620d".into(),
             "terms" => "https://yandex.ru/legal/music_mobile_agreement/".into(),
             "privacy" => "https://yandex.ru/legal/confidential/".into(),
             "recommendations" => "https://music.yandex.ru/legal/recommendations/ru/#music".into(),
@@ -309,6 +306,12 @@ pub fn bind(ui: &App, player: &Player) {
             sys::open_url(&url);
         }
     });
+}
+
+/// Названия пресетов эквалайзера: с языком меняются и они.
+pub fn show_eq_presets(ui: &App) {
+    let names = eq::PRESETS.iter().map(|(name, _)| lang::tr(name).into());
+    ui.global::<Prof>().set_eq_presets(ModelRc::new(VecModel::from_iter(names)));
 }
 
 /// «Тонкая настройка»: сколько памяти тратить и как рисовать.

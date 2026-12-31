@@ -8,7 +8,7 @@ impl State {
             .iter()
             .map(|(a, listeners)| ArtistCard {
                 name: a.name.clone().into(),
-                listeners: listeners.map(|n| format!("{} за месяц", group_digits(n))).unwrap_or_default().into(),
+                listeners: listeners.map(|n| tr!("{count} за месяц", count = fmt::group_digits(n))).unwrap_or_default().into(),
                 photo: Image::default(),
                 color: crate::look::under_white(a.color.unwrap_or([0x3a; 3])),
                 liked: self.liked_artists.contains(&a.id),
@@ -47,7 +47,7 @@ impl State {
         let Some(ui) = self.ui.upgrade() else { return };
         let rows: Vec<Row> = list
             .iter()
-            .map(|p| Row { title: p.title.clone().into(), subtitle: tracks_word(p.track_count).into(), cover: Image::default(), explicit: false })
+            .map(|p| Row { title: p.title.clone().into(), subtitle: fmt::tracks_word(p.track_count).into(), cover: Image::default(), explicit: false })
             .collect();
         let model = Rc::new(VecModel::from(rows));
         ui.global::<Now>().set_playlists(ModelRc::from(model.clone()));

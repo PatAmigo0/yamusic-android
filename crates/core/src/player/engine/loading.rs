@@ -351,7 +351,7 @@ impl Engine {
                 self.paused = true;
                 self.sh().format = format;
                 self.sh().loading = false;
-                self.error(NO_OUTPUT);
+                self.error(crate::lang::tr(NO_OUTPUT));
                 self.publish_status();
                 return;
             }
@@ -409,9 +409,9 @@ impl Engine {
         }
         if self.load_retry.tries() == 0 {
             if is_offline {
-                self.error("Нет сети. Музыка продолжится, когда она появится");
+                self.error(tr!("Нет сети. Музыка продолжится, когда она появится"));
             } else {
-                self.error(format!("Трек ждёт: {}", crate::api::for_screen(e)));
+                self.error(tr!("Трек ждёт: {why}", why = crate::api::for_screen(e)));
             }
         }
         self.stop_audio();
@@ -478,13 +478,13 @@ impl Engine {
             return;
         }
         if is_offline {
-            self.error("Сети всё нет. Музыка на паузе");
+            self.error(tr!("Сети всё нет. Музыка на паузе"));
             self.give_up();
             return;
         }
         self.errors_in_row += 1;
         let name = self.q.current.as_ref().map(|t| t.title.clone()).unwrap_or_default();
-        self.error(format!("«{name}» не загрузился: {}", crate::api::for_screen(&e)));
+        self.error(tr!("«{name}» не загрузился: {why}", name, why = crate::api::for_screen(&e)));
         self.wave.listen = None;
         if self.errors_in_row < 5 {
             self.q.current = None;

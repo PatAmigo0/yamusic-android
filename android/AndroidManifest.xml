@@ -15,7 +15,7 @@
 
     <!-- Окно рисуем сами: без hardwareAccelerated="false" система заранее поднимает рядом свой Vulkan. -->
     <application
-        android:label="Яндекс Музыка RS"
+        android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:hasCode="true"

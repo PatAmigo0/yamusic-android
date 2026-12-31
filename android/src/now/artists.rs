@@ -66,7 +66,7 @@ fn mark(id: &str, dislike: bool) {
 fn finish(id: &String, number: u64, sent: Marks, accepted: bool) {
     let back = with(|s| s.artist_edits.finish(id, number, sent, accepted).inspect(|&saved| s.set_marks(id, saved))).flatten();
     if back.is_some() {
-        crate::toast("Отметка не сохранилась");
+        crate::toast(tr!("Отметка не сохранилась"));
         crate::pages::marks_changed();
     }
 }

@@ -343,7 +343,7 @@ impl Api {
             .ok()
             .and_then(|v| v.as_array()?.first().map(|p| str_of(p, "title")))
             .filter(|t| !t.is_empty());
-        title.or_else(|| (kind == "3").then(|| "Мне нравится".into()))
+        title.or_else(|| (kind == "3").then(|| tr!("Мне нравится").into()))
     }
 
     /// Какие из плейлистов `kinds` уже содержат трек: так оригинал ставит галочки в меню.
