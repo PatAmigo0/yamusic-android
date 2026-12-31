@@ -36,14 +36,71 @@ const SPEED_EASE: f32 = 0.7;
 /// Дальше от центра, в долях высоты экрана, пятно не заходит: `REACH` в `wave.frag`.
 const REACH: f32 = 0.36;
 
+/// Что волна помнит, пока её нет: видеопамять Android забирает при каждом сворачивании.
 pub struct Scene {
     /// Время шейдера. Пока волна стоит, стоит и оно: картинка неподвижна и не тратит процессор.
     pub time: Cell<f32>,
+    colors: RefCell<Colors>,
+    /// Волна уже проявлялась: после сворачивания она просто на месте.
+    has_appeared: Cell<bool>,
+    /// Волну сейчас есть чем рисовать. Пока нечем, цвета меняются без перехода: его не увидят.
+    is_live: Cell<bool>,
 }
 
 impl Default for Scene {
     fn default() -> Self {
-        Scene { time: random_start().into() }
+        Scene { time: random_start().into(), colors: Colors::new(Instant::now()).into(), has_appeared: false.into(), is_live: false.into() }
+    }
+}
+
+impl Scene {
+    /// Сменился трек: цвета переходят к новым, при `eases` плавно. Вернёт true, если надо перерисовать.
+    pub fn set_mood(&self, mood: Option<WaveMood>, eases: bool) -> bool {
+        self.colors.borrow_mut().go(mood, eases && self.is_live.get(), Instant::now())
+    }
+}
+
+/// Цвета волны и переход между ними.
+struct Colors {
+    mood: Option<WaveMood>,
+    from: Palette,
+    to: Palette,
+    mix: Tween,
+    /// Растёт с каждой сменой: по нему волна видит, что нарисована в прежних цветах.
+    version: u32,
+}
+
+impl Colors {
+    fn new(now: Instant) -> Self {
+        let palette = mood::palette(None);
+        Colors { mood: None, from: palette, to: palette, mix: Tween::new(1.0, now), version: 0 }
+    }
+
+    fn go(&mut self, mood: Option<WaveMood>, eases: bool, now: Instant) -> bool {
+        if mood == self.mood {
+            return false;
+        }
+        self.from = self.at(now);
+        self.to = mood::palette(mood);
+        self.mix = Tween::new(0.0, now);
+        self.mix.go(1.0, eased(TRANSITION_MS, eases), now);
+        self.mood = mood;
+        self.version = self.version.wrapping_add(1);
+        true
+    }
+
+    fn at(&self, now: Instant) -> Palette {
+        if self.mix.done(now) {
+            return self.to;
+        }
+        let k = self.mix.get(now);
+        let mut out = self.to;
+        for (o, (a, b)) in out.iter_mut().zip(self.from.iter().zip(self.to.iter())) {
+            for i in 0..3 {
+                o[i] = a[i] + (b[i] - a[i]) * k;
+            }
+        }
+        out
     }
 }
 
@@ -220,10 +277,8 @@ pub struct Wave {
     dirty: bool,
     alpha: Tween,
     blobs: Tween,
-    from: Palette,
-    to: Palette,
-    mix: Tween,
-    mood: Option<WaveMood>,
+    /// `Colors::version`, в которых нарисована текстура.
+    drawn_colors: u32,
     audio: AudioMeter,
     /// Прежний GL-контекст потерян без `RenderingTeardown`: удалять объекты в новом контексте нельзя.
     abandoned: bool,
@@ -314,7 +369,8 @@ impl Wave {
         gl.uniform_1_i32(blit_tex.as_ref(), 0);
         gl.use_program(native(saved_program).map(glow::NativeProgram));
         let now = Instant::now();
-        let palette = mood::palette(None);
+        let eases = eases && !scene.has_appeared.replace(true);
+        scene.is_live.set(true);
         let mut alpha = Tween::new(0.01, now);
         alpha.go(1.0, eased(220.0, eases), now);
         let mut blobs = Tween::new(0.01, now);
@@ -336,34 +392,21 @@ impl Wave {
             dirty: true,
             alpha,
             blobs,
-            from: palette,
-            to: palette,
-            mix: Tween::new(1.0, now),
-            mood: None,
+            drawn_colors: 0,
             audio: AudioMeter::default(),
             abandoned: false,
             layer: None,
         })
     }
 
-    /// Сменился трек: цвета переходят к новым, при `eases` плавно. Вернёт true, если надо перерисовать.
-    pub fn set_mood(&mut self, mood: Option<WaveMood>, eases: bool) -> bool {
-        if mood == self.mood {
-            return false;
-        }
-        let now = Instant::now();
-        self.from = self.palette(now);
-        self.to = mood::palette(mood);
-        self.mix = Tween::new(0.0, now);
-        self.mix.go(1.0, eased(TRANSITION_MS, eases), now);
-        self.mood = mood;
-        self.dirty = true;
-        true
+    fn is_dirty(&self) -> bool {
+        self.dirty || self.drawn_colors != self.scene.colors.borrow().version
     }
+
 
     /// Что изменится под интерфейсом в кадре. `moves`: пора сдвинуть пятно.
     fn changes(&self, place: (u32, u32, i32), moves: bool, scale: f32, animating: bool) -> Underlay {
-        if self.dirty || animating || self.place != place {
+        if self.is_dirty() || animating || self.place != place {
             return Underlay::Whole;
         }
         if !moves {
@@ -373,21 +416,7 @@ impl Wave {
     }
 
     fn animating(&self, now: Instant) -> bool {
-        !(self.mix.done(now) && self.alpha.done(now) && self.blobs.done(now))
-    }
-
-    fn palette(&self, now: Instant) -> Palette {
-        if self.mix.done(now) {
-            return self.to;
-        }
-        let k = self.mix.get(now);
-        let mut out = self.to;
-        for (o, (a, b)) in out.iter_mut().zip(self.from.iter().zip(self.to.iter())) {
-            for i in 0..3 {
-                o[i] = a[i] + (b[i] - a[i]) * k;
-            }
-        }
-        out
+        !(self.scene.colors.borrow().mix.done(now) && self.alpha.done(now) && self.blobs.done(now))
     }
 
     /// Нарисовать волну на частях окна `region`, как их берёт `glScissor`. Окно и сдвиг центра
@@ -408,6 +437,9 @@ impl Wave {
         // Со сдвигом кадр волны шире экрана, чтобы его центр встал куда надо, а края не обрезались.
         let (w, h) = (width as i32 + 2 * shift.abs(), height as i32);
         let left = shift.min(0) * 2;
+        // Дальше текстура либо нарисована в этих цветах, либо её не будет вовсе.
+        self.dirty = self.is_dirty();
+        self.drawn_colors = self.scene.colors.borrow().version;
         let (tw, th) = ((w / DOWNSCALE).max(1), (h / DOWNSCALE).max(1));
         if self.target.as_ref().is_none_or(|t| t.width != tw || t.height != th) {
             if self.failed_target == Some((tw, th)) {
@@ -478,7 +510,7 @@ impl Wave {
         let audio = self.audio.sample(playing && moves, dt);
         if moves && dt > 0.0 {
             let speed = if playing {
-                let energy = self.mood.map_or(0.5, |m| m.energy);
+                let energy = self.scene.colors.borrow().mood.map_or(0.5, |m| m.energy);
                 BASE_PLAY_SPEED + ENERGY_SPEED * energy + AUDIO_SPEED * self.audio.flow()
             } else {
                 IDLE_MOTION_SPEED
@@ -525,7 +557,7 @@ impl Wave {
         gl.uniform_1_f32(u.blobs_alpha.as_ref(), self.blobs.get(now));
         gl.uniform_2_f32(u.size.as_ref(), tw as f32, th as f32);
         gl.uniform_1_f32_slice(u.audio.as_ref(), audio);
-        let palette = self.palette(now);
+        let palette = self.scene.colors.borrow().at(now);
         let mut colors = [0.0f32; 18];
         for (i, c) in palette.iter().enumerate() {
             colors[i * 3..i * 3 + 3].copy_from_slice(c);
@@ -554,7 +586,7 @@ impl Wave {
             self.layer = Some(Layer::new(&self.gl, tw, th)?);
         }
         let animating = self.animating(now);
-        if self.dirty || animating {
+        if self.is_dirty() || animating {
             self.layer.as_mut()?.repaint_whole();
         }
         self.place = place;
@@ -566,6 +598,7 @@ impl Wave {
         self.paint(fbo, tw, th, is_whole, &audio, now);
         self.restore(&saved);
         self.dirty = animating;
+        self.drawn_colors = self.scene.colors.borrow().version;
         self.layer.as_mut()?.show(&self.gl, buffer, shift.min(0) * 2, w, h);
         Some(animating)
     }
@@ -637,6 +670,7 @@ impl Wave {
 
 impl Drop for Wave {
     fn drop(&mut self) {
+        self.scene.is_live.set(false);
         if let Some(layer) = self.layer.take() {
             // SAFETY: контекст текущий, если он не потерян.
             unsafe { layer.destroy((!self.abandoned).then_some(&self.gl)) };
@@ -826,13 +860,6 @@ fn setup_wave(
             *wave.borrow_mut() = Some(w);
             motion.gl_ready.set(true);
             motion.sync_tap();
-            // На паузе плеер не опрашивают: цвета трека новой сцене надо передать самим.
-            let weak = weak.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = weak.upgrade() {
-                    ui.invoke_refresh();
-                }
-            });
         }
         Err(e) => log(format!("волна: {e}")),
     }
@@ -909,7 +936,7 @@ impl Conductor {
             return;
         }
         let is_shown = w.layer.as_ref().is_some_and(Layer::is_shown);
-        let is_stale = w.dirty || w.place != place(ui);
+        let is_stale = w.is_dirty() || w.place != place(ui);
         drop(slot);
         if !is_shown {
             // Слой должен успеть к этому же кадру, иначе под интерфейсом мелькнёт чернота.
@@ -1019,4 +1046,21 @@ fn without_easing_a_transition_asks_for_no_frames() {
 fn the_shader_ends_where_the_repainted_part_does() {
     assert!(FRAGMENT.contains(&format!("const float REACH = {REACH};")));
     assert!(bottom() < 0.65);
+}
+
+#[cfg(test)]
+#[test]
+fn colours_outlive_the_wave_and_change_without_a_transition_while_it_is_gone() {
+    let blue = Some(WaveMood { base_hue: 210.0, energy: 0.5 });
+    let red = Some(WaveMood { base_hue: 5.0, energy: 0.5 });
+    let scene = Scene::default();
+    assert!(scene.set_mood(blue, true) && !scene.set_mood(blue, true));
+    let now = Instant::now();
+    assert!(scene.colors.borrow().mix.done(now), "волны ещё нет, переход никто не увидит");
+    scene.is_live.set(true);
+    let before = scene.colors.borrow().at(now);
+    assert!(scene.set_mood(red, true));
+    let colors = scene.colors.borrow();
+    assert!(!colors.mix.done(Instant::now()));
+    assert_eq!(colors.at(now), before, "переход начинается с цветов, которые на экране");
 }
