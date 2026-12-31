@@ -440,7 +440,6 @@ export component Player inherits Rectangle {
                         height: 52px;
                         label: Now.repeat == 2 ? "Повтор трека" : Now.repeat == 1 ? "Повтор списка" : "Без повтора";
                         icon: Now.repeat == 2 ? Icons.repeat-one : Icons.repeat;
-                        icon-size: 38px;
                         round: Now.repeat != 0 ? 26px : 14px;
                         fill: Now.repeat != 0 ? root.tint : root.soft;
                         ink: Now.repeat != 0 ? root.ink : #ffffffcc;
@@ -452,7 +451,7 @@ export component Player inherits Rectangle {
                         height: 52px;
                         label: "Текст песни";
                         icon: Icons.lyrics;
-                        icon-size: 38px;
+                        icon-size: 28px;
                         round: self.shown ? 26px : 14px;
                         fill: self.shown ? root.tint : root.soft;
                         ink: self.shown ? root.ink : Now.has-lyrics ? #ffffffcc : #ffffff40;
@@ -467,7 +466,6 @@ export component Player inherits Rectangle {
                         height: 52px;
                         label: "Вперемешку";
                         icon: Now.shuffle ? Icons.shuffle-on : Icons.shuffle;
-                        icon-size: 38px;
                         round: Now.shuffle ? 26px : 14px;
                         fill: Now.shuffle ? root.tint : root.soft;
                         ink: Now.shuffle ? root.ink : #ffffffcc;
