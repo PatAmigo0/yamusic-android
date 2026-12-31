@@ -317,15 +317,7 @@ export component App inherits EdgeSwipeGuard {
                     }
                 }
             }
-            // Шапка: логотип по центру и поиск справа. Когда волна играет, вместо логотипа надпись.
-            if !root.started: Image {
-                source: Icons.logo;
-                x: (parent.width - self.width) / 2;
-                y: wave.header-y;
-                width: 187px;
-                height: 44px;
-                colorize: #ff0;
-            }
+            // Шапка: поиск справа, а когда волна играет, по центру её название.
             if root.started && Now.pill != "": Rectangle {
                 x: (parent.width - self.width) / 2;
                 y: wave.header-y + 2px;
